@@ -1,0 +1,8 @@
+{
+  "id": "demo-orders",
+  "title": "示例：订单列表",
+  "source": { "kind": "html", "path": "baseline.html" },
+  "viewport": { "width": 375, "height": 667, "scale": 2 },
+  "locked": [],
+  "platform": "web"
+}

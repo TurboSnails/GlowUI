@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>GlowUI 评审</title>
+<style>
+:root{
+  --bg:#e9eaec;--panel:#fbfbfc;--line:#d5d7dc;--text:#1d2026;--muted:#5d636e;--hover:#eff0f3;
+  --accent:#b4421c;--accent-ink:#fff;--bad:#a8221b;--ok:#1d6b45;
+  color-scheme:light dark;font:14px/1.55 "PingFang SC","Noto Sans SC",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root{--bg:#141519;--panel:#1d1f24;--line:#34373f;--text:#eceef2;--muted:#a0a6b2;--hover:#292c33;--accent:#f08a5d;--accent-ink:#1a0f0a;--bad:#ff9188;--ok:#7fd1a5}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:grid;grid-template:auto 1fr/1fr 380px;background:var(--bg);color:var(--text)}
+h1,h2,p,ul,fieldset{margin:0;padding:0;border:0}
+button,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:6px;min-height:32px;padding:4px 12px}
+button:hover{background:var(--hover)}
+button:disabled{opacity:.5;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.top{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;padding:8px 16px;background:var(--panel);border-bottom:1px solid var(--line)}
+.top h1{font-size:15px;font-weight:600}
+.top small{color:var(--muted);font-size:12px}
+.seg{display:flex}
+.seg button{border-radius:0;margin-left:-1px}
+.seg button:first-child{border-radius:6px 0 0 6px}
+.seg button:last-child{border-radius:0 6px 6px 0}
+.seg [aria-pressed=true]{background:var(--text);color:var(--panel);border-color:var(--text)}
+.push{margin-left:auto}
+.work{min-width:0;min-height:0;display:flex;flex-direction:column}
+.tabs{display:flex;gap:4px;padding:10px 16px 0;overflow-x:auto}
+.tabs button{white-space:nowrap;background:transparent;border-color:transparent;text-align:left}
+.tabs button[aria-selected=true]{background:var(--panel);border-color:var(--line)}
+.tabs span{color:var(--muted);font-size:12px;margin-left:6px}
+.tabs .out{text-decoration:line-through}
+.stage{flex:1;min-height:0;overflow:auto;padding:16px 24px 32px;display:flex;gap:28px;justify-content:safe center;align-items:flex-start}
+figure{margin:0;flex:none}
+figcaption{font-size:12px;color:var(--muted);padding-bottom:6px;height:26px}
+figure img{display:block;background:#fff;box-shadow:0 0 0 1px var(--line)}
+.stack{position:relative}
+.stack img+img{position:absolute;inset:0}
+.wipe{width:100%;margin-top:10px;accent-color:var(--accent)}
+aside{background:var(--panel);border-left:1px solid var(--line);overflow:auto;padding:16px}
+aside section+section{margin-top:20px;padding-top:16px;border-top:1px solid var(--line)}
+h2{font-size:14px;font-weight:600;margin-bottom:8px}
+.finding{padding:2px 0;overflow-wrap:anywhere}
+.finding b{font-weight:600;margin-right:6px}
+.fail b{color:var(--bad)}.warn b{color:var(--accent)}.pass b{color:var(--ok)}
+.region{color:var(--muted);font-size:12px;margin:10px 0 2px}
+.change{display:grid;grid-template-columns:20px 1fr;gap:2px 8px;padding:6px;border-radius:6px;cursor:pointer}
+.change:hover{background:var(--hover)}
+.change input{margin:4px 0 0;accent-color:var(--accent)}
+.change code{font:12px/1.5 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+.change .name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.change p{grid-column:2;color:var(--muted);font-size:12px}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;border:1px solid var(--line);vertical-align:-1px;margin-right:3px}
+.rate{display:flex;justify-content:space-between;align-items:center;margin:4px 0}
+.rate legend{float:left}
+.rate label,.verdict label{position:relative;display:inline-grid;place-items:center;min-width:32px;height:32px;border:1px solid var(--line);border-radius:6px;cursor:pointer;margin-left:3px}
+.rate input,.verdict input{position:absolute;opacity:0;inset:0;margin:0;cursor:pointer}
+label:has(input:checked){background:var(--text);color:var(--panel);border-color:var(--text)}
+label:has(input:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+label:has(input:disabled){opacity:.4}
+.verdict{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:12px 0 8px}
+.verdict label{margin:0}
+textarea{width:100%;min-height:64px;padding:8px;border:1px solid var(--line);border-radius:6px;background:transparent;resize:vertical}
+.primary{width:100%;background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600;min-height:38px;margin-top:8px}
+.primary:hover{background:var(--accent);filter:brightness(1.08)}
+.note{color:var(--muted);font-size:12px;margin-top:6px}
+.msg{color:var(--bad);font-size:13px;margin-top:6px}
+.empty{margin:auto;max-width:36em;text-align:center;color:var(--muted)}
+.empty code{color:var(--text)}
+@media (max-width:860px){body{height:auto;grid-template:auto auto auto/1fr}aside{border-left:0;border-top:1px solid var(--line)}.stage{justify-content:flex-start}}
+</style>
+</head>
+<body>
+<header class="top">
+  <div><h1 id="title">读取中</h1><small id="sub"></small></div>
+  <div class="seg" id="views" role="group" aria-label="对比方式"></div>
+  <div class="seg push" id="zooms" role="group" aria-label="缩放"></div>
+</header>
+<main class="work"><div class="tabs" id="tabs" role="tablist" aria-label="方案"></div><div class="stage" id="stage"></div></main>
+<aside id="side" aria-label="检查与评分"></aside>
+<script>
+const VIEWS = [['side', '并排'], ['flip', '原位切换'], ['wipe', '滑动'], ['diff', '差异']]
+const ZOOMS = [[.75, '75%'], [1, '100%'], [1.5, '150%'], [2, '200%']]
+const S = { data: null, cur: 0, view: 'side', zoom: 1, original: false, wipe: 50, picks: {}, draft: {}, msg: '' }
+const $ = (id) => document.getElementById(id)
+// 模型输出一律走 textContent，不拼 HTML。
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag)
+  for (const [k, v] of Object.entries(props)) k.startsWith('on') ? n.addEventListener(k.slice(2), v) : k in n && k !== 'role' ? (n[k] = v) : n.setAttribute(k, v)
+  n.append(...kids.filter((x) => x !== null && x !== undefined && x !== false)); return n
+}
+const BASE = () => (S.data.case.source === 'image' ? '基线（由截图重建）' : '原版')
+const cand = () => S.data.candidates[S.cur]
+const src = (kind) => `/img?kind=${kind}&key=${encodeURIComponent(cand().key)}`
+async function post(path, body) {
+  const r = await fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), j = await r.json()
+  if (!r.ok || j.error) throw new Error(j.error || '保存失败')
+  return j
+}
+function img(kind, alt) { const v = S.data.case.viewport; return el('img', { src: src(kind), alt, width: v.width * S.zoom, height: v.height * S.zoom }) }
+const figure = (title, ...kids) => el('figure', {}, el('figcaption', {}, title), ...kids)
+
+function stage() {
+  const box = $('stage'), c = cand()
+  if (!c) return box.replaceChildren(el('p', { className: 'empty' }, '还没有可评审的方案。先运行 ', el('code', {}, `glowui tune ${S.data.case.id} --agent claude`), S.data.failed ? `。已有 ${S.data.failed} 次运行失败，用 glowui list 查看原因。` : '。'))
+  if (!c.hasBefore) return box.replaceChildren(figure(c.key, img('after', c.key)))
+  if (S.view === 'side') return box.replaceChildren(figure(BASE(), img('before', BASE())), figure(c.key, img('after', c.key)))
+  if (S.view === 'diff') return box.replaceChildren(figure(c.key, img('after', c.key)), figure('像素差异', img('diff', '像素差异')))
+  const top = img('after', c.key), stack = el('div', { className: 'stack' }, img('before', '原版'), top)
+  if (S.view === 'flip') {
+    top.style.visibility = S.original ? 'hidden' : 'visible'
+    return box.replaceChildren(figure(S.original ? `${BASE()}，空格切换` : `${c.key}，空格切换`, stack))
+  }
+  const clip = () => (top.style.clipPath = `inset(0 0 0 ${S.wipe}%)`)
+  clip()
+  box.replaceChildren(figure(`左侧${BASE()}，右侧${c.key}`, stack, el('input', { type: 'range', className: 'wipe', min: 0, max: 100, value: S.wipe, 'aria-label': '分割线位置', oninput: (e) => { S.wipe = +e.target.value; clip() } })))
+}
+const swatch = (v) => (/^(#|rgb|hsl)/.test(v) ? el('i', { className: 'sw', style: `background:${v}` }) : null)
+
+function side() {
+  const c = cand(), box = $('side')
+  if (!c) return box.replaceChildren(el('p', { className: 'note' }, '生成方案后，这里显示检查结果、改动和评分。'))
+  const out = [], fails = c.findings.filter((f) => f.level === 'fail')
+  out.push(el('section', {}, el('h2', {}, fails.length ? '已淘汰，不能采用' : '通过硬性检查'),
+    ...c.findings.map((f) => el('p', { className: `finding ${f.level}` }, el('b', {}, f.level === 'fail' ? '不通过' : '待确认'), f.message)),
+    !c.findings.length && el('p', { className: 'finding pass' }, el('b', {}, '✓'), '文字、图片和顺序与原版一致，没有新增裁切或重叠，位移在允许范围内')))
+  if (c.changes.length) {
+    const picked = (S.picks[c.key] ??= new Set()), list = el('section', {}, el('h2', {}, `${c.changes.length} 处改动`), el('p', { className: 'note' }, '勾选喜欢的改动，可跨方案组合成新版本。'))
+    let region = null
+    for (const x of c.changes) {
+      if (x.region !== region) list.append(el('p', { className: 'region' }, region = x.region))
+      list.append(el('label', { className: 'change' }, el('input', { type: 'checkbox', checked: picked.has(x.index), onchange: (e) => { e.target.checked ? picked.add(x.index) : picked.delete(x.index); mergeBar() } }),
+        el('span', { className: 'name', title: x.label }, x.label), el('p', {}, el('code', {}, `${x.property}: `, swatch(x.from), x.from, ' → ', swatch(x.value), x.value)), x.reason && el('p', {}, x.reason)))
+    }
+    out.push(list, el('section', { id: 'merge' }))
+  }
+  out.push(scoreForm(c))
+  box.replaceChildren(...out)
+  mergeBar()
+}
+function mergeBar() {
+  const box = $('merge'); if (!box) return
+  const picks = Object.entries(S.picks).filter(([, s]) => s.size).map(([key, s]) => ({ key, indexes: [...s].sort((a, b) => a - b) })), n = picks.reduce((a, p) => a + p.indexes.length, 0)
+  const btn = el('button', { disabled: !n, onclick: async () => {
+    btn.disabled = true; btn.textContent = '正在渲染和检查'
+    try { S.data = await post('/api/merge', { picks }); S.picks = {}; S.cur = Math.max(0, S.data.candidates.findIndex((c) => c.key === S.data.created)); render() }
+    catch (e) { mergeBar(); box.append(el('p', { className: 'msg', role: 'alert' }, e.message)) }
+  } }, '生成组合版')
+  box.replaceChildren(el('p', {}, n ? `已选 ${n} 处：${picks.map((p) => `${p.key} ${p.indexes.length} 处`).join('，')}` : '还没有勾选改动'), el('p', { className: 'note' }, '组合版单独保存和检查，不影响原方案的评分。'), el('div', { style: 'margin-top:8px' }, btn))
+}
+function scoreForm(c) {
+  const d = (S.draft[c.key] ??= { ...(c.score ?? {}) }), out = c.status === 'rejected'
+  if (out) d.verdict = 'reject'
+  const rate = ([k, name]) => el('fieldset', { className: 'rate' }, el('legend', {}, name), el('span', {}, ...[1, 2, 3, 4, 5].map((n) => el('label', {}, el('input', { type: 'radio', name: k, value: n, checked: d[k] === n, 'aria-label': `${name} ${n} 分`, onchange: () => (d[k] = n) }), String(n)))))
+  const msg = el('p', { className: 'msg', role: 'alert' })
+  const r = c.reveal
+  return el('section', {}, el('h2', {}, c.score ? '已评分' : '评分'), ...[['readability', '可读性'], ['hierarchy', '信息层次'], ['brand', '品牌一致'], ['finish', '整体精致']].map(rate),
+    el('div', { className: 'verdict', role: 'radiogroup', 'aria-label': '结论' }, ...[['adopt', '采用'], ['partial', '局部采用'], ['reject', '放弃']].map(([k, name]) => el('label', {}, el('input', { type: 'radio', name: 'verdict', checked: d.verdict === k, disabled: out && k !== 'reject', onchange: () => (d.verdict = k) }), name))),
+    el('textarea', { placeholder: '具体好在哪里，或为什么放弃', 'aria-label': '理由', value: d.note ?? '', oninput: (e) => (d.note = e.target.value) }),
+    el('button', { className: 'primary', onclick: async () => {
+      if (!['readability', 'hierarchy', 'brand', 'finish'].every((k) => d[k]) || !d.verdict) return (msg.textContent = '四项评分和结论都要选')
+      try { S.data = await post('/api/score', { key: c.key, score: d }); render() } catch (e) { msg.textContent = e.message }
+    } }, c.score ? '更新评分' : '保存并揭晓来源'), msg,
+    r ? el('p', { className: 'note' }, r.kind === 'merge' ? `来源：人工组合，运行 ${r.run}` : `来源：${r.agent}，模型 ${r.model ?? '未确认'}，${r.mode === 'html' ? '整页重写' : r.mode === 'patch' ? '属性补丁' : '整页生成'}，${r.seconds} 秒，运行 ${r.run}`) : el('p', { className: 'note' }, '来源在评分后显示，避免先入为主。'))
+}
+function chrome() {
+  const { case: c, candidates, failed } = S.data
+  $('title').textContent = c.title
+  $('sub').textContent = `${c.viewport.width}×${c.viewport.height}，${candidates.length} 个方案${failed ? `，${failed} 次失败` : ''}`
+  const seg = (id, list, cur, set) => $(id).replaceChildren(...list.map(([v, name]) => el('button', { 'aria-pressed': String(v === cur), onclick: () => { set(v); render(false) } }, name)))
+  seg('views', VIEWS, S.view, (v) => (S.view = v)); $('views').hidden = !cand()?.hasBefore
+  seg('zooms', ZOOMS, S.zoom, (v) => (S.zoom = v))
+  $('tabs').replaceChildren(...candidates.map((x, i) => el('button', { role: 'tab', 'aria-selected': String(i === S.cur), onclick: () => { S.cur = i; S.original = false; render() } }, el('b', { className: x.status === 'rejected' ? 'out' : '', style: 'font-weight:500' }, x.key), el('span', {}, x.direction + (x.score ? '，已评' : '')))))
+}
+function render(all = true) { chrome(); stage(); if (all) side() }
+addEventListener('keydown', (e) => {
+  if (/^(INPUT|TEXTAREA|BUTTON)$/.test(e.target.tagName) && !(e.key === ' ' && e.target.tagName === 'BUTTON' && S.view === 'flip' && e.target.closest('.seg'))) return
+  if (e.key === ' ') { e.preventDefault(); if (S.view !== 'flip') S.view = 'flip'; else S.original = !S.original; render(false) }
+  const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
+  if (step && S.data.candidates[S.cur + step]) { S.cur += step; render() }
+})
+fetch('/api/data').then((r) => r.json()).then((d) => { if (d.error) throw new Error(d.error); S.data = d; render() }).catch((e) => ($('title').textContent = `读取失败：${e.message}`))
+</script>
+</body>
+</html>

@@ -1,0 +1,15 @@
+{
+  "id": "demo-plants",
+  "title": "示例：浇水提醒",
+  "source": {
+    "kind": "brief",
+    "path": "brief.md"
+  },
+  "viewport": {
+    "width": 375,
+    "height": 812,
+    "scale": 2
+  },
+  "locked": [],
+  "platform": "web"
+}

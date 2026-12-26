@@ -1,0 +1,6 @@
+{ "schemaVersion": 1, "capture": { "imageWidth": 600, "imageHeight": 168, "scale": 1.0 }, "root":
+ { "n": 1, "type": "compose", "testTag": "card", "bounds": [0, 0, 600, 168], "children": [
+  { "n": 2, "type": "compose", "testTag": "title", "bounds": [32, 32, 176, 86], "properties": { "Text": "[城市徒步]" }, "actions": ["ClearTextSubstitution", "GetTextLayoutResult", "SetTextSubstitution", "ShowTextSubstitution"] },
+  { "n": 3, "type": "compose", "testTag": "subtitle", "bounds": [32, 86, 134, 110], "properties": { "Text": "[CITY WALK]" }, "actions": ["ClearTextSubstitution", "GetTextLayoutResult", "SetTextSubstitution", "ShowTextSubstitution"] },
+  { "n": 4, "type": "compose", "testTag": "count", "bounds": [32, 110, 229, 136], "properties": { "Text": "[328 条路线]" }, "actions": ["ClearTextSubstitution", "GetTextLayoutResult", "SetTextSubstitution", "ShowTextSubstitution"] } ] }
+}
