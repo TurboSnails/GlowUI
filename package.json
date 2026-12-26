@@ -2,6 +2,7 @@
   "name": "glowui",
   "version": "0.1.0",
   "description": "通用 UI 设计与微调工具：锁定内容、小步改动、可核对、可追溯",
+  "license": "Apache-2.0",
   "private": true,
   "type": "module",
   "engines": {

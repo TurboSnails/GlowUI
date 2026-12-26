@@ -79,3 +79,7 @@ glowui check base.uitree.json new.uitree.json --allow subtitle   # Android，需
 `cases/` 案例，`private/` 不公开的案例，`runs/` 每次运行的提示词、原始回答、截图和检查结果。后两个不进 Git。
 
 [框架调研](docs/frameworks.md) · [讨论纪要](docs/discussion/README.md)
+
+## 许可
+
+[Apache-2.0](LICENSE)。`vendor/openui/` 来自 wandb/openui，同为 Apache-2.0，来源和改动见[说明](vendor/openui/README.md)。
