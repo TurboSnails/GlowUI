@@ -9,7 +9,7 @@ import type { Direction, ResolvedChange } from './patch.ts'
 
 export type Source =
   | { kind: 'html'; path: string }
-  | { kind: 'url'; url: string; waitFor?: string }
+  | { kind: 'url'; url: string; waitFor?: string; /** 登录状态文件，只在本机。 */ login?: string }
   | { kind: 'image'; path: string; origin: 'device' | 'reconstructed' | 'fixture'; regions?: { id: string; x: number; y: number; w: number; h: number }[] }
   | { kind: 'brief'; path: string; reference?: string }
 
@@ -20,8 +20,14 @@ export type Case = {
   viewport: { width: number; height: number; scale: number }
   /** 命中的元素及其后代不可修改。 */
   locked: string[]
+  /** 微调第几屏，默认第 1 屏。 */
+  screen?: number
+  /** 渲染前隐藏的元素，用于弹窗、Cookie 提示。 */
+  hide?: string[]
   /** 目标平台，只影响导出清单里的单位提示。 */
   platform: 'web' | 'android' | 'ios'
+  /** 按深色模式渲染，默认浅色。 */
+  colorScheme?: 'light' | 'dark'
   directions?: Direction[]
   check?: { maxShift?: number; maxHeightChange?: number }
 }
@@ -36,6 +42,8 @@ export type Run = {
   generator?: 'direct' | 'openui'; pairId?: string
   agent?: { id: AgentId; version: string; model: string | null; usage: unknown; durationMs: number; exitCode: number | null }
   baselineSha?: string
+  /** 微调的是第几屏；没有就是第 1 屏。 */
+  screen?: number
   findings: Finding[]
   /** 本次运行的全部生效改动（含父版本）。 */
   changes: ResolvedChange[]
@@ -77,7 +85,14 @@ export function newRun(caseId: string, kind: RunKind): Run {
   return { id, case: caseId, kind, createdAt: new Date().toISOString(), status: 'failed', findings: [], changes: [] }
 }
 export const saveRun = (r: Run) => writeJson(join(runDir(r.case, r.id), 'run.json'), r)
-export const loadRun = (caseId: string, runId: string): Run => readJson(join(runDir(caseId, runId), 'run.json'))
+export function loadRun(caseId: string, runId: string): Run {
+  const file = join(runDir(caseId, runId), 'run.json')
+  if (!existsSync(file)) throw new Error(`找不到运行 ${runId}，用 glowui list ${caseId} 查看编号`)
+  const r = readJson(file)
+  // 0.1.0 的记录每条改动只有一个 selector。
+  for (const c of r.changes) c.selectors ??= [c.selector]
+  return r
+}
 export function listRuns(caseId: string): Run[] {
   if (!existsSync(runsDir(caseId))) return []
   return readdirSync(runsDir(caseId)).filter((d) => existsSync(join(runsDir(caseId), d, 'run.json'))).sort().map((d) => loadRun(caseId, d))

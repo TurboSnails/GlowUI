@@ -1,6 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { toCss, type ResolvedChange } from './patch.ts'
+import { BOOST, toCss, type ResolvedChange } from './patch.ts'
 import { loadCase, loadRun, runDir, writeJson, type Case, type Run } from './store.ts'
 import { loadReview } from './review.ts'
 
@@ -14,7 +14,7 @@ function native(c: Case, x: ResolvedChange): string {
 
 export function changelog(c: Case, run: Run, score?: unknown): string {
   const regions = [...new Set(run.changes.map((x) => x.region))], app = c.platform !== 'web'
-  const lines = [`# 改动清单 · ${c.title}`, '', `- 案例：${c.id}，运行：${run.id}`, `- 画布：${c.viewport.width}×${c.viewport.height}（CSS 像素）`,
+  const lines = [`# 改动清单 · ${c.title}`, '', `- 案例：${c.id}，运行：${run.id}`, `- 画布：${c.viewport.width}×${c.viewport.height}（CSS 像素）${run.screen ? `，第 ${run.screen} 屏` : ''}`,
     `- 来源：${run.agent ? `${run.agent.id} ${run.agent.version}，模型 ${run.agent.model ?? '未确认'}` : `合并自 ${run.parent}`}`, `- 状态：${run.status === 'candidate' ? '通过硬性检查' : '未通过硬性检查，不建议采用'}`, '',
     '这是网页预览上的建议值，不代表目标代码已经修改。', '']
   if (run.mode === 'html') lines.push('这一版是整页重写，没有逐条属性记录。请对照截图人工提取改动。', '')
@@ -23,6 +23,8 @@ export function changelog(c: Case, run: Run, score?: unknown): string {
     for (const x of run.changes.filter((y) => y.region === r)) lines.push(`| ${cell(x.label)} | ${x.property} | ${cell(x.from)} | ${cell(x.value)} |${app ? ` ${native(c, x)} |` : ''} ${cell(x.reason)} |`)
     lines.push('')
   }
+  const strong = run.changes.filter((x) => x.strong)
+  if (strong.length) lines.push(`> ${strong.length} 条改动被页面自带的 \`!important\` 压着，落地时要改原来的规则：${strong.map((x) => cell(`${x.label} 的 ${x.property}`)).join('、')}`, '')
   lines.push('## 自动检查', '', ...(run.findings.length ? run.findings.map((f) => `- ${f.level === 'fail' ? '不通过' : '待确认'}：${f.message}`) : ['- 没有发现问题']), '')
   if (score) lines.push('## 评审', '', '```json', JSON.stringify(score, null, 2), '```', '')
   lines.push('## 落地前回归', '', '- [ ] 改动的组件是否被其他页面共用', '- [ ] 深色模式', '- [ ] 小屏与大字体', '- [ ] 长文案、空数据、登录与未登录等状态', '')
@@ -35,7 +37,8 @@ export function exportRun(caseId: string, runId: string): string {
   mkdirSync(out, { recursive: true })
   for (const f of ['before.png', 'after.png', 'diff.png', 'candidate.html']) if (existsSync(join(from, f))) copyFileSync(join(from, f), join(out, f))
   writeFileSync(join(out, 'changes.md'), changelog(c, run, loadReview(caseId).scores[runId]))
-  writeFileSync(join(out, 'changes.css'), toCss(run.changes) + '\n')
+  const strong = run.changes.some((x) => x.strong)
+  writeFileSync(join(out, 'changes.css'), (strong ? `/* ${BOOST} 用来压过页面自带的 !important。直接改源码时，改掉原来那条规则即可，不需要它。 */\n` : '') + toCss(run.changes) + '\n')
   writeJson(join(out, 'changes.json'), run.changes)
   return out
 }

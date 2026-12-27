@@ -13,10 +13,11 @@
   },
   "scripts": {
     "glowui": "node src/cli.ts",
-    "test": "node --test 'test/*.test.ts'",
+    "test": "node --test --test-concurrency=3 'test/*.test.ts'",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
+    "@google/design.md": "^0.5.0",
     "axe-core": "^4.14.1",
     "pixelmatch": "^8.0.0",
     "playwright-core": "^1.66.1",

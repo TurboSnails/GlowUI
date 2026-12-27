@@ -12,7 +12,7 @@
 | 已上线的 Android（Compose） | GlowUI 出改动清单 → 在真实 Composable 上改 → **Roborazzi** 截图和界面树 → **GlowUI `check`** |
 | 从零设计，要快 | **GlowUI `design`**，或 **Open Design** 的模板与工作台 |
 | 从零设计，要能编辑的设计稿 | **OpenPencil** 或 **Penpot** |
-| 想让 AI 一直守住品牌风格 | 写一份 **DESIGN.md** 放进案例目录 |
+| 想让 AI 一直守住品牌风格 | 用 `glowui project` 自动整理一份 **DESIGN.md**，或自己写一份放进项目 |
 
 ## 1. 微调已经做好的界面
 
@@ -48,7 +48,7 @@
 
 | 项目 | 许可 | 星数 | 结论 |
 |---|---|---:|---|
-| [DESIGN.md](https://github.com/google-labs-code/design.md) | Apache-2.0 | 30.3k | **推荐**。放进案例目录，`design` 会自动读取。`lint` 跑过；自述仍是 alpha |
+| [DESIGN.md](https://github.com/google-labs-code/design.md) | Apache-2.0 | 30.3k | **推荐**。已接入：`glowui project` 会生成、校验并遵守它，`design` 也会读取案例目录里的那份。自述仍是 alpha |
 | [Awesome DESIGN.md](https://github.com/VoltAgent/awesome-design-md) | MIT | 147k | 现成品牌风格样例，用来学写法，别直接套别家品牌 |
 | [Dembrandt](https://github.com/dembrandt/dembrandt) | MIT | 4.4k | 可选。从运行页面提取设计值。跑过，漏掉了一处关键灰字，结果要人核对 |
 | [UI UX Pro Max](https://github.com/nextlevelbuilder/ui-ux-pro-max-skill) | MIT | 172k | 可选 skill |

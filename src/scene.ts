@@ -4,14 +4,14 @@ import { dirname } from 'node:path'
 import pixelmatch from 'pixelmatch'
 import { PNG } from 'pngjs'
 import { openStatic, withBrowser } from './browser.ts'
-import { check, DEFAULT_CHECK, unexplained, type Finding } from './check.ts'
+import { check, condense, DEFAULT_CHECK, guard, unexplained, type Finding } from './check.ts'
 import { measure } from './measure.ts'
 
 export type Verdict = 'pass' | 'fail' | 'manual'
 export type Report = { verdict: Verdict; findings: Finding[] }
 export type SceneNode = { tag: string | null; text: string; box: { x: number; y: number; w: number; h: number }; allowed: boolean }
 
-const report = (findings: Finding[]): Report => ({ findings, verdict: findings.some((f) => f.level === 'fail') ? 'fail' : findings.length ? 'manual' : 'pass' })
+const report = (findings: Finding[]): Report => ({ findings: condense(findings), verdict: findings.some((f) => f.level === 'fail') ? 'fail' : findings.length ? 'manual' : 'pass' })
 
 /** uitree 的 bounds 是窗口像素；减去根节点左上角再乘 scale 才是图片坐标。 */
 export function readUiTree(json: any, allow: string[] = []): SceneNode[] {
@@ -84,15 +84,19 @@ export async function compareFiles(before: string, after: string, allow: string[
     const d = pixelmatch(a.data, b.data, undefined, a.width, a.height, { threshold: 0 , includeAA: true })
     return d ? report([{ rule: 'pixels-only', level: 'warn', message: `${d} 像素不同。只有截图时读不到文字和结构，内容是否改变需要人确认` }]) : report([])
   }
+  if (!/^\d+x\d+$/.test(size)) throw new Error('--size 格式为 375x812')
   const [width, height] = size.split('x').map(Number) as [number, number]
   return withBrowser(async (b) => {
-    const shot = async (f: string) => { const { page } = await openStatic(b, readFileSync(f, 'utf8'), { width, height }, 1, dirname(f)); return { m: await measure(page), image: PNG.sync.read(await page.screenshot({ animations: 'disabled' })), allowed: allow.length ? await page.evaluate((l) => l.map((s) => document.querySelectorAll(s).length), allow) : [] } }
-    const x = await shot(before), y = await shot(after), findings = check(x.m, y.m)
-    allow.forEach((s, i) => { if (!x.allowed[i]) throw new Error(`--allow 没有命中元素：${s}`) })
-    if (allow.length) {
-      const inside = await (async () => { const { page } = await openStatic(b, readFileSync(before, 'utf8'), { width, height }, 1, dirname(before)); return new Set(await page.evaluate(({ l, all }) => all.filter((s) => { const e = document.querySelector(s); return e && l.some((r) => e.closest(r)) }), { l: allow, all: x.m.nodes.map((n) => n.selector) })) })()
-      if (x.m.nodes.length === y.m.nodes.length) x.m.nodes.forEach((n, i) => { const m = y.m.nodes[i]!; if (inside.has(n.selector)) return; const p = Object.keys(n.style).filter((k2) => n.style[k2] !== m.style[k2]); if (p.length) findings.push({ rule: 'out-of-scope', level: 'fail', message: `范围外的“${n.text || n.selector}”改了 ${p.join('、')}` }) })
+    const shot = async (f: string) => {
+      const { page } = await openStatic(b, readFileSync(f, 'utf8'), { width, height }, 1, dirname(f)), m = await measure(page)
+      const inside = await page.evaluate(({ l, all }) => ({ missing: l.filter((s) => !document.querySelector(s)), hit: all.filter((s) => l.some((r) => document.querySelector(s)?.closest(r))) }), { l: allow, all: m.nodes.map((n) => n.selector) })
+      const image = PNG.sync.read(await page.screenshot({ animations: 'disabled' }))
+      await page.context().close()
+      return { m, image, inside }
     }
+    const [x, y] = await Promise.all([shot(before), shot(after)]), findings = check(x.m, y.m)
+    if (x.inside.missing.length) throw new Error(`--allow 没有命中元素：${x.inside.missing.join('、')}`)
+    if (allow.length) { const hit = new Set(x.inside.hit); findings.push(...guard(x.m, y.m, (n) => !hit.has(n.selector), 'out-of-scope')) }
     const same = x.image.width === y.image.width && x.image.height === y.image.height
     const d = same ? pixelmatch(x.image.data, y.image.data, undefined, x.image.width, x.image.height, { threshold: 0.02 }) : 0
     return report([...findings, ...unexplained(x.m, y.m, d / (x.image.width * x.image.height))])

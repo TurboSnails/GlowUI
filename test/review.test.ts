@@ -13,7 +13,7 @@ const { newRun, saveRun } = await import('../src/store.ts')
 const { serve } = await import('../src/review.ts')
 const { exportRun } = await import('../src/export.ts')
 
-const change = (property: string, value: string, from: string) => ({ ref: 'e1', property, value, from, reason: '测试', selector: 'body > header > h1', label: '我的订单', region: 'header' })
+const change = (property: string, value: string, from: string) => ({ ref: 'e1', property, value, from, reason: '测试', selectors: ['body > header > h1'], label: '我的订单', region: 'header' })
 function seed(changes: ReturnType<typeof change>[]) {
   const r = newRun('demo-orders', 'tune')
   Object.assign(r, { status: 'candidate', direction: 'type', mode: 'patch', changes, agent: { id: 'claude', version: 'secret-version', model: 'secret-model', usage: null, durationMs: 1000, exitCode: 0 } })

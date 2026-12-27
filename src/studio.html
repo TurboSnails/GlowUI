@@ -1,0 +1,237 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>GlowUI 项目优化</title>
+<style>
+:root{
+  --bg:#e9eaec;--panel:#fbfbfc;--line:#d5d7dc;--text:#1d2026;--muted:#5d636e;--hover:#eff0f3;
+  --accent:#b4421c;--accent-ink:#fff;--bad:#a8221b;--ok:#1d6b45;
+  color-scheme:light dark;font:14px/1.6 "PingFang SC","Noto Sans SC",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root{--bg:#141519;--panel:#1d1f24;--line:#34373f;--text:#eceef2;--muted:#a0a6b2;--hover:#292c33;--accent:#f08a5d;--accent-ink:#1a0f0a;--bad:#ff9188;--ok:#7fd1a5}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:grid;grid-template:auto auto 1fr/1fr 400px;background:var(--bg);color:var(--text)}
+h1,h2,h3,p,ul,ol,fieldset,dl,dd{margin:0;padding:0;border:0}
+button,textarea,input{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:6px;min-height:34px;padding:4px 14px}
+button:hover{background:var(--hover)}
+button:disabled{opacity:.5;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+.top{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+.top h1{font-size:15px;font-weight:600}
+.top small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.steps{display:flex;gap:18px;margin-left:auto;list-style:none;color:var(--muted);font-size:13px}
+.steps [aria-current]{color:var(--text);font-weight:600;box-shadow:0 2px 0 var(--accent)}
+.bar{grid-column:1/-1;padding:8px 20px;border-bottom:1px solid var(--line);background:var(--panel);white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto}
+.bar.bad{color:var(--bad)}
+.bar button{margin-left:12px}
+.work,aside{grid-row:3}
+.work{min-width:0;min-height:0;display:flex;flex-direction:column}
+.tools{display:flex;flex-wrap:wrap;gap:8px 16px;padding:10px 20px 0;align-items:center}
+.seg{display:flex}
+.seg button{border-radius:0;margin-left:-1px}
+.seg button:first-child{border-radius:6px 0 0 6px}
+.seg button:last-child{border-radius:0 6px 6px 0}
+.seg [aria-pressed=true]{background:var(--text);color:var(--panel);border-color:var(--text)}
+.stage{flex:1;min-height:0;overflow:auto;padding:14px 20px 28px}
+.stage figure{margin:0}
+.stage figure+figure{margin-top:20px}
+figcaption{font-size:12px;color:var(--muted);padding-bottom:6px}
+.stage img{display:block;width:100%;height:auto;background:#fff;box-shadow:0 0 0 1px var(--line)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.two figure+figure{margin:0}
+aside{background:var(--panel);border-left:1px solid var(--line);overflow:auto;padding:18px}
+aside.wide{grid-column:1/-1;border:0;padding:32px 20px}
+aside.wide>*{max-width:680px;margin-inline:auto}
+aside section+section{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
+h2{font-size:15px;font-weight:600;margin-bottom:8px}
+.note{color:var(--muted);font-size:13px}
+.note+.note{margin-top:4px}
+label.field{display:block;margin-top:14px;font-weight:500}
+textarea,input[type=text]{width:100%;margin-top:6px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:transparent;font-weight:400}
+textarea{min-height:88px;resize:vertical}
+.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600;min-height:38px}
+.primary:hover{background:var(--accent);filter:brightness(1.08)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
+.q+.q{margin-top:24px}
+.q legend{font-weight:600;padding:0}
+.q .why{color:var(--muted);font-size:13px;margin-bottom:8px}
+.opt{display:grid;grid-template-columns:18px 1fr;gap:0 8px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;margin-top:6px;cursor:pointer}
+.opt:hover{background:var(--hover)}
+.opt:has(input:checked){border-color:var(--accent)}
+.opt input{margin:5px 0 0;accent-color:var(--accent)}
+.opt small{grid-column:2;color:var(--muted);font-size:13px}
+.opt em{font-style:normal;font-size:12px;color:var(--accent);margin-left:6px}
+.finding{overflow-wrap:anywhere}
+.finding b{font-weight:600;margin-right:6px}
+.fail b{color:var(--bad)}.warn b{color:var(--accent)}.pass b{color:var(--ok)}
+details{margin-top:10px}
+summary{cursor:pointer}
+.change{padding:6px 0;border-top:1px solid var(--line)}
+.change p{color:var(--muted);font-size:12.5px}
+code,pre{font:12px/1.55 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
+pre{white-space:pre-wrap;background:var(--hover);border-radius:6px;padding:10px;margin:8px 0 0;max-height:50vh;overflow:auto}
+.sw{display:inline-block;width:10px;height:10px;border-radius:2px;border:1px solid var(--line);vertical-align:-1px;margin-right:3px}
+aside ul{padding-left:18px}
+.check{display:flex;gap:8px;margin-top:12px;align-items:flex-start}
+.check input{margin-top:5px;accent-color:var(--accent)}
+.msg{color:var(--bad);margin-top:8px}
+@media (max-width:900px){body{height:auto;display:block}aside{border-left:0;border-top:1px solid var(--line)}}
+</style>
+</head>
+<body>
+<header class="top"><div><h1 id="title">读取中</h1><small id="sub"></small></div><ol class="steps" id="steps"></ol></header>
+<div class="bar" id="bar" role="status" hidden></div>
+<main class="work" id="work"><div class="tools" id="tools"></div><div class="stage" id="stage" tabindex="0" role="region" aria-label="页面画面"></div></main>
+<aside id="side" aria-label="操作"></aside>
+<script>
+const $ = (id) => document.getElementById(id)
+const S = { d: null, page: 0, run: null, view: 'after', form: null, picks: {}, other: {}, notes: '', msg: '', sig: '', designMd: false, stamp: Date.now() }
+// 模型输出一律走 textContent，不拼 HTML。
+function el(tag, props = {}, ...kids) {
+  const n = document.createElement(tag)
+  for (const [k, v] of Object.entries(props)) k.startsWith('on') ? n.addEventListener(k.slice(2), v) : k in n && k !== 'role' ? (n[k] = v) : n.setAttribute(k, v)
+  n.append(...kids.flat().filter((x) => x !== null && x !== undefined && x !== false)); return n
+}
+async function post(name, body = {}) {
+  S.msg = ''
+  try {
+    const r = await fetch('/api/' + name, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), j = await r.json()
+    if (!r.ok) throw new Error(j.error)
+    S.d = j; S.sig = ''; render(); return true
+  } catch (e) { S.msg = e.message; S.sig = ''; render(); return false }
+}
+const page = () => S.d.pages[S.page]
+const run = () => page()?.runs.find((r) => r.id === S.run)
+const img = (kind, r, alt) => el('img', { src: `/img?page=${S.page}&kind=${kind}${r ? `&run=${r}` : ''}&t=${r ? 0 : S.stamp}`, alt })
+const fig = (title, ...k) => el('figure', {}, el('figcaption', {}, title), ...k)
+const step = () => { const d = S.d; return S.editing || !d.pages.length || !d.want || (!d.busy && d.pages.some((p) => !p.ready)) ? 0 : !d.settled ? 1 : d.pages.every((p) => p.approved) ? 3 : 2 }
+
+function side() {
+  const d = S.d, at = step(), out = [], btn = (text, onclick, cls = '') => el('button', { className: cls, onclick, disabled: Boolean(d.busy) }, text)
+  const msg = S.msg && el('p', { className: 'msg', role: 'alert' }, S.msg)
+  const loginBox = () => el('section', {}, el('h2', {}, '页面需要登录？'), el('p', { className: 'note' }, '点下面的按钮会打开一个单独的浏览器窗口，在里面登录你的项目。登录状态只存在本机。'),
+    el('div', { className: 'row' }, d.loginOpen ? btn('我已登录好，继续', () => post('loginDone'), 'primary') : btn(d.loggedIn ? '重新登录' : '打开登录窗口', () => post('login'))))
+  if (at === 0) {
+    const f = (S.form ??= { want: d.want, pages: d.pages.map((p) => p.path).join('\n') })
+    out.push(el('section', {}, el('h2', {}, '要优化什么'),
+      el('label', { className: 'field' }, '哪些页面（每行一个，写地址里域名后面的部分）', el('textarea', { value: f.pages, placeholder: '/orders\n/settings', oninput: (e) => (f.pages = e.target.value) })),
+      el('p', { className: 'note' }, '第一个页面先定风格，其他页面会跟着它走。'),
+      el('label', { className: 'field' }, '想怎么改，用自己的话说就行', el('textarea', { value: f.want, placeholder: '例如：列表太挤，看久了累；按钮分不清主次', oninput: (e) => (f.want = e.target.value) })),
+      el('div', { className: 'row' }, btn('开始', async () => { if (await post('describe', { want: f.want, pages: f.pages.split('\n') })) { S.editing = false; S.form = null; S.sig = ''; render() } }, 'primary'), S.editing && btn('取消', () => { S.editing = false; S.form = null; S.sig = ''; render() })), msg), d.url || d.root ? loginBox() : null)
+  } else if (at === 1) {
+    if (d.questions.length) out.push(el('section', {}, el('h2', {}, d.answers.length ? '还想再确认几点' : '先回答几个问题'), el('p', { className: 'note', style: 'margin-bottom:16px' }, '已经替你选好了建议的答案，不确定就保持不动。'),
+      d.questions.map((q) => {
+        const pick = (S.picks[q.id] ??= q.recommended)
+        return el('fieldset', { className: 'q' }, el('legend', {}, q.question), el('p', { className: 'why' }, q.why),
+          q.options.map((o, i) => el('label', { className: 'opt' }, el('input', { type: 'radio', name: q.id, checked: pick === i, onchange: () => (S.picks[q.id] = i) }), el('span', {}, o.label, i === q.recommended && el('em', {}, '建议')), o.effect && el('small', {}, o.effect))),
+          el('input', { type: 'text', value: S.other[q.id] ?? '', placeholder: '都不合适？在这里直接写', 'aria-label': `${q.question} 的其他答案`, oninput: (e) => (S.other[q.id] = e.target.value) }))
+      }),
+      el('div', { className: 'row' }, btn('提交', () => send(false), 'primary'), btn('提交，不用再问了', () => send(true))), msg))
+    else out.push(el('section', {}, el('h2', {}, '设计师在看你的页面'), el('p', { className: 'note' }, d.want), msg))
+    out.push(loginBox())
+  } else {
+    const p = page(), r = run()
+    if (at === 3 && !S.look) out.push(...finish(btn, msg))
+    if (at === 2 || S.look) {
+      if (!r) out.push(el('section', {}, el('h2', {}, p.path), el('p', { className: 'note' }, d.busy ? '设计稿出来后会显示在左边。两版会先后出来，不想等另一版可以点上面的“停止”。' : p.approved ? '' : '这个页面还没有设计稿。'), !d.busy && el('div', { className: 'row' }, btn('出设计稿', () => post('draft', { page: S.page }), 'primary')), msg))
+      else {
+        const bad = r.status === 'rejected', ok = p.approved === r.id
+        out.push(el('section', {}, el('h2', {}, `${r.name}${ok ? '，已通过' : bad ? '，没通过检查' : ''}`),
+          r.findings.map((f) => el('p', { className: `finding ${f.level}` }, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message)),
+          !r.findings.length && el('p', { className: 'finding pass' }, el('b', {}, '✓'), '文字和图片都在，没有新增裁切或重叠'),
+          el('div', { className: 'row' }, ok ? btn('撤回通过', () => post('reopen', { page: S.page })) : el('button', { className: 'primary', disabled: Boolean(d.busy) || bad, onclick: () => post('approve', { page: S.page, run: r.id }) }, '就用这一版')), msg))
+        out.push(el('section', {}, el('h2', {}, '哪里还不满意'), el('textarea', { value: S.notes, placeholder: '例如：表格行还是太密；蓝色再深一点', 'aria-label': '修改意见', oninput: (e) => (S.notes = e.target.value) }),
+          el('div', { className: 'row' }, btn(`在${r.name}上修改`, async () => { if (await post('draft', { page: S.page, from: r.id, notes: S.notes })) S.notes = '' }), btn('重新出一批', () => post('draft', { page: S.page, notes: S.notes }))), el('p', { className: 'note', style: 'margin-top:8px' }, '修改会存成新方案，原来的还在。')))
+        out.push(el('section', {}, el('details', {}, el('summary', {}, `${r.changes.length} 处改动`), r.changes.map((c) => el('div', { className: 'change' }, c.label, el('p', {}, el('code', {}, `${c.property}: `, sw(c.from), c.from, ' → ', sw(c.value), c.value)), c.reason && el('p', {}, c.reason))))))
+      }
+    }
+    out.push(el('section', {}, el('h2', {}, '约定'), d.voice?.overview && el('p', {}, d.voice.overview),
+      d.outOfScope.length > 0 && el('div', { style: 'margin-top:8px' }, el('p', {}, '这些要求超出了能改的范围（只改样式，不动结构和文字）：'), el('ul', {}, d.outOfScope.map((x) => el('li', {}, x)))),
+      d.answers.length > 0 && el('details', {}, el('summary', {}, `你的 ${d.answers.length} 个回答`), d.answers.map((a) => el('div', { className: 'change' }, a.question, el('p', {}, a.answer)))),
+      d.design && el('details', {}, el('summary', {}, 'DESIGN.md'), d.design.issues.map((i) => el('p', { className: 'note' }, `${i.level === 'error' ? '错误' : '提醒'}：${i.message}`)), el('pre', {}, d.design.text)),
+      el('div', { className: 'row' }, btn('改要求或页面', () => { S.editing = true; S.form = null; S.sig = ''; render() }))))
+  }
+  $('side').className = at === 0 || (at === 1 && !d.pages.some((p) => p.ready)) ? 'wide' : ''
+  $('work').hidden = $('side').className === 'wide'
+  $('side').replaceChildren(...out.filter(Boolean))
+}
+async function send(last) {
+  const answers = {}
+  for (const q of S.d.questions) answers[q.id] = (S.other[q.id] ?? '').trim() || (S.picks[q.id] === q.recommended ? '' : q.options[S.picks[q.id]].label)
+  if (await post('answer', { answers, last })) { S.picks = {}; S.other = {} }
+}
+function finish(btn, msg) {
+  const d = S.d, a = d.applied, out = []
+  if (a) out.push(el('section', {}, el('h2', {}, '已经改好，放在新分支上'), el('p', {}, '分支 ', el('code', {}, a.branch), `，改了 ${a.files.length} 个文件。你当前的分支和文件没有动过。`),
+    a.pages.map((p) => el('div', {}, el('p', { className: `finding ${p.diffs.length ? 'warn' : 'pass'}` }, el('b', {}, p.diffs.length ? '留意' : '✓'), `${p.path} ${p.diffs.length ? `有 ${p.diffs.length} 处和设计稿不完全一样` : '和设计稿一致'}`), p.diffs.length > 0 && el('details', {}, el('summary', {}, '看差别'), el('ul', {}, p.diffs.map((x) => el('li', {}, x)))))),
+    a.shared?.length > 0 && el('p', { className: 'finding warn' }, `改到了其他应用也可能在用的共用文件：${a.shared.join('、')}。合并前请看一眼用到它们的应用`),
+    a.others?.length > 0 && el('div', { style: 'margin-top:10px' }, el('p', {}, '这些没列出的页面也跟着变了，合并前请看一眼：'), a.others.map((o, i) => el('p', { className: `finding ${o.broken.length ? 'fail' : 'warn'}` }, el('button', { 'aria-pressed': String(S.other_ === i), onclick: () => { S.other_ = S.other_ === i ? null : i; S.sig = ''; render() } }, o.path), ' ', o.broken.length ? `可能有问题：${o.broken.join('；')}` : '没有缺字、重叠或裁切'))),
+    el('p', { style: 'margin-top:10px' }, '在项目里运行，看改动或合并：'), el('pre', {}, `git diff HEAD...${a.branch}\ngit merge ${a.branch}`),
+    el('details', {}, el('summary', {}, '改了哪些文件'), el('ul', {}, a.files.map((f) => el('li', {}, el('code', {}, f)))), el('p', { className: 'note' }, a.note)), msg))
+  out.push(el('section', {}, el('h2', {}, a ? '再改一次' : '全部通过，可以改到项目里了'),
+    d.source.ok ? [el('p', { className: 'note' }, '会在一份独立副本里改源码，打开页面和设计稿比对，一致后提交到新分支。你正在用的分支和文件不会被动到。'),
+      d.source.dirty > 0 && el('p', { className: 'note' }, `项目有 ${d.source.dirty} 个文件没提交，副本里只有已提交的内容。如果它们影响这些页面，请先提交。`),
+      el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: S.designMd, onchange: (e) => (S.designMd = e.target.checked) }), el('span', {}, '同时把 DESIGN.md 放进项目，以后用 AI 写新页面时会沿用这套风格')),
+      el('div', { className: 'row' }, btn(a ? '重新改到项目里' : '改到项目里', () => post('apply', { designMd: S.designMd }), a ? '' : 'primary'))] : el('p', {}, d.source.why), !a && msg))
+  return out
+}
+const sw = (v) => (/^(#|rgb|hsl)/.test(v) ? el('i', { className: 'sw', style: `background:${v}` }) : null)
+
+function stage() {
+  const d = S.d, at = step(), p = page()
+  if (!p || at === 0) return
+  const seg = (list, cur, set, label) => el('div', { className: 'seg', role: 'group', 'aria-label': label }, list.map(([v, name]) => el('button', { 'aria-pressed': String(v === cur), onclick: () => { set(v); S.sig = ''; render() } }, name)))
+  const r = run(), applied = at === 3 && d.applied
+  $('tools').replaceChildren(...[
+    d.pages.length > 1 && seg(d.pages.map((x, i) => [i, x.path + (x.approved ? ' ✓' : '')]), S.page, (v) => { S.page = v; S.run = null; S.look = false; S.other_ = null }, '页面'),
+    at >= 2 && p.runs.length > 0 && seg(p.runs.map((x) => [x.id, x.name + (x.from >= 0 ? `（改自 ${p.runs[x.from].name.slice(3)}）` : '')]), S.run, (v) => { S.run = v; S.look = true }, '方案'),
+    at >= 2 && r && seg([['after', '改后'], ['before', '改前'], ['both', '并排'], ...(applied ? [['applied', '项目实际效果']] : [])], S.view, (v) => { S.view = v; S.other_ = null }, '画面'),
+    at === 3 && S.look && el('button', { onclick: () => { S.look = false; S.sig = ''; render() } }, '回到最后一步'),
+  ].filter(Boolean))
+  if (applied && S.other_ != null && d.applied.others?.[S.other_]) {
+    const o = (kind, alt) => el('img', { src: `/img?other=${S.other_}&kind=${kind}&t=${encodeURIComponent(d.applied.commit)}`, alt })
+    return $('stage').replaceChildren(el('div', { className: 'two' }, fig(`${d.applied.others[S.other_].path} 改前`, o('before', '改前')), fig('改后', o('after', '改后'))))
+  }
+  const v = S.view === 'applied' && !applied ? 'after' : S.view
+  $('stage').replaceChildren(...(p.hints.map((h) => el('p', { className: 'note', style: 'margin-bottom:8px' }, h))),
+    !p.ready ? el('p', { className: 'note' }, '还没有画面') : !r ? fig(`${p.path} 现在的样子`, img('now', null, `${p.path} 现在的样子`))
+    : v === 'both' ? el('div', { className: 'two' }, fig('改前', img('before', r.id, '改前')), fig('改后', img('after', r.id, '改后')))
+    : v === 'applied' ? fig('改完源码后真实打开的页面', img('applied', null, '项目实际效果')) : fig(v === 'before' ? '改前' : `${r.name}，改后`, img(v, r.id, v === 'before' ? '改前' : '改后')))
+}
+function render() {
+  const d = S.d
+  if (S.page >= d.pages.length) S.page = 0
+  const todo = d.pages.findIndex((p) => !p.approved)
+  if (S.follow !== todo && todo >= 0) { S.page = todo; S.run = null; S.follow = todo }
+  const p = page(), n = p?.runs.length ?? 0
+  if (p && (!run() || S.count?.[p.path] !== n)) S.run = p.approved && p.runs.some((r) => r.id === p.approved) ? p.approved : (p.runs.findLast((r) => r.status !== 'rejected' && r.from >= 0) ?? p.runs.find((r) => r.status !== 'rejected') ?? p.runs[0])?.id ?? null
+  if (p) S.count = { ...S.count, [p.path]: n }
+  $('title').textContent = d.id
+  $('sub').textContent = [d.root, d.url, `${d.viewport.width}×${d.viewport.height}`].filter(Boolean).join('  ')
+  $('steps').replaceChildren(...['说明', '提问', '设计', '改到项目'].map((s, i) => { const li = el('li', {}, s); if (i === step()) li.setAttribute('aria-current', 'step'); return li }))
+  const bar = $('bar'); bar.hidden = !d.busy && !d.error; bar.className = `bar ${d.error && !d.busy ? 'bad' : ''}`
+  bar.replaceChildren(d.busy ? `${d.busy}…` : d.error ?? '', ...(d.busy && d.busy !== '正在停止' ? [el('button', { onclick: () => post('stop') }, '停止')] : []), ...(!d.busy && d.error && step() < 3 ? [el('button', { onclick: () => post('retry') }, '重试')] : []))
+  side(); stage()
+}
+async function poll() {
+  try {
+    const d = await (await fetch('/api/state')).json(), sig = JSON.stringify(d)
+    // 没有变化就不重画，免得打断正在输入的内容。
+    if (sig !== S.sig) {
+      const typing = document.activeElement?.matches('textarea,input') ? [document.activeElement.getAttribute('aria-label') ?? document.activeElement.placeholder, document.activeElement.selectionStart] : null
+      if (S.d?.busy && !d.busy) S.stamp = Date.now()
+      S.d = d; S.sig = sig; render()
+      if (typing) { const back = [...document.querySelectorAll('textarea,input')].find((e) => (e.getAttribute('aria-label') ?? e.placeholder) === typing[0]); back?.focus(); try { back?.setSelectionRange(typing[1], typing[1]) } catch {} }
+    }
+  } catch { $('bar').hidden = false; $('bar').className = 'bar bad'; $('bar').textContent = '和 GlowUI 断开了，请回到终端看看它是否还在运行'; S.sig = '' }
+  setTimeout(poll, 1200)
+}
+poll()
+</script>
+</body>
+</html>

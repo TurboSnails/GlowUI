@@ -1,0 +1,154 @@
+// 把通过的设计稿改进用户项目的源码。全程在一份独立副本（git worktree）里进行，
+// 核对一致后提交到新分支；用户自己的工作目录和当前分支不会被碰到。
+import { execFile, spawnSync } from 'node:child_process'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { dirname, join, relative } from 'node:path'
+import { promisify } from 'node:util'
+import { runAgent } from './agents.ts'
+import { freePort, startDev, type Running } from './devserver.ts'
+import { applyPrompt } from './generate.ts'
+import { damaged } from './check.ts'
+import { compareWith, diffPng, glance, neighbours, target } from './pipeline.ts'
+import { designFile, designText, projectDir, saveProject, type Applied, type Project } from './project.ts'
+import { loadRun } from './store.ts'
+
+const run = promisify(execFile)
+const git = async (cwd: string, ...args: string[]) => (await run('git', args, { cwd, maxBuffer: 64e6 })).stdout.trimEnd()
+const lines = (s: string) => s.split('\n').filter(Boolean)
+const PROTECTED = /(^|\/)(package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|bun\.lockb?|\.env[^/]*|\.git[^/]*|\.npmrc)$|(^|\/)(\.github|\.husky|node_modules)\//
+
+/** 各级 node_modules 的位置，不进入它们内部。 */
+function modules(root: string, depth = 4): string[] {
+  return readdirSync(root, { withFileTypes: true }).flatMap((d) => {
+    const at = join(root, d.name)
+    if (d.name === 'node_modules') return [at]
+    return d.isDirectory() && !d.name.startsWith('.') && depth > 0 ? modules(at, depth - 1) : []
+  })
+}
+/** macOS 和支持的 Linux 文件系统上是写时复制，几乎不占空间。 */
+const clone = (from: string, to: string) => run('cp', process.platform === 'darwin' ? ['-Rc', from, to] : ['-R', '--reflink=auto', from, to])
+
+export async function gitState(p: Project): Promise<{ top: string; dirty: string[] }> {
+  if (!p.root) throw new Error('只给了网址，没有源码可改。请用本地项目文件夹重新开始')
+  const top = await git(p.root, 'rev-parse', '--show-toplevel').catch(() => { throw new Error('这个项目还没有用 Git 管理。改源码前需要能随时退回，请先 git init 并提交一次') })
+  await git(top, 'rev-parse', 'HEAD').catch(() => { throw new Error('这个项目还没有任何提交，请先提交一次') })
+  return { top, dirty: lines(await git(top, 'status', '--porcelain')).map((l) => l.slice(3)) }
+}
+
+export async function apply(p: Project, o: { designMd?: boolean; say?: (s: string) => void } = {}): Promise<Applied> {
+  const say = o.say ?? (() => {}), pages = p.pages.map((x) => { if (!x.approved) throw new Error(`${x.path} 还没有通过`); return { ...x, changes: loadRun(x.case, x.approved).changes } })
+  const { top, dirty } = await gitState(p), holder = realpathSync(mkdtempSync(join(tmpdir(), 'glowui-work-'))), tree = join(holder, 'work'), sub = relative(realpathSync(top), p.root!)
+  const root = join(tree, sub)
+  // 中途退出也要把副本收掉，不在用户的仓库里留下登记。
+  const sweep = () => { rmSync(holder, { recursive: true, force: true }); spawnSync('git', ['worktree', 'prune'], { cwd: top }) }
+  process.once('exit', sweep)
+  // 用户起的开发服务器还占着原端口时，这里会换一个。
+  let server: Running | null = null
+  const hidden: string[] = []
+  const start = async () => {
+    for (const f of hidden) if (existsSync(join(top, f))) { mkdirSync(dirname(join(tree, f)), { recursive: true }); copyFileSync(join(top, f), join(tree, f)) }
+    server = await startDev(root, { port: await freePort(p.port), command: p.command })
+    return server.url
+  }
+  const stop = async () => {
+    if (!server) return
+    await server.stop(); server = null
+    for (const f of hidden) rmSync(join(tree, f), { force: true })
+    // 有的框架一启动就改 tsconfig 或生成说明文件。退回到模型改完时的样子，不把它们混进提交。
+    await git(tree, 'checkout', '-q', '--', '.').catch(() => {})
+    await git(tree, 'clean', '-fdq', '-e', 'node_modules')
+  }
+  try {
+    say('正在准备一份独立副本')
+    await git(top, 'worktree', 'add', '--detach', tree, 'HEAD')
+    for (const m of modules(top)) if (existsSync(dirname(join(tree, relative(top, m))))) await clone(m, join(tree, relative(top, m)))
+    // 本地环境变量文件只在启动项目时放进去，模型改代码时不在场。
+    hidden.push(...lines(await git(top, 'ls-files', '-o', '-i', '--exclude-standard')).filter((f) => /(^|\/)\.env[^/]*$/.test(f) && !f.includes('node_modules/')))
+
+    say('正在核对副本和设计稿的起点是否一致')
+    let url = await start()
+    const goals = []
+    for (const x of pages) {
+      const g = await target(x.case, url + x.path, x.changes)
+      if (g.dead.length > x.changes.length * 0.1) throw new Error(`${x.path} 和出设计稿时不一样，${x.changes.length} 处改动里有 ${g.dead.length} 处对不上（例如 ${g.dead[0]}）。${dirty.length ? `项目有 ${dirty.length} 个文件没提交，副本里只有已提交的内容，请先提交再试` : '可能是代码或数据变了，请重新出一次设计稿'}`)
+      goals.push(g)
+    }
+    // 公共组件会带动其他页面。从导航里找几个没列出的，改之前先留个底。
+    const listed = new Set(p.pages.map((x) => x.path)), more = (await neighbours(pages[0]!.case, url + pages[0]!.path).catch(() => [])).filter((x) => !listed.has(x)).slice(0, 6)
+    const others = (await Promise.all(more.map(async (path) => ({ path, before: await glance(pages[0]!.case, url + path) })))).filter((x) => x.before && !listed.has(x.before.at.replace(/^https?:\/\/[^/]+/, '')))
+    await stop()
+
+    let result: { path: string; broken: string[]; diffs: string[]; pixels: number }[] = [], note = '', files: string[] = [], best = Infinity
+    for (let round = 1; round <= 3; round++) {
+      const before = await git(tree, 'stash', 'create').catch(() => '')
+      say(round === 1 ? '正在改源码' : `正在修正和设计稿不一致的地方（第 ${round} 轮）`)
+      const res = await runAgent({ agent: p.agent, model: p.model, editIn: tree, timeoutMs: 1_200_000, ...applyPrompt({ pages: pages.map((x) => ({ name: x.path, changes: x.changes })), design: designText(p), ...(round > 1 ? { diffs: result.flatMap((r) => [...r.broken, ...r.diffs].map((d) => `${r.path}：${d}`)).slice(0, 60) } : {}) }) })
+      writeFileSync(join(projectDir(p.id), `apply.${round}.log`), [`${Math.round(res.durationMs / 1000)} 秒，模型 ${res.model ?? '未确认'}`, res.stdout, res.stderr].join('\n---\n'))
+      if (!res.ok) { if (round > 1 && res.failure !== 'stopped') break; throw new Error(`[${res.failure}] ${res.error}`) }
+      await git(tree, 'add', '-A', '--', '.', ':(exclude,glob)**/node_modules/**')
+      files = lines(await git(tree, 'diff', '--cached', '--name-only'))
+      const wrong = [...files.filter((f) => PROTECTED.test(f)), ...lines(await git(tree, 'diff', '--cached', '--name-only', '--diff-filter=D'))]
+      if (wrong.length) throw new Error(`改动越界，已放弃：动了 ${wrong.slice(0, 5).join('、')}`)
+      if (!files.length) throw new Error('模型没有改动任何文件')
+
+      say('正在打开改完的页面，和设计稿逐个元素比对')
+      const now: typeof result = []
+      try {
+        url = await start()
+        for (const [i, x] of pages.entries()) {
+          const c = await compareWith(x.case, url + x.path, goals[i]!)
+          writeFileSync(join(projectDir(p.id), `${x.case}.applied.${round}.png`), c.png)
+          now.push({ path: x.path, broken: c.broken, diffs: c.diffs, pixels: c.pixels })
+        }
+      } catch (e) { now.length = 0; now.push(...pages.map((x) => ({ path: x.path, broken: [`改完后页面打不开：${(e as Error).message.split('\n').slice(0, 6).join(' ')}`], diffs: [], pixels: 1 }))) }
+      await stop()
+      const cost = now.reduce((n, r) => n + r.broken.length * 1000 + r.diffs.length, 0)
+      // 越修越差就退回上一轮。
+      if (cost >= best) { if (before) { await git(tree, 'reset', '--hard', '-q', 'HEAD'); await git(tree, 'stash', 'apply', '--index', '-q', before) } files = lines(await git(tree, 'diff', '--cached', '--name-only')); break }
+      best = cost; result = now; note = res.text.trim().slice(0, 2000)
+      for (const x of pages) { const f = join(projectDir(p.id), `${x.case}.applied.${round}.png`); if (existsSync(f)) copyFileSync(f, join(projectDir(p.id), `${x.case}.applied.png`)) }
+      if (cost === 0) break
+    }
+
+    // 其他页面用最终的代码再看一遍。
+    const touched: NonNullable<Applied['others']> = []
+    if (others.length && !result.some((r) => r.broken.length)) try {
+      say('正在查看没列出的页面有没有受影响')
+      url = await start()
+      for (const x of others) {
+        const now = await glance(pages[0]!.case, url + x.path), d = now && diffPng(x.before!.png, now.png)
+        if (!now || !d || d.ratio < 0.001) continue
+        const n = touched.push({ path: x.path, broken: damaged(x.before!.m, now.m), pixels: d.ratio }) - 1
+        writeFileSync(join(projectDir(p.id), `other-${n}.before.png`), x.before!.png); writeFileSync(join(projectDir(p.id), `other-${n}.after.png`), now.png)
+      }
+    } finally { await stop() }
+
+    const patch = join(projectDir(p.id), 'applied.patch')
+    writeFileSync(patch, await git(tree, 'diff', '--cached', '--binary') + '\n')
+    const broken = result.flatMap((r) => r.broken.map((b) => `${r.path}：${b}`))
+    const far = result.filter((r) => r.pixels > 0.1 && r.diffs.length)
+    if (!broken.length && far.length) throw new Error(`改完的页面和设计稿差得太多，没有提交：${far.map((r) => `${r.path} 有 ${Math.round(r.pixels * 100)}% 的画面不同，例如 ${r.diffs[0]}`).join('；')}。改动留在 ${patch}，可以自己看看，或者再试一次`)
+    if (broken.length) throw new Error(`改完后页面有问题，没有提交：${broken.slice(0, 4).join('；')}。改动留在 ${patch}，可以自己看看`)
+
+    if (o.designMd && !existsSync(join(root, 'DESIGN.md'))) { copyFileSync(designFile(p), join(root, 'DESIGN.md')); await git(tree, 'add', '--', join(sub, 'DESIGN.md')); files.push(join(sub, 'DESIGN.md')) }
+    say('正在提交到新分支')
+    const taken = lines(await git(top, 'branch', '--list', `glowui/${p.id}*`, '--format=%(refname:short)'))
+    let branch = `glowui/${p.id}`
+    for (let n = 2; taken.includes(branch); n++) branch = `glowui/${p.id}-${n}`
+    await git(tree, 'switch', '-q', '-c', branch)
+    try { await git(tree, 'commit', '-q', '-m', `界面优化：${p.pages.map((x) => x.path).join('、')}`, '-m', '按 GlowUI 里审核通过的设计稿修改。') } catch (e) {
+      await git(tree, 'switch', '-q', '--detach'); await git(top, 'branch', '-D', branch)
+      // 不绕过项目自己的提交检查。
+      throw new Error(`代码已改好并核对过，但没能提交（多半是项目的提交检查没通过）：${String((e as { stderr?: string }).stderr || (e as Error).message).trim().slice(-600)}\n改动保存在 ${patch}，可以在项目里用 git apply 取用`)
+    }
+    p.applied = { branch, commit: await git(tree, 'rev-parse', '--short', 'HEAD'), at: new Date().toISOString(), files, note, pages: result.map(({ path, diffs, pixels }) => ({ path, diffs, pixels })), others: touched, shared: sub ? files.filter((f) => !f.startsWith(sub + '/')) : [] }
+    saveProject(p)
+    return p.applied
+  } finally {
+    await stop().catch(() => {})
+    await git(top, 'worktree', 'remove', '--force', tree).catch(() => {})
+    process.off('exit', sweep)
+    sweep()
+  }
+}

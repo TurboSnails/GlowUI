@@ -38,6 +38,7 @@ button:disabled{opacity:.5;cursor:not-allowed}
 .stage{flex:1;min-height:0;overflow:auto;padding:16px 24px 32px;display:flex;gap:28px;justify-content:safe center;align-items:flex-start}
 figure{margin:0;flex:none}
 figcaption{font-size:12px;color:var(--muted);padding-bottom:6px;height:26px}
+figcaption:has(.flip){height:auto}.flip{color:var(--text);font-size:13px}
 figure img{display:block;background:#fff;box-shadow:0 0 0 1px var(--line)}
 .stack{position:relative}
 .stack img+img{position:absolute;inset:0}
@@ -81,7 +82,7 @@ textarea{width:100%;min-height:64px;padding:8px;border:1px solid var(--line);bor
   <div class="seg" id="views" role="group" aria-label="对比方式"></div>
   <div class="seg push" id="zooms" role="group" aria-label="缩放"></div>
 </header>
-<main class="work"><div class="tabs" id="tabs" role="tablist" aria-label="方案"></div><div class="stage" id="stage"></div></main>
+<main class="work"><div class="tabs" id="tabs" role="tablist" aria-label="方案"></div><div class="stage" id="stage" tabindex="0" role="region" aria-label="画面对比"></div></main>
 <aside id="side" aria-label="检查与评分"></aside>
 <script>
 const VIEWS = [['side', '并排'], ['flip', '原位切换'], ['wipe', '滑动'], ['diff', '差异']]
@@ -114,7 +115,7 @@ function stage() {
   const top = img('after', c.key), stack = el('div', { className: 'stack' }, img('before', '原版'), top)
   if (S.view === 'flip') {
     top.style.visibility = S.original ? 'hidden' : 'visible'
-    return box.replaceChildren(figure(S.original ? `${BASE()}，空格切换` : `${c.key}，空格切换`, stack))
+    return box.replaceChildren(figure(el('button', { className: 'flip', onclick: () => { S.original = !S.original; render(false); document.querySelector('.flip').focus() } }, S.original ? `正在看${BASE()}，点此或按空格看${c.key}` : `正在看${c.key}，点此或按空格看${BASE()}`), stack))
   }
   const clip = () => (top.style.clipPath = `inset(0 0 0 ${S.wipe}%)`)
   clip()
@@ -181,10 +182,11 @@ function render(all = true) { chrome(); stage(); if (all) side() }
 addEventListener('keydown', (e) => {
   if (/^(INPUT|TEXTAREA|BUTTON)$/.test(e.target.tagName) && !(e.key === ' ' && e.target.tagName === 'BUTTON' && S.view === 'flip' && e.target.closest('.seg'))) return
   if (e.key === ' ') { e.preventDefault(); if (S.view !== 'flip') S.view = 'flip'; else S.original = !S.original; render(false) }
+  if (e.target.id === 'stage') return // 方向键留给预览区滚动
   const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key]
   if (step && S.data.candidates[S.cur + step]) { S.cur += step; render() }
 })
-fetch('/api/data').then((r) => r.json()).then((d) => { if (d.error) throw new Error(d.error); S.data = d; render() }).catch((e) => ($('title').textContent = `读取失败：${e.message}`))
+fetch('/api/data').then((r) => r.json()).then((d) => { if (d.error) throw new Error(d.error); S.data = d; if (2 * d.case.viewport.width + 76 > $('stage').clientWidth) S.view = 'flip'; render() }).catch((e) => ($('title').textContent = `读取失败：${e.message}`))
 </script>
 </body>
 </html>

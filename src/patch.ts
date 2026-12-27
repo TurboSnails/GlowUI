@@ -1,8 +1,21 @@
 // 微调以“属性补丁”表达：模型只能提议改哪个元素的哪个属性，文字、图片和结构不在它的可写范围内。
-import type { Measurement } from './measure.ts'
+import type { Measurement, Node } from './measure.ts'
 
 export type Change = { ref: string; property: string; value: string; reason: string }
-export type ResolvedChange = Change & { selector: string; from: string; label: string; region: string }
+/** selectors 是这条改动覆盖的全部同类元素。 */
+/** strong：页面自带更强的 !important，导出时也要抬高优先级才会生效。 */
+/** kind、state：元素自身与上层的标签和类名、选中等状态，用来在源码和其他页面里找到同一个组件。 */
+export type ResolvedChange = Change & { selectors: string[]; from: string; label: string; region: string; strong?: boolean; kind?: string; state?: string; col?: number }
+
+/** 同类元素：结构路径、样式、状态和锁定情况都相同。列表里的每一行只需要改一次，首屏外的行也会一起变。 */
+export function groupNodes(m: Measurement, locked: (selector: string) => boolean): Node[][] {
+  const by = new Map<string, Node[]>()
+  for (const n of m.nodes) {
+    const key = [n.kind, JSON.stringify(n.style), n.state, locked(n.selector), n.text !== ''].join('|'), g = by.get(key)
+    g ? g.push(n) : by.set(key, [n])
+  }
+  return [...by.values()]
+}
 
 export type Direction = {
   id: string
@@ -10,40 +23,70 @@ export type Direction = {
   /** 给模型的意图说明。 */
   intent: string
   properties: string[]
-  /** 数值属性单次允许变化的最大像素数。 */
+  /** 数值属性单次允许变化的最大幅度；字重无单位，其余为像素。 */
   maxDelta: Record<string, number>
+  /** 不限于小步微调：允许明显改变观感。 */
+  bold?: boolean
 }
 
 const SPACING = ['padding-top', 'padding-right', 'padding-bottom', 'padding-left', 'margin-top', 'margin-right', 'margin-bottom', 'margin-left', 'row-gap', 'column-gap']
+/** 上限的单位。 */
+export const unit = (property: string) => (property === 'font-weight' ? '' : 'px')
 const spacingDelta = (n: number) => Object.fromEntries(SPACING.map((p) => [p, n]))
 
+/** 不动结构就能调的排布。 */
+const LAYOUT = ['text-align', 'justify-content', 'align-items', 'max-width', 'min-height', 'font-variant-numeric']
+const EDGES = ['top', 'right', 'bottom', 'left']
 export const DIRECTIONS: Direction[] = [
   {
     id: 'type', title: '排版与留白', intent: '只调字号、字重、行高、字距和间距，改善辅助文字的阅读和主次关系。保持配色、边框和阴影。',
     properties: ['font-size', 'font-weight', 'line-height', 'letter-spacing', ...SPACING],
-    maxDelta: { 'font-size': 2, 'line-height': 6, 'letter-spacing': 1, ...spacingDelta(4) },
+    maxDelta: { 'font-size': 2, 'font-weight': 200, 'line-height': 6, 'letter-spacing': 1, ...spacingDelta(4) },
   },
   {
     id: 'color', title: '颜色与对比', intent: '只调文字、背景和选中态的颜色层次，保持品牌色相。不动任何尺寸和排版。',
-    properties: ['color', 'background-color', 'border-top-color'], maxDelta: {},
+    properties: ['color', 'background-color', 'border-color'], maxDelta: {},
   },
   {
     id: 'surface', title: '卡片与边界', intent: '只调圆角、细边框颜色和阴影，让层次清楚而不厚重。不动文字、配色和布局。',
     properties: ['border-radius', 'border-color', 'box-shadow'], maxDelta: { 'border-radius': 6 },
   },
+  {
+    id: 'overall', title: '整体优化', bold: true, intent: '综合调整字号、字重、行高、间距、颜色、圆角、边框颜色和阴影，让主次分明、节奏统一、易读。',
+    properties: ['font-size', 'font-weight', 'line-height', 'letter-spacing', ...SPACING, 'color', 'background-color', 'border-color', ...EDGES.map((k) => `border-${k}-color`), ...EDGES.map((k) => `border-${k}-width`), 'border-radius', 'box-shadow', ...LAYOUT],
+    maxDelta: { ...Object.fromEntries(EDGES.map((k) => [`border-${k}-width`, 4])), 'font-size': 16, 'font-weight': 300, 'line-height': 24, 'letter-spacing': 2, ...spacingDelta(24), 'border-radius': 16 },
+  },
 ]
 
 const COLOR = String.raw`(?:#[0-9a-f]{3,8}|(?:rgb|hsl|oklch|oklab)a?\([\d.,%\s/deg-]+\)|transparent)`
 const LENGTH = String.raw`-?\d*\.?\d+(?:px)?`
+// 颜色写在前面（浏览器输出的格式）或后面都合法，inset 可在首尾。
+const OFFSET = String.raw`${LENGTH}(?:\s+${LENGTH}){1,3}`
+const SHADOW = String.raw`(?:(?:inset\s+)?(?:${OFFSET}\s+${COLOR}|${COLOR}\s+${OFFSET})(?:\s+inset)?)`
 const VALUE: [RegExp, RegExp][] = [
   [/color$/, new RegExp(`^${COLOR}$`, 'i')],
   [/^font-weight$/, /^[1-9]00$/],
-  [/^box-shadow$/, new RegExp(String.raw`^(?:none|(?:inset\s+)?(?:${LENGTH}\s+){2,4}${COLOR}(?:\s*,\s*(?:inset\s+)?(?:${LENGTH}\s+){2,4}${COLOR})*)$`, 'i')],
+  [/^box-shadow$/, new RegExp(String.raw`^(?:none|${SHADOW}(?:\s*,\s*${SHADOW})*)$`, 'i')],
+  [/^font-variant-numeric$/, /^(?:normal|tabular-nums)$/],
+  [/^text-align$/, /^(?:left|center|right|start|end)$/],
+  [/^(?:justify-content|align-items)$/, /^(?:flex-start|flex-end|start|end|center|space-between|stretch|baseline)$/],
+  [/^max-width$/, /^(?:none|\d+px)$/],
+  [/^margin-(?:left|right)$/, /^(?:auto|-?\d*\.?\d+px)$/],
   [/.*/, /^-?\d*\.?\d+px$/],
 ]
 
-const EXPAND: Record<string, string> = { 'border-radius': 'border-top-left-radius', 'border-color': 'border-top-color' }
-export const currentValue = (style: Record<string, string>, property: string) => style[EXPAND[property] ?? property] ?? ''
+const corners = (style: Record<string, string>) => ['top-left', 'top-right', 'bottom-right', 'bottom-left'].map((k) => style[`border-${k}-radius`] ?? '0px')
+/** 真正画出来的边，宽度为 0 的不算。 */
+const borderColors = (style: Record<string, string>) => [...new Set(EDGES.filter((k) => Number.parseFloat(style[`border-${k}-width`] ?? '0') > 0).map((k) => style[`border-${k}-color`]!))]
+
+export function currentValue(style: Record<string, string>, property: string): string {
+  if (property === 'border-radius') { const c = corners(style); return new Set(c).size === 1 ? c[0]! : c.join(' ') }
+  if (property === 'border-color') return borderColors(style).join(' ')
+  return style[property] ?? ''
+}
+
+/** 模型自己承认没做到的要求。 */
+export const parseUnmet = (text: string): string[] => { try { const j = JSON.parse(text.match(/```(?:json)?\s*([\s\S]*?)```/)?.[1] ?? text.match(/\{[\s\S]*\}/)?.[0] ?? '{}'); return Array.isArray(j.unmet) ? j.unmet.map(String).filter(Boolean).slice(0, 8) : [] } catch { return [] } }
 
 export function parseChanges(text: string): Change[] {
   const body = text.match(/```(?:json)?\s*([\s\S]*?)```/)?.[1] ?? text.match(/\{[\s\S]*\}/)?.[0]
@@ -58,42 +101,60 @@ export function resolveChanges(base: Measurement, direction: Direction, changes:
   const accepted: ResolvedChange[] = []
   const rejected: (Change & { why: string })[] = []
   const seen = new Set<string>()
-  for (const c of changes) {
+  const groups = groupNodes(base, locked)
+  // 先处理改全部同类的，再处理只改某一列的，后者覆盖前者。
+  for (const c of [...changes].sort((a, b) => +a.ref.endsWith('@col') - +b.ref.endsWith('@col'))) {
     const reject = (why: string) => rejected.push({ ...c, why })
-    const node = base.nodes.find((n) => n.ref === c.ref)
+    const column = c.ref.endsWith('@col'), ref = c.ref.replace(/@col$/, ''), node = base.nodes.find((n) => n.ref === ref)
     if (!node) { reject('元素不存在'); continue }
     if (locked(node.selector)) { reject('元素已锁定'); continue }
     if (!direction.properties.includes(c.property)) { reject(`方向“${direction.title}”不允许改 ${c.property}`); continue }
     if (!VALUE.find(([p]) => p.test(c.property))![1].test(c.value)) { reject(`值不合法：${c.value}`); continue }
-    const key = `${c.ref}|${c.property}`
+    if (column && !node.col) { reject('不是表格单元格，不能按列改'); continue }
+    if (c.value === 'auto' && !direction.bold) { reject(`值不合法：${c.value}`); continue }
+    const group = groups.find((g) => g.includes(node))!.filter((n) => !column || n.col === node.col)
+    const key = `${group[0]!.ref}${column ? `@${node.col}` : ''}|${c.property}`
     if (seen.has(key)) { reject('同一属性重复修改'); continue }
     const from = currentValue(node.style, c.property)
+    let value = c.value
+    if (c.property === 'border-color' && borderColors(node.style).length !== 1) { reject(from ? '各边颜色不同，不能整体改' : '元素没有边框'); continue }
+    if (c.property === 'border-radius' && from.includes('%')) { reject('百分比圆角不能按像素改'); continue }
     const max = direction.maxDelta[c.property]
     if (max !== undefined) {
       // line-height: normal 没有像素值，按字号的 1.2 倍估算；其余 normal 等价于 0。
-      const before = Number.parseFloat(from) || (c.property === 'line-height' ? Number.parseFloat(node.style['font-size']!) * 1.2 : 0)
+      const before = (c.property === 'border-radius' ? Math.max(...corners(node.style).map(Number.parseFloat)) : Number.parseFloat(from)) || (c.property === 'line-height' ? Number.parseFloat(node.style['font-size']!) * 1.2 : 0)
       const delta = Math.abs(Number.parseFloat(c.value) - before)
-      if (delta > max + 0.05) { reject(`变化 ${delta.toFixed(1)}px 超过上限 ${max}px`); continue }
+      if (delta > max + 0.05) { const u = unit(c.property); reject(`变化 ${Number(delta.toFixed(1))}${u} 超过上限 ${max}${u}`); continue }
     }
-    if (from === c.value) { reject('与原值相同'); continue }
+    // 只有部分角是圆角时，保持直角不变。
+    if (c.property === 'border-radius' && from.includes(' ')) value = corners(node.style).map((x) => (Number.parseFloat(x) ? c.value : '0px')).join(' ')
+    if (from === value) { reject('与原值相同'); continue }
     seen.add(key)
-    accepted.push({ ...c, selector: node.selector, from, label: node.text || node.tag, region: node.region })
+    accepted.push({ ...c, ref, value, selectors: group.map((n) => n.selector), from, label: (node.text || node.tag) + (column ? ` 所在的第 ${node.col} 列` : '') + (group.length > 1 ? ` 等 ${group.length} 处同类` : ''), region: node.region, kind: node.kind, ...(node.state ? { state: node.state } : {}), ...(column ? { col: node.col! } : {}) })
   }
   return { accepted, rejected }
 }
 
-export function toCss(changes: ResolvedChange[]): string {
+/** 相当于 6 个 id 的优先级，不影响匹配范围。 */
+export const BOOST = ':not(#_#_#_#_#_#_)'
+/** boost 只用于预览：抬高优先级，压过页面自带的 !important。导出的 CSS 保持干净。 */
+export function toCss(changes: ResolvedChange[], boost = false): string {
   const by = new Map<string, string[]>()
-  for (const c of changes) by.set(c.selector, [...(by.get(c.selector) ?? []), `  ${c.property}: ${c.value} !important;`])
+  for (const c of changes) { const k = c.selectors.map((s) => (boost || c.strong ? `${s}${BOOST}` : s)).join(',\n'); by.set(k, [...(by.get(k) ?? []), `  ${c.property}: ${c.value} !important;`]) }
   return [...by].map(([s, lines]) => `${s} {\n${lines.join('\n')}\n}`).join('\n')
 }
 
-/** 按顺序叠加多组改动：同一元素同一属性以后者为准，原值取最早一次。 */
+/** 按顺序叠加多组改动：同一元素同一属性以后者为准，原值取最早一次。被后者完全盖住的改动会消失，部分盖住的只保留剩余元素。 */
 export function mergeChanges(...groups: ResolvedChange[][]): ResolvedChange[] {
-  const out = new Map<string, ResolvedChange>()
+  let out: ResolvedChange[] = []
   for (const c of groups.flat()) {
-    const key = `${c.selector}|${c.property}`, first = out.get(key)
-    out.set(key, first ? { ...c, from: first.from } : c)
+    const mine = new Set(c.selectors), origin = out.find((x) => x.property === c.property && x.selectors.some((s) => mine.has(s)))
+    out = out.flatMap((x) => {
+      if (x.property !== c.property || !x.selectors.some((s) => mine.has(s))) return [x]
+      const left = x.selectors.filter((s) => !mine.has(s))
+      return left.length ? [{ ...x, selectors: left }] : []
+    })
+    out.push(origin ? { ...c, from: origin.from } : c)
   }
-  return [...out.values()]
+  return out
 }

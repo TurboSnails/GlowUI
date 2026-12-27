@@ -12,9 +12,11 @@ p{font-size:10px;color:${o.grey ?? '#ddd'}} .n b::before{content:"12"} nav [aria
 <p class="d">剩余 ${o.days ?? '12'} 天</p><p class="n">剩余 <b></b> 天</p><nav>${o.nav ?? '<a aria-current="page">借阅</a> <a>收藏</a>'}</nav>
 <svg width="32" height="32"><path d="${o.path ?? 'M2 2 L30 16 L2 30 Z'}"/></svg>`
 const dir = mkdtempSync(join(tmpdir(), 'glowui-test-'))
-const compare = async (o: Parameters<typeof page>[0], allow: string[] = []) => {
-  writeFileSync(join(dir, 'a.html'), page()); writeFileSync(join(dir, 'b.html'), page(o))
-  const r = await compareFiles(join(dir, 'a.html'), join(dir, 'b.html'), allow, '375x536')
+let seq = 0
+const compare = async (o: Parameters<typeof page>[0], allow: string[] = [], edit = (h: string) => h) => {
+  const a = join(dir, `${++seq}a.html`), b = join(dir, `${seq}b.html`)
+  writeFileSync(a, page()); writeFileSync(b, edit(page(o)))
+  const r = await compareFiles(a, b, allow, '375x536')
   return { verdict: r.verdict, rules: r.findings.map((f) => f.rule) }
 }
 
@@ -50,4 +52,11 @@ test('原生坏样本（Roborazzi 真实产物）', async () => {
 test('只有两张截图时不下通过结论', async () => {
   const p = (n: string) => fileURLToPath(new URL(`fixtures/roborazzi/${n}.png`, import.meta.url))
   assert.equal((await compareFiles(p('base'), p('text-changed'), [], '')).verdict, 'manual')
+})
+
+test('多插一个空元素不能绕过范围检查', async () => {
+  const extra = (h: string) => h.replace('<nav>', '<i style="display:block;height:1px"></i><nav>')
+  const r = await compare({ grey: '#a00' }, ['nav'], extra)
+  assert.equal(r.verdict, 'fail'); assert.ok(r.rules.includes('out-of-scope'))
+  assert.deepEqual(await compare({}, ['nav'], extra), { verdict: 'manual', rules: ['structure'] })
 })

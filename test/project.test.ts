@@ -1,0 +1,249 @@
+// 优化现成项目的完整流程：提问 → 设计稿 → 通过 → 改源码。用假的 claude，不联网、不耗额度。
+import { after, test } from 'node:test'
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { delimiter, join } from 'node:path'
+
+const home = realpathSync(mkdtempSync(join(tmpdir(), 'glowui-proj-'))), bin = join(home, 'bin'), log = join(home, 'calls.log')
+process.env.GLOWUI_HOME = home
+process.env.PATH = bin + delimiter + process.env.PATH
+mkdirSync(bin)
+// 提问时返回 ASK；出设计稿时按 PLAN 改；改源码时执行 EDIT 里的替换。
+writeFileSync(join(bin, 'claude'), `#!${process.execPath}
+const fs = require('node:fs')
+if (process.argv.includes('--version')) { console.log('fake'); process.exit(0) }
+let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
+  const content = JSON.parse(s).message.content, text = content.at(-1).text, editing = process.argv.includes('acceptEdits')
+  const kind = editing ? 'edit' : text.includes('outOfScope') ? 'ask' : 'tune'
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, text, images: content.length - 1, env: fs.existsSync('.env'), cwd: process.cwd() }) + '\\n')
+  if (process.env.SLOW && text.includes(process.env.SLOW)) return setTimeout(() => {}, 60000)
+  let out = ''
+  if (kind === 'ask') out = JSON.stringify({ overview: '像一本账本', dos: ['一'], donts: ['二'], outOfScope: [], questions: text.includes('不要再提问') || text.includes('已经问过的') ? [] : [{ question: '谁在用？', why: '因为', options: [{ label: '店员', effect: '松' }, { label: '老板', effect: '紧' }], recommended: 1 }] })
+  else if (kind === 'tune') out = JSON.stringify({ unmet: JSON.parse(process.env.UNMET ?? '[]'), changes: Object.entries(JSON.parse(process.env.PLAN)).flatMap(([tag, css]) => { const ref = text.match(new RegExp('(e\\\\d+) <' + tag + '>'))?.[1]; return ref ? Object.entries(css).map(([property, value]) => ({ ref, property, value, reason: '' })) : [] }) })
+  else { const steps = JSON.parse(process.env.EDIT), n = fs.readFileSync(${JSON.stringify(log)}, 'utf8').split('"kind":"edit"').length - 2; for (const [f, a, b] of steps[Math.min(n, steps.length - 1)]) { if (b === null) fs.rmSync(f); else fs.writeFileSync(f, (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '').replace(a, b)) } out = '改好了' }
+  console.log(JSON.stringify({ type: 'system', model: 'fake' })); console.log(JSON.stringify({ type: 'result', result: out, usage: {} }))
+})
+`)
+chmodSync(join(bin, 'claude'), 0o755)
+const P = await import('../src/project.ts')
+const { apply } = await import('../src/apply.ts')
+const { studio } = await import('../src/studio.ts')
+const { devCommand, freePort, startDev } = await import('../src/devserver.ts')
+const { writeEdits } = await import('../src/agents.ts')
+const { loginFor, openUrl, withBrowser } = await import('../src/browser.ts')
+const { measure } = await import('../src/measure.ts')
+const { lintDesign, tokensOf, writeDesign } = await import('../src/designmd.ts')
+
+const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
+const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim()
+const NAV = '<nav><a href="/index.html">首页</a><a href="/more.html">更多</a><a href="/same.html">一样</a><a href="/logout.html">走了</a></nav>'
+function site(name: string): string {
+  const dir = join(home, name)
+  mkdirSync(dir)
+  const page = (body: string) => `<!doctype html><title>t</title><link rel="stylesheet" href="/a.css">${NAV}${body}`
+  writeFileSync(join(dir, 'index.html'), page('<h1>订单</h1><p>三笔待发货</p><button>新建</button>'))
+  writeFileSync(join(dir, 'set.html'), page('<h2>设置</h2><p>店铺名称</p>'))
+  writeFileSync(join(dir, 'more.html'), page('<h1>更多内容</h1>'))
+  writeFileSync(join(dir, 'same.html'), '<!doctype html><title>t</title><p>没用公共样式</p>')
+  writeFileSync(join(dir, 'a.css'), '*{margin:0}body{font:14px/20px sans-serif;color:#333}h1{font-size:16px;line-height:24px}p{color:#999}nav a{color:#06c}button{background:#1890ff;color:#fff;border:1px solid #1890ff;padding:4px}')
+  writeFileSync(join(dir, '.gitignore'), '.env\n')
+  writeFileSync(join(dir, '.env'), 'KEY=SECRET')
+  git(dir, 'init', '-q'); git(dir, 'config', 'user.name', 't'); git(dir, 'config', 'user.email', 't@example.invalid'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'init')
+  return dir
+}
+const make = (dir: string, pages = ['/index.html']) => P.createProject(dir, { agent: 'claude', viewport: { width: 600, height: 400, scale: 1 }, want: '太挤', pages })
+/** 走到第一页的设计稿通过为止。 */
+async function ready(dir: string, pages?: string[]) {
+  const p = make(dir, pages), s = await P.connect(p)
+  P.pointTo(p, s.url); await P.look(p); await P.interview(p, true)
+  const runs = await P.draft(p, p.pages[0]!)
+  await P.approve(p, p.pages[0]!, runs[0]!.id)
+  await s.stop()
+  return p
+}
+const PLAN = { h1: { 'font-size': '24px' }, a: { color: '#0a4a8a' }, p: { color: '#555555' } }
+
+test('一页走完全程：提问、出稿、按意见修改、通过，源码改在新分支，工作目录原样', async () => {
+  const dir = site('shop')
+  process.env.PLAN = JSON.stringify(PLAN); process.env.UNMET = '["换图标：不能换"]'
+  // 第一轮漏改了 p 的颜色，应当被比对发现并自动补上。
+  process.env.EDIT = JSON.stringify([[['a.css', 'h1{font-size:16px', 'h1{font-size:24px'], ['a.css', '#06c', '#0a4a8a']], [['a.css', '#999', '#555555']]])
+  const s = await studio(make(dir, ['/index.html', '/set.html']).id, 0)
+  const state = async (): Promise<any> => { for (;;) { const d = await (await fetch(s.url + 'api/state')).json() as any; if (!d.busy) return d; await new Promise((r) => setTimeout(r, 200)) } }
+  const post = async (name: string, b: unknown) => { const r = await fetch(s.url + 'api/' + name, { method: 'POST', headers: { origin: s.url.slice(0, -1) }, body: JSON.stringify(b) }); assert.ok(r.ok, await r.clone().text()); return state() }
+  try {
+    let d = await state()
+    assert.equal(d.error, null)
+    assert.deepEqual([d.questions.length, d.questions[0].recommended, d.settled], [1, 1, false])
+    assert.equal(calls()[0].images, 2, '两个页面的截图都给了设计师')
+    d = await post('answer', { answers: {} })
+    assert.match(d.answers[0].answer, /老板（按建议）/)
+    assert.equal(d.pages[0].runs.length, 2, '首页先出两版')
+    assert.match(JSON.stringify(d.pages[0].runs[0].findings), /没做到：换图标/)
+    assert.match(calls().at(-1).text, /像一本账本[\s\S]*谁在用？ 老板/, '规范和回答都带给了出稿的模型')
+    process.env.UNMET = '[]'; process.env.PLAN = JSON.stringify({ h1: { 'font-size': '26px' } })
+    d = await post('draft', { page: 0, from: d.pages[0].runs[0].id, notes: '标题再大点' })
+    const last = d.pages[0].runs.at(-1)
+    assert.deepEqual([last.from, last.changes.find((c: any) => c.property === 'font-size').from], [0, '16px'], '改动仍以原版为起点')
+    d = await post('approve', { page: 0, run: d.pages[0].runs[0].id })
+    // 第二页自动沿用导航的改法。
+    assert.equal(d.error, null)
+    assert.equal(d.pages[1].runs.length, 1)
+    assert.ok(d.pages[1].runs[0].changes.some((c: any) => c.label.startsWith('首页') && c.value === '#0a4a8a'))
+    d = await post('approve', { page: 1, run: d.pages[1].runs[0].id })
+    writeFileSync(join(dir, '我的改动.txt'), '没提交')
+    d = await post('apply', { designMd: true })
+    assert.equal(d.error, null)
+    assert.deepEqual(d.applied.pages.map((x: any) => x.diffs), [[], []])
+    assert.deepEqual(d.applied.files, ['a.css', 'DESIGN.md'])
+    assert.deepEqual(d.applied.others.map((x: any) => [x.path, x.broken]), [['/more.html', []]], '只报真的变了的页面，也不去碰退出链接')
+    assert.equal((await fetch(s.url + 'img?other=0&kind=before')).status, 200)
+    const edits = calls().filter((c) => c.kind === 'edit')
+    assert.equal(edits.length, 2, '第一轮有遗漏，补了一轮')
+    assert.match(edits[1].text, /“三笔待发货” 的 color 应为 rgb\(85, 85, 85\)，现在是 rgb\(153, 153, 153\)/)
+    assert.ok(edits.every((e) => !e.env && !e.cwd.startsWith(dir)), '改代码时环境变量文件不在场，也不在用户目录里')
+    assert.match(git(dir, 'show', `${d.applied.branch}:a.css`), /font-size:24px[\s\S]*#555555/)
+    assert.equal(git(dir, 'status', '--porcelain', '-z').includes('a.css'), false)
+    assert.match(readFileSync(join(dir, 'a.css'), 'utf8'), /h1\{font-size:16px/)
+    assert.equal(git(dir, 'worktree', 'list').split('\n').length, 1, '副本已清理')
+  } finally { await s.close() }
+})
+
+test('越界、内容被改、起点不一致都不提交，仓库保持原样', async () => {
+  const dir = site('guard')
+  process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } }); process.env.UNMET = '[]'
+  const p = await ready(dir), size = ['a.css', 'h1{font-size:16px', 'h1{font-size:24px']
+  const tryOut = async (...edit: unknown[][]) => { writeFileSync(log, ''); process.env.EDIT = JSON.stringify([edit]); return apply(p).then(() => '通过了', (e) => (e as Error).message) }
+  assert.match(await tryOut(size, ['package.json', '', '{}']), /越界[\s\S]*package\.json/)
+  assert.match(await tryOut(size, ['set.html', '', null]), /越界[\s\S]*set\.html/)
+  assert.match(await tryOut(size, ['index.html', '三笔待发货', '四笔待发货']), /没有提交[\s\S]*三笔待发货/)
+  assert.ok(existsSync(join(P.projectDir(p.id), 'applied.patch')))
+  assert.match(await tryOut(['a.css', 'color:#333', 'color:#333;background:#eee']), /差得太多[\s\S]*background-color|差得太多[\s\S]*font-size/)
+  writeFileSync(join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\necho 检查没过 >&2; exit 1\n', { mode: 0o755 })
+  assert.match(await tryOut(size), /没能提交[\s\S]*检查没过/)
+  writeFileSync(join(dir, '.git', 'hooks', 'pre-commit'), '#!/bin/sh\nexit 0\n')
+  // 像 Next.js 那样，一启动就改动和生成文件。
+  p.command = `node -e "const fs=require('fs');fs.appendFileSync('set.html','x');fs.writeFileSync('AGENTS.md','x');require('http').createServer((q,r)=>{try{r.setHeader('content-type',q.url.endsWith('css')?'text/css':'text/html;charset=utf-8');r.end(fs.readFileSync('.'+q.url))}catch{r.end()}}).listen(process.env.PORT)"`
+  writeFileSync(log, ''); process.env.EDIT = JSON.stringify([[size]])
+  const done = await apply(p)
+  assert.deepEqual([done.files, git(dir, 'diff', '--name-only', `HEAD..${done.branch}`)], [['a.css'], 'a.css'])
+  git(dir, 'branch', '-D', done.branch); delete p.command
+  writeFileSync(join(dir, 'a.css'), readFileSync(join(dir, 'a.css'), 'utf8').replace('h1{font-size:16px', 'h1{font-size:24px'))
+  git(dir, 'commit', '-qam', '别人先改了')
+  assert.match(await tryOut(size), /和出设计稿时不一样/)
+  assert.deepEqual([git(dir, 'branch', '--list', 'glowui/*'), git(dir, 'worktree', 'list').split('\n').length], ['', 1])
+})
+
+test('多包仓库：改到应用以外的共用文件时说明', async () => {
+  const dir = site('mono')
+  mkdirSync(join(dir, 'apps/a'), { recursive: true }); mkdirSync(join(dir, 'ui')); writeFileSync(join(dir, 'ui/x.css'), 'a{}')
+  git(dir, 'mv', 'index.html', 'set.html', 'more.html', 'same.html', 'a.css', 'apps/a/'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'mono')
+  process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } }); process.env.UNMET = '[]'
+  process.env.EDIT = JSON.stringify([[['apps/a/a.css', 'h1{font-size:16px', 'h1{font-size:24px'], ['ui/x.css', 'a{}', 'a{top:0}']]])
+  const p = await ready(join(dir, 'apps/a')), done = await apply(p)
+  assert.deepEqual([done.files, done.shared, done.pages[0]!.diffs], [['apps/a/a.css', 'ui/x.css'], ['ui/x.css'], []])
+})
+
+test('等太久可以停：已经出来的那一版照常能用', async () => {
+  const dir = site('slow')
+  process.env.PLAN = JSON.stringify(PLAN); process.env.UNMET = '[]'; process.env.SLOW = '取向：大胆'
+  const s = await studio(make(dir).id, 0), state = async () => await (await fetch(s.url + 'api/state')).json() as any
+  const until = async (ok: (d: any) => boolean) => { for (;;) { const d = await state(); if (ok(d)) return d; await new Promise((r) => setTimeout(r, 200)) } }
+  const post = (n: string, b = {}) => fetch(s.url + 'api/' + n, { method: 'POST', headers: { origin: s.url.slice(0, -1) }, body: JSON.stringify(b) })
+  try {
+    await until((d) => !d.busy)
+    await post('answer', { last: true })
+    const early = await until((d) => d.pages[0].runs.length === 1)
+    assert.ok(early.busy, '另一版还在出')
+    const t = performance.now() // 电脑睡眠时不走
+    await post('stop')
+    const d = await until((x) => !x.busy)
+    assert.ok(performance.now() - t < 5000)
+    assert.deepEqual([d.error, d.pages[0].runs.length, d.pages[0].runs[0].status], [null, 1, 'candidate'])
+    process.env.SLOW = '在已有方案上的修改'
+    await post('draft', { page: 0, from: d.pages[0].runs[0].id, notes: '再大' }); await new Promise((r) => setTimeout(r, 1500)); await post('stop')
+    assert.equal((await until((x) => !x.busy)).error, '已停止')
+    // 模型还没启动（正在截图准备）时点停止，也不能让它随后再跑起来。
+    const t2 = performance.now()
+    await post('draft', { page: 0, from: d.pages[0].runs[0].id, notes: '再大' }); await post('stop')
+    assert.equal((await until((x) => !x.busy)).error, '已停止')
+    assert.ok(performance.now() - t2 < 40000)
+  } finally { delete process.env.SLOW; await s.close() }
+})
+
+test('启动命令按项目推断，说不清时给出办法', () => {
+  const at = (n: string, pkg: object, lock = 'package-lock.json') => { const d = join(home, n); mkdirSync(d); writeFileSync(join(d, 'package.json'), JSON.stringify(pkg)); writeFileSync(join(d, lock), ''); return d }
+  assert.equal(devCommand(at('d1', { scripts: { dev: 'vite' } }), 5), 'npm run dev -- --port 5 --strictPort')
+  assert.equal(devCommand(at('d2', { scripts: { dev: 'next dev' } }, 'pnpm-lock.yaml'), 5), 'pnpm run dev -p 5')
+  assert.equal(devCommand(at('d3', { scripts: { start: 'react-scripts start' } }, 'yarn.lock'), 5), 'yarn run start')
+  assert.equal(devCommand(at('d4', { scripts: { dev: 'concurrently "vite" "node api"' } }), 5), 'npm run dev')
+  assert.throws(() => devCommand(at('d5', { scripts: {}, dependencies: { a: '1' } }), 5), /--url/)
+  assert.throws(() => P.createProject('https://github.com/a/b', { agent: 'claude', viewport: { width: 1, height: 1, scale: 1 } }), /克隆/)
+})
+
+test('端口上已有别的程序时换一个，绝不把它当成刚启动的项目', async () => {
+  const { createServer } = await import('node:http')
+  const other = createServer((_q, r) => r.end('别的程序'))
+  await new Promise<void>((ok) => other.listen(0, ok)) // 监听全部地址，和 Next.js 一样
+  const port = (other.address() as { port: number }).port, dir = join(home, 'busy')
+  mkdirSync(dir); mkdirSync(join(dir, 'node_modules')); writeFileSync(join(dir, 'package.json'), '{"scripts":{"dev":"true"}}'); writeFileSync(join(dir, 'package-lock.json'), '')
+  try {
+    assert.notEqual(await freePort(port), port)
+    await assert.rejects(startDev(dir, { port }), /已被占用/)
+    const s = await startDev(dir, { port: await freePort(), command: `node -e "require('http').createServer((q,r)=>r.end('项目')).listen(process.env.PORT)"` })
+    assert.equal(await (await fetch(s.url)).text(), '项目')
+    await s.stop()
+    await assert.rejects(fetch(s.url))
+  } finally { other.close() }
+})
+
+test('代写修改：只写项目内的文件，有一处对不上就都不写', () => {
+  const dir = join(home, 'edits'); mkdirSync(dir); writeFileSync(join(dir, 'a.txt'), 'one two'); writeFileSync(join(home, 'out.txt'), 'x')
+  const give = (edits: object[]) => writeEdits(dir, '说明\n```json\n' + JSON.stringify({ edits, note: 'n' }) + '\n```')
+  assert.throws(() => give([{ file: '../out.txt', old: 'x', new: 'y' }]), /不在项目内/)
+  assert.throws(() => give([{ file: 'a.txt', old: 'one', new: '1' }, { file: 'a.txt', old: 'nope', new: '' }]), /对不上/)
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), 'one two')
+  assert.equal(give([{ file: 'a.txt', old: 'one', new: '1' }, { file: 'a.txt', old: 'two', new: '$&' }]), 'n')
+  assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), '1 $&')
+})
+
+test('登录状态换端口后仍有效；oklch 颜色换算成 rgb；DESIGN.md 通过官方校验', async () => {
+  const file = join(home, 'login.json')
+  writeFileSync(file, JSON.stringify({ cookies: [], origins: [{ origin: 'http://localhost:1', localStorage: [{ name: 'token', value: 'L' }] }], session: { sid: 'S' } }))
+  assert.equal(loginFor(file, 'http://localhost:2/x').state.origins[0]!.origin, 'http://localhost:2')
+  assert.equal(loginFor(file, 'https://example.com/').state.origins[0]!.origin, 'http://localhost:1', '不把本机的登录状态带给外部网站')
+  const { createServer } = await import('node:http')
+  const srv = createServer((_q, r) => { r.setHeader('content-type', 'text/html; charset=utf-8'); r.end('<!doctype html><title>t</title><p style="color:oklch(0.21 0.034 264.665);background:oklch(1 0 0)"></p><button style="background:#0b6bcb;color:#fff">保存</button><script>document.querySelector("p").textContent = localStorage.token + sessionStorage.sid</script>') })
+  await new Promise<void>((ok) => srv.listen(0, '127.0.0.1', ok))
+  try {
+    const url = `http://127.0.0.1:${(srv.address() as { port: number }).port}/`
+    const m = await withBrowser(async (b) => { const page = await openUrl(b, url, { width: 400, height: 300 }, 1, undefined, 'light', undefined, file), r = await measure(page); await page.context().close(); return r })
+    const n = m.nodes.find((x) => x.tag === 'p')!
+    assert.deepEqual([n.text, n.style['color'], n.backdrop], ['LS', 'rgb(16, 24, 40)', 'rgb(255, 255, 255)'])
+    const text = writeDesign('测试: "引号"', tokensOf([m]), { overview: '像账本', dos: ['a'], donts: ['b'] })
+    assert.deepEqual(lintDesign(text), [])
+    assert.match(text, /primary: "#0b6bcb"/)
+  } finally { srv.close() }
+})
+test('表格可以只改某一列；一行里的元素可以推到最右', async () => {
+  const { resolveChanges, mergeChanges, toCss, DIRECTIONS } = await import('../src/patch.ts')
+  const { openStatic } = await import('../src/browser.ts')
+  const row = (a: string, b: string) => `<tr><td>${a}</td><td>${b}</td></tr>`
+  await withBrowser(async (b) => {
+    const { page } = await openStatic(b, `<!doctype html><style>*{margin:0}table{width:400px}</style><div style="display:flex"><b>左</b><i>右</i></div><table>${row('甲', '1')}${row('乙', '22')}</table>`, { width: 500, height: 300 })
+    const m = await measure(page), ref = (t: string) => m.nodes.find((n) => n.text === t)!.ref, bold = DIRECTIONS.find((d) => d.bold)!
+    const change = (r: string, property: string, value: string) => ({ ref: r, property, value, reason: '' })
+    const list = [change(ref('1') + '@col', 'text-align', 'right'), change(ref('1') + '@col', 'font-weight', '600'), change(ref('甲'), 'font-weight', '500'), change(ref('右'), 'margin-left', 'auto')]
+    const { accepted, rejected } = resolveChanges(m, bold, [...list, change(ref('左') + '@col', 'color', '#111111')])
+    assert.deepEqual(rejected.map((x) => x.why), ['不是表格单元格，不能按列改'])
+    assert.equal(resolveChanges(m, DIRECTIONS[0]!, [list[3]!]).accepted.length, 0, '小步微调不放开')
+    await page.addStyleTag({ content: toCss(mergeChanges(accepted), true) })
+    const n = await measure(page), at = (t: string) => n.nodes.find((x) => x.text === t)!
+    assert.deepEqual([at('甲'), at('1'), at('22')].map((x) => [x.style['font-weight'], x.style['text-align']]), [['500', 'start'], ['600', 'right'], ['600', 'right']])
+    assert.equal(at('右').rect.x + at('右').rect.w, 500)
+    await page.context().close()
+  })
+})
+after(() => new Promise((r) => setTimeout(r, 400)))

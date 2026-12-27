@@ -24,13 +24,100 @@ export function contrast(node: Node): number | null {
   return a === null || b === null ? null : (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
 }
 
-function overlapPairs(list: Node[]): Set<string> {
-  const out = new Set<string>()
-  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-    const a = list[i]!.textRect, b = list[j]!.textRect
-    if (a && b && overlap(a, b) > 1) out.add(`${i}|${j}`)
+/** 会影响该元素外观的样式。没有文字就不看字体，没有边框就不看边框色，避免继承值造成误报。 */
+function visibleStyle(n: Node): Record<string, string> {
+  return Object.fromEntries(Object.entries(n.style).filter(([p]) => {
+    if (/^(font-|line-height|letter-spacing)/.test(p)) return n.text !== ''
+    if (p === 'color') return n.text !== '' || n.usesColor
+    // 布局属性的结果就是位置，由位移检查负责；继承下来的 text-align 不代表外观变了。
+    if (/^(text-align|justify-content|align-items|max-width|min-height)$/.test(p)) return false
+    const side = p.match(/^border-(top|right|bottom|left)-color$/)?.[1]
+    return !side || Number.parseFloat(n.style[`border-${side}-width`]!) > 0
+  }))
+}
+export const styleDiff = (a: Node, b: Node): string[] => { const x = visibleStyle(a), y = visibleStyle(b); return [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((p) => x[p] !== y[p]) }
+
+/** 把两次渲染的元素一一对应。数量不同时按标签、文字和图片做最长公共子序列，不靠下标硬配。 */
+export function align(base: Measurement, next: Measurement): Map<Node, Node> {
+  const a = base.nodes, b = next.nodes, key = (n: Node) => `${n.tag}|${norm(n.text)}|${n.image}`
+  if (a.length === b.length && a.every((n, i) => n.tag === b[i]!.tag)) return new Map(a.map((n, i) => [n, b[i]!]))
+  const ka = a.map(key), kb = b.map(key), w = b.length + 1, t = new Uint32Array((a.length + 1) * w)
+  for (let i = a.length - 1; i >= 0; i--) for (let j = b.length - 1; j >= 0; j--) t[i * w + j] = ka[i] === kb[j] ? t[(i + 1) * w + j + 1]! + 1 : Math.max(t[(i + 1) * w + j]!, t[i * w + j + 1]!)
+  const out = new Map<Node, Node>()
+  for (let i = 0, j = 0; i < a.length && j < b.length;) {
+    if (ka[i] === kb[j]) out.set(a[i++]!, b[j++]!)
+    else t[(i + 1) * w + j]! >= t[i * w + j + 1]! ? i++ : j++
   }
   return out
+}
+
+/** 受保护的元素（锁定的，或允许范围之外的）最终外观必须不变，不论改动是直接写的还是从父元素继承来的。 */
+export function guard(base: Measurement, next: Measurement, isProtected: (n: Node) => boolean, rule: 'locked-changed' | 'out-of-scope'): Finding[] {
+  const pairs = align(base, next), who = rule === 'locked-changed' ? '锁定的' : '范围外的', out: Finding[] = [], lost: Node[] = []
+  for (const n of base.nodes) {
+    if (!isProtected(n)) continue
+    const m = pairs.get(n)
+    if (!m) { lost.push(n); continue }
+    const props = styleDiff(n, m)
+    if (props.length) out.push({ rule, level: 'fail', message: `${who}“${n.text || n.selector}”外观变化：${props.join('、')}` })
+  }
+  if (lost.length) out.push({ rule, level: lost.some((n) => n.text || n.image) ? 'fail' : 'warn', message: `${lost.length} 个${who}元素对应不上，例如 ${lost[0]!.text || lost[0]!.selector}` })
+  return out
+}
+
+/** 整页重写没有逐条白名单，只能事后看有没有动到本次方向之外的属性。 */
+export function offDirection(base: Measurement, next: Measurement, allowed: string[]): Finding[] {
+  const ok = (p: string) => allowed.includes(p) || (/^border-.*-radius$/.test(p) && allowed.includes('border-radius')) || (/^border-.*-color$/.test(p) && allowed.includes('border-color'))
+  const hit = [...align(base, next)].map(([a, b]) => ({ a, props: styleDiff(a, b).filter((p) => !ok(p)) })).filter((x) => x.props.length)
+  return hit.length ? [{ rule: 'off-direction', level: 'warn', message: `${hit.length} 个元素改了本次方向之外的属性，例如“${hit[0]!.a.text || hit[0]!.a.selector}”的 ${hit[0]!.props.join('、')}` }] : []
+}
+
+/** 只给读屏软件的文字藏在 1px 的盒子里，不算裁切。 */
+export const cutOff = (n: Node) => (n.rect.w <= 2 || n.rect.h <= 2 ? 0 : n.clipped)
+
+/** 正文滚动时会从固定的弹窗下面经过，滚开就能看到，不算重叠。顶部固定栏压住开头的内容滚不出来，仍然算。 */
+function scrollsClear(m: Measurement, a: Node, b: Node): boolean {
+  if (a.pinned === b.pinned) return false
+  const p = (a.pinned ? a : b).shownText!, t = (a.pinned ? b : a).shownText!
+  const up = p.y - m.top > m.height * 0.3 && m.scrollHeight - m.height - m.top >= t.y + t.h - p.y
+  return up || m.top >= p.y + p.h - t.y
+}
+
+/** 画面高度内有多大比例的文字伸到了右边界之外。 */
+export function offRight(m: Measurement): number {
+  const list = m.nodes.filter((n) => n.text && n.rect.w > 2 && n.rect.h > 2 && n.rect.y - m.top < m.height && n.rect.y + n.rect.h > m.top && n.rect.x + n.rect.w > 0)
+  return list.length < 5 ? 0 : list.filter((n) => n.rect.x + n.rect.w > m.width + 4).length / list.length
+}
+
+/** 整体布局装不进画面。个别表格、图表比画面宽很常见，不算。 */
+export function misfit(m: Measurement): boolean {
+  if (offRight(m) > 0.3) return true
+  if (m.scrollWidth <= m.width * 1.25) return false
+  return m.nodes.filter((n) => n.seen && /^(div|main|section|article|header|footer|nav|aside|ul|form)$/.test(n.tag) && n.rect.y - m.top < m.height && n.rect.y + n.rect.h > m.top && n.rect.x < m.width && n.rect.x + n.rect.w > m.width * 1.1).length >= 5
+}
+
+function overlapPairs(m: Measurement, list: Node[]): Set<string> {
+  const out = new Set<string>()
+  for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
+    const a = list[i]!.shownText, b = list[j]!.shownText
+    if (a && b && overlap(a, b) > 1 && !scrollsClear(m, list[i]!, list[j]!)) out.add(`${i}|${j}`)
+  }
+  return out
+}
+
+/** 只看首屏：列表每行长高 1px 时，屏外元素累计位移很大是正常的，由页面高度变化提示。 */
+export const onScreen = (m: Measurement, n: Node) => n.seen && n.rect.y - m.top < m.height && n.rect.y - m.top + n.rect.h > 0 && n.rect.x < m.width && n.rect.x + n.rect.w > 0
+
+/** 同一规则命中很多次时只保留前三条，避免长页面刷屏。 */
+export function condense(list: Finding[]): Finding[] {
+  const n = new Map<string, number>(), key = (f: Finding) => `${f.rule}|${f.level}`
+  for (const f of list) n.set(key(f), (n.get(key(f)) ?? 0) + 1)
+  const seen = new Map<string, number>()
+  return list.flatMap((f) => {
+    const k = key(f), i = (seen.get(k) ?? 0) + 1, total = n.get(k)!
+    seen.set(k, i)
+    return total <= 4 || i < 3 ? [f] : i === 3 ? [{ ...f, message: `${f.message}（同类问题共 ${total} 处）` }] : []
+  })
 }
 
 export function check(base: Measurement, next: Measurement, opt: CheckOptions = DEFAULT_CHECK): Finding[] {
@@ -55,36 +142,90 @@ export function check(base: Measurement, next: Measurement, opt: CheckOptions = 
   })
   const broken = ni.filter((n) => n.imageBroken).length
   if (broken > bi.filter((n) => n.imageBroken).length) add('image-broken', 'fail', `${broken} 张图片无法显示`)
+  if (base.nodes.length !== next.nodes.length) add('structure', 'warn', `元素数量变化：${base.nodes.length} → ${next.nodes.length}，请确认没有多余或缺失的装饰`)
   if (next.scrollWidth > Math.max(base.scrollWidth, next.width)) add('overflow-x', 'fail', `出现横向溢出：${next.scrollWidth}px`)
   const dh = next.scrollHeight - base.scrollHeight
   if (Math.abs(dh) > opt.maxHeightChange) add('height', 'warn', `页面高度变化 ${dh > 0 ? '+' : ''}${dh}px`)
   if (sameText) {
-    const known = overlapPairs(bt)
-    for (const p of overlapPairs(nt)) if (!known.has(p)) { const [i, j] = p.split('|').map(Number); add('text-overlap', 'fail', `文字重叠：“${nt[i!]!.text}”与“${nt[j!]!.text}”`) }
+    const known = overlapPairs(base, bt)
+    for (const p of overlapPairs(next, nt)) if (!known.has(p)) { const [i, j] = p.split('|').map(Number); add('text-overlap', 'fail', `文字重叠：“${nt[i!]!.text}”与“${nt[j!]!.text}”`) }
     bt.forEach((b, i) => {
       const n = nt[i]!
-      if (n.clipped > b.clipped + 1) add('text-clipped', 'fail', `文字被裁切 ${n.clipped}px：“${n.text}”`)
+      if (b.rect.w > 2 && b.rect.h > 2 && n.clipped > b.clipped + 1) add('text-clipped', 'fail', `文字被裁切 ${n.clipped}px：“${n.text}”`)
       if (n.veil !== b.veil) add('veil', 'warn', `“${n.text}”的遮罩、裁剪或变形样式有变化，请确认文字仍完整可见`)
       const lh = (x: Node) => Number.parseFloat(x.style['line-height']!) || Number.parseFloat(x.style['font-size']!) * 1.4
       if (b.textRect && n.textRect && Math.round(n.textRect.h / lh(n)) > Math.max(1, Math.round(b.textRect.h / lh(b)))) add('text-wrap', 'warn', `新增折行：“${n.text}”`)
       const cb = contrast(b), cn = contrast(n)
-      if (cb !== null && cn !== null && cn < 4.5 && cn < cb - 0.1) add('contrast', 'warn', `对比度下降 ${cb.toFixed(2)} → ${cn.toFixed(2)}：“${n.text}”`)
+      if (cb !== null && cn !== null) {
+        // WCAG AA：24px 以上，或 18.66px 以上的粗体，只要求 3:1。
+        const size = Number.parseFloat(n.style['font-size']!), need = size >= 24 || (size >= 18.66 && Number(n.style['font-weight']) >= 700) ? 3 : 4.5
+        if (cb >= need && cn < need) add('contrast-lost', 'warn', `对比度跌破 ${need}：${cb.toFixed(2)} → ${cn.toFixed(2)}：“${n.text}”`)
+        else if (cn < need && cn < cb - 0.1) add('contrast', 'warn', `对比度下降 ${cb.toFixed(2)} → ${cn.toFixed(2)}：“${n.text}”`)
+      }
     })
     const moved = [...bt.map((b, i) => [b, nt[i]!] as const), ...(bi.length === ni.length ? bi.map((b, i) => [b, ni[i]!] as const) : [])]
-      .map(([b, n]) => ({ b, d: Math.max(Math.abs(b.rect.x - n.rect.x), Math.abs(b.rect.y - n.rect.y)) })).filter((m) => m.d > opt.maxShift)
+      .filter(([b]) => onScreen(base, b))
+      .map(([b, n]) => ({ b, d: Math.max(Math.abs(b.rect.x - n.rect.x), Math.abs(b.rect.y - base.top - (n.rect.y - next.top))) })).filter((m) => m.d > opt.maxShift)
     if (moved.length) { const worst = moved.sort((a, b) => b.d - a.d)[0]!; add('layout-shift', 'fail', `${moved.length} 个元素位移超过 ${opt.maxShift}px，最大 ${worst.d.toFixed(0)}px：${worst.b.text || worst.b.selector}`) }
   }
   return out
 }
 
-/** 补丁写进去了但计算值没变，说明被更高优先级的样式盖住或元素已不在。 */
-export function ineffective(next: Measurement, changes: ResolvedChange[]): Finding[] {
-  const dead = changes.filter((c) => { const n = next.nodes.find((x) => x.selector === c.selector); return !n || currentValue(n.style, c.property) === c.from })
-  return dead.length ? [{ rule: 'patch-ineffective', level: 'fail', message: `${dead.length} 条改动没有生效，例如 ${dead[0]!.label} 的 ${dead[0]!.property}` }] : []
+/** 区分真正生效的改动。没生效说明被页面样式盖住，或元素在这次加载里不存在；这些不该出现在交付清单里。 */
+export function splitEffective(next: Measurement, changes: ResolvedChange[]): { live: ResolvedChange[]; dead: ResolvedChange[] } {
+  const by = new Map(next.nodes.map((n) => [n.selector, n])), live: ResolvedChange[] = [], dead: ResolvedChange[] = []
+  for (const c of changes) {
+    const works = (s: string) => { const n = by.get(s); return n !== undefined && currentValue(n.style, c.property) !== c.from }
+    const on = c.selectors.filter(works)
+    if (on.length) live.push(on.length === c.selectors.length ? c : { ...c, selectors: on })
+    if (on.length < c.selectors.length) dead.push({ ...c, selectors: c.selectors.filter((s) => !works(s)) })
+  }
+  return { live, dead }
 }
+
+/** 撤掉个别改动就能恢复的问题：几何越界，或把原本达标的文字改得不达标。 */
+const GEOMETRY = new Set(['layout-shift', 'text-overlap', 'text-clipped', 'overflow-x', 'image-ratio'])
+export const trimmable = (f: Finding) => f.rule === 'contrast-lost' || (f.level === 'fail' && GEOMETRY.has(f.rule))
 
 /** 测量结果完全一致但像素变了：检查器看不懂的变化，不能当作通过。 */
 export function unexplained(base: Measurement, next: Measurement, pixelRatio: number): Finding[] {
   const view = (m: Measurement) => JSON.stringify(m.nodes.map(({ rect, text, image, style }) => [rect, text, image, style]))
   return pixelRatio > 0 && view(base) === view(next) ? [{ rule: 'unexplained-pixels', level: 'warn', message: `画面有 ${(pixelRatio * 100).toFixed(2)}% 像素变化，但测量不到原因，请对照差异图确认` }] : []
+}
+
+/** 没列出的页面被公共组件带动后，有没有坏：缺字、重叠、裁切、溢出。样子变了是预期的，由人看图确认。 */
+export const damaged = (before: Measurement, after: Measurement) => condense(check(before, after, { maxShift: Infinity, maxHeightChange: Infinity }).filter((f) => f.level === 'fail' || f.rule === 'contrast-lost')).map((f) => f.message)
+
+/** 源码改完后的页面和设计稿差在哪里。broken：内容变了或布局坏了；diffs：外观还没对上，按元素列出目标值和现值。 */
+export function mismatches(want: Measurement, got: Measurement): { broken: string[]; diffs: string[] } {
+  const broken = check(want, got, { maxShift: Infinity, maxHeightChange: Infinity }).filter((f) => f.level === 'fail').map((f) => f.message)
+  const near = (a: string, b: string) => {
+    const x = a.match(/-?[\d.]+/g) ?? [], y = b.match(/-?[\d.]+/g) ?? []
+    // 字号、圆角差半个像素，颜色差 2 级，肉眼分不出。
+    return a.replace(/-?[\d.]+/g, '') === b.replace(/-?[\d.]+/g, '') && x.length === y.length && x.every((v, i) => Math.abs(+v - +y[i]!) <= (/rgb/.test(a) ? (i === 3 ? 0.03 : 2) : 0.5))
+  }
+  const groups = new Map<string, { names: string[]; line: string }>(), moved: string[] = []
+  for (const [a, b] of align(want, got)) {
+    const name = a.text ? `“${a.text.slice(0, 24)}”` : `<${a.kind.split('>').at(-1)!.split('.').slice(0, 3).join('.')}>`
+    // 间距和行高只影响位置，下面比的是文字和色块最终落在哪里，不比写法。
+    const at = (n: Node, p: string) => (/^border-(color|radius)$/.test(p) ? currentValue(n.style, p) : n.style[p]!)
+    // 四条边、四个角一起变时合成一条。
+    let props = styleDiff(a, b)
+    for (const [re, all] of [[/^border-\w+-color$/, 'border-color'], [/^border-\w+-\w+-radius$/, 'border-radius']] as const) if (props.filter((p) => re.test(p)).length === 4 && !/ (?=rgb|\d)/.test(at(a, all).replace(/, /g, ',') + at(b, all).replace(/, /g, ','))) props = [...props.filter((p) => !re.test(p)), all]
+    for (const p of props) {
+      if (/^(padding|margin|row-gap|column-gap|line-height|letter-spacing)/.test(p) || near(at(a, p), at(b, p))) continue
+      const line = `${p} 应为 ${at(a, p)}，现在是 ${at(b, p)}`, key = `${a.kind}|${line}`, g = groups.get(key)
+      g ? g.names.push(name) : groups.set(key, { names: [name], line })
+    }
+    // 没有底色、边框和图片的容器，大小变了也看不见，由里面的内容代表。
+    const s = a.style, boxed = a.image !== null || s['background-color'] !== 'rgba(0, 0, 0, 0)' || s['box-shadow'] !== 'none' || currentValue(s, 'border-color') !== '' || /^(input|textarea|select)$/.test(a.tag)
+    for (const [x, y] of [...(boxed ? [[a.rect, b.rect]] : []), ...(a.textRect && b.textRect ? [[a.textRect, b.textRect]] : [])] as [Rect, Rect][]) {
+      if (!onScreen(want, a) || Math.max(...(['x', 'y', 'w', 'h'] as const).map((k) => Math.abs(x[k] - y[k]))) <= 2) continue
+      moved.push(`${name}（${a.kind.split('>').at(-1)}）${x === a.rect ? '' : '的文字'}位置和大小应为 [${x.x},${x.y} ${x.w}×${x.h}]，现在是 [${y.x},${y.y} ${y.w}×${y.h}]`)
+      break
+    }
+  }
+  const styles = [...groups.values()].map((g) => `${g.names[0]}${g.names.length > 1 ? ` 等 ${g.names.length} 处` : ''} 的 ${g.line}`)
+  // 上面的元素高了几像素，下面会全部跟着错位。文档顺序里最先错的最接近原因，只列前几个。
+  return { broken, diffs: [...styles, ...moved.slice(0, 12), ...(moved.length > 12 ? [`另有 ${moved.length - 12} 个元素跟着错位`] : [])] }
 }

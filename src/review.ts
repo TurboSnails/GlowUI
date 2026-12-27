@@ -32,7 +32,7 @@ export function reviewData(id: string) {
     candidates: runs.map((r) => {
       const score = review.scores[r.id] ?? null
       return {
-        key: review.labels[r.id]!, direction: r.kind === 'merge' ? '组合版' : r.kind === 'design' ? '新设计' : findDirection(c, r.direction!).title,
+        key: review.labels[r.id]!, direction: r.kind === 'merge' ? '组合版' : r.kind === 'design' ? '新设计' : findDirection(c, r.direction!).title + (r.screen ? ` 第${r.screen}屏` : ''),
         status: r.status, findings: r.findings, score, hasBefore: r.kind !== 'design',
         changes: r.changes.map((x, index) => ({ index, region: x.region, label: x.label, property: x.property, from: x.from, value: x.value, reason: x.reason })),
         reveal: score ? { run: r.id, kind: r.kind, mode: r.mode, agent: r.agent?.id, model: r.agent?.model ?? null, seconds: r.agent ? Math.round(r.agent.durationMs / 1000) : null } : null,
@@ -67,6 +67,7 @@ export function serve(id: string, port: number): Promise<{ url: string; close: (
   const page = readFileSync(new URL('./review.html', import.meta.url))
   const json = (res: ServerResponse, code: number, v: unknown) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(v)) }
   const server = createServer(async (req, res) => {
+    res.setHeader('connection', 'close') // 电脑睡眠再醒来时，浏览器可能复用已被服务端关掉的长连接而报错；本机请求不需要长连接。
     try {
       const host = req.headers.host ?? '', actual = (server.address() as { port: number }).port
       // 防 DNS 重绑定与跨站提交。
