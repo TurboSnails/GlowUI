@@ -3,12 +3,21 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import pixelmatch from 'pixelmatch'
 import { PNG } from 'pngjs'
+import { comparisonRecord, comparisonDelta, verifiedRecord, type ComparisonRecord, type ComparisonDelta } from './comparison-recheck.ts'
+import { collectControls, semanticFindings } from './controls.ts'
+import { pointerBlocks, pointerFindings } from './pointer.ts'
+import { auditFindings, auditPage } from './audit.ts'
 import { openStatic, withBrowser } from './browser.ts'
 import { check, condense, DEFAULT_CHECK, guard, unexplained, type Finding } from './check.ts'
-import { measure } from './measure.ts'
+import { compareKeyboard, DEFAULT_TABS, walkKeyboard, type KeyboardOptions, type KeyboardReport } from './keyboard.ts'
+import { visualDiff, type VisualDiff } from './visual-diff.ts'
+import { scanPlan, widthEvidence, type Size } from './breakpoints.ts'
+import { measureComparison } from './measure.ts'
+import { linkFindings } from './link-comparison.ts'
+import { fieldFindings, coverFields } from './form-comparison.ts'
 
 export type Verdict = 'pass' | 'fail' | 'manual'
-export type Report = { verdict: Verdict; findings: Finding[] }
+export type Report = { verdict: Verdict; findings: Finding[]; keyboard?: KeyboardReport; visual?:VisualDiff }
 export type SceneNode = { tag: string | null; text: string; box: { x: number; y: number; w: number; h: number }; allowed: boolean }
 
 const report = (findings: Finding[]): Report => ({ findings: condense(findings), verdict: findings.some((f) => f.level === 'fail') ? 'fail' : findings.length ? 'manual' : 'pass' })
@@ -68,37 +77,161 @@ export function compareScenes(a: { nodes: SceneNode[]; image: PNG }, b: { nodes:
   return out
 }
 
-const png = (p: string) => PNG.sync.read(readFileSync(p))
-export async function compareFiles(before: string, after: string, allow: string[], size: string): Promise<Report> {
+function png(p:string, visual=false) {
+  const bytes = readFileSync(p)
+  if (bytes.length<24 || (visual && bytes.readUInt32BE(16)*bytes.readUInt32BE(20)>32e6)) throw new Error('PNG 无效或超过 3200 万像素，请换一张小图')
+  return PNG.sync.read(bytes)
+}
+type CompareOptions = KeyboardOptions & { visual?:boolean; showFields?:boolean }
+function checkOptions(options:CompareOptions, html:boolean) {
+  if (options.showFields && (!html || !options.visual)) throw new Error('--show-fields 仅用于 HTML 文件的带图对照')
+  const tabs = options.tabs ?? DEFAULT_TABS
+  if (html && (!Number.isInteger(tabs) || tabs < 0 || tabs > 100)) throw new Error('--tabs 需为 0 到 100 的整数')
+}
+
+export async function compareFiles(before: string, after: string, allow: string[], size: string, options: CompareOptions = {}): Promise<Report> {
   for (const f of [before, after]) if (!existsSync(f)) throw new Error(`找不到 ${f}`)
   const kind = (f: string) => (/\.uitree\.json$/i.test(f) ? 'uitree' : /\.html?$/i.test(f) ? 'html' : /\.png$/i.test(f) ? 'png' : null)
   const k = kind(before)
   if (!k || k !== kind(after)) throw new Error('前后两个文件需为同一类型：.html、.uitree.json 或 .png')
+  checkOptions(options,k==='html')
   if (k === 'uitree') {
-    const scene = (f: string) => { const image = f.replace(/\.uitree\.json$/i, '.png'); if (!existsSync(image)) throw new Error(`缺少同名截图 ${image}`); return { nodes: readUiTree(JSON.parse(readFileSync(f, 'utf8')), allow), image: png(image) } }
-    return report(compareScenes(scene(before), scene(after)))
+    const scene = (f: string) => { const image = f.replace(/\.uitree\.json$/i, '.png'); if (!existsSync(image)) throw new Error(`缺少同名截图 ${image}`); return { nodes: readUiTree(JSON.parse(readFileSync(f, 'utf8')), allow), image: png(image, options.visual) } }
+    const a = scene(before), b = scene(after)
+    const result = report(compareScenes(a,b))
+    if (options.visual) result.visual = visualDiff(a.image,b.image,k)
+    return result
   }
   if (k === 'png') {
-    const a = png(before), b = png(after)
-    if (a.width !== b.width || a.height !== b.height) return report([{ rule: 'image-size', level: 'warn', message: '截图尺寸不同，无法对比' }])
-    const d = pixelmatch(a.data, b.data, undefined, a.width, a.height, { threshold: 0 , includeAA: true })
-    return d ? report([{ rule: 'pixels-only', level: 'warn', message: `${d} 像素不同。只有截图时读不到文字和结构，内容是否改变需要人确认` }]) : report([])
+    const a = png(before,options.visual), b = png(after,options.visual)
+    const visual = options.visual ? visualDiff(a,b,k) : undefined
+    const pixels = a.width !== b.width || a.height !== b.height ? undefined :
+      visual?.pixels ?? pixelmatch(a.data,b.data,undefined,a.width,a.height,{threshold:0,includeAA:true})
+    const result = report(pixels === undefined ? [{rule:'image-size',level:'warn',message:'截图尺寸不同，无法逐像素对齐'}] :
+      pixels ? [{rule:'pixels-only',level:'warn',message:`${pixels} 像素不同。只有截图时读不到文字和结构，内容是否改变需要人确认`}] : [])
+    if (visual) result.visual = visual
+    return result
   }
-  if (!/^\d+x\d+$/.test(size)) throw new Error('--size 格式为 375x812')
-  const [width, height] = size.split('x').map(Number) as [number, number]
+  const viewport=compareSize(size)
+  return compareHTML(webFile(before),webFile(after),allow,viewport,options)
+}
+
+const webFile=(file:string)=>({html:readFileSync(file,'utf8'),root:dirname(file)})
+type WebFile=ReturnType<typeof webFile>
+function compareSize(text:string):Size {
+  if (!/^[1-9]\d*x[1-9]\d*$/.test(text)) throw new Error('--size 格式为 390x844 或 390x844,1280x800')
+  const [width,height]=text.split('x').map(Number) as [number,number]
+  if (width>8192 || height>8192 || width*height>32e6) throw new Error('检查尺寸无效或过大，请调整宽高')
+  return {width,height}
+}
+
+async function compareHTML(before:WebFile,after:WebFile,allow:string[],viewport:Size,options:CompareOptions):Promise<Report> {
+  const tabs = options.tabs ?? DEFAULT_TABS
   return withBrowser(async (b) => {
-    const shot = async (f: string) => {
-      const { page } = await openStatic(b, readFileSync(f, 'utf8'), { width, height }, 1, dirname(f)), m = await measure(page)
-      const inside = await page.evaluate(({ l, all }) => ({ missing: l.filter((s) => !document.querySelector(s)), hit: all.filter((s) => l.some((r) => document.querySelector(s)?.closest(r))) }), { l: allow, all: m.nodes.map((n) => n.selector) })
-      const image = PNG.sync.read(await page.screenshot({ animations: 'disabled' }))
-      await page.context().close()
-      return { m, image, inside }
+    const shot = async (f: WebFile) => {
+      const { page } = await openStatic(b, f.html, viewport, 1, f.root)
+      try {
+        const snapshot = await measureComparison(page), {m} = snapshot
+        const inside = await page.evaluate(({ l, all }) => ({ missing: l.filter((s) => !document.querySelector(s)), hit: all.filter((s) => l.some((r) => document.querySelector(s)?.closest(r))) }), { l: allow, all: m.nodes.map((n) => n.selector) })
+        const image = PNG.sync.read(await page.screenshot({ animations: 'disabled' }))
+        const audit = await auditPage(page), pointer = await pointerBlocks(page)
+        const controls = await collectControls(page,m)
+        const walk = tabs ? await walkKeyboard(page, options) : undefined
+        return { ...snapshot, image, inside, audit, pointer, controls, walk }
+      } finally { await page.context().close() }
     }
-    const [x, y] = await Promise.all([shot(before), shot(after)]), findings = check(x.m, y.m)
+    // 两边共用进度回调和临时目录，停止时要等两边都释放页面，避免旧任务继续改写状态。
+    const [a, z] = await Promise.allSettled([shot(before), shot(after)])
+    if (a.status === 'rejected') throw a.reason
+    if (z.status === 'rejected') throw z.reason
+    const x = a.value, y = z.value, findings = check(x.m, y.m)
     if (x.inside.missing.length) throw new Error(`--allow 没有命中元素：${x.inside.missing.join('、')}`)
     if (allow.length) { const hit = new Set(x.inside.hit); findings.push(...guard(x.m, y.m, (n) => !hit.has(n.selector), 'out-of-scope')) }
     const same = x.image.width === y.image.width && x.image.height === y.image.height
-    const d = same ? pixelmatch(x.image.data, y.image.data, undefined, x.image.width, x.image.height, { threshold: 0.02 }) : 0
-    return report([...findings, ...unexplained(x.m, y.m, d / (x.image.width * x.image.height))])
+    const compare = () => same ? pixelmatch(x.image.data, y.image.data, undefined, x.image.width, x.image.height, { threshold: 0.02 }) : 0
+    const changes = [...fieldFindings(x,y), ...linkFindings(x,y)]
+    findings.push(...changes)
+    // 保留原始检查结果，带图报告的像素统计只使用分享版本。
+    const original = options.visual && (x.fields.length || y.fields.length) ? compare() : undefined
+    let visual:VisualDiff|undefined
+    if (options.visual) {
+      const before=coverFields(x,y,x.image,options.showFields===true), after=coverFields(y,x,y.image,options.showFields===true)
+      visual=visualDiff(x.image,y.image,'html')
+      if (before || after) visual.covered={before,after}
+      if (options.showFields && (x.fields.length || y.fields.length)) visual.showFields=true
+    }
+    const d = original ?? visual?.pixels ?? compare()
+    findings.push(...auditFindings(y.audit, x.audit), ...pointerFindings(y.pointer,x.pointer), ...semanticFindings(x.controls,y.controls), ...(changes.length ? [] : unexplained(x.m, y.m, d / (x.image.width * x.image.height))))
+    const focus = x.walk && y.walk ? compareKeyboard(y.walk,x.walk) : undefined
+    if (focus) findings.push(...focus.findings)
+    const result = report(findings)
+    if (focus) result.keyboard = focus.keyboard
+    if (visual) result.visual = visual
+    return result
   })
+}
+
+export type ComparisonSet = {
+  results:(Report & {size:string})[]
+  verdict:Verdict
+  recheck:ComparisonRecord
+  delta?:ComparisonDelta
+  note?:string
+}
+
+type SetOptions = CompareOptions & {
+  against?:unknown
+  breakpoints?: boolean
+  progress?:(label:string)=>void
+}
+
+async function planComparison(files:WebFile[],requested:Size[],progress:SetOptions['progress']) {
+  return withBrowser(async browser=>{
+    const media={queries:[] as string[],inaccessible:0}, containers={edges:[] as number[],partial:false}
+    for(const [i,file] of files.entries()){
+      progress?.('正在查找改'+(i?'后':'前')+'页面的布局切换点')
+      const {page}=await openStatic(browser,file.html,requested[0] ?? {width:390,height:844},1,file.root)
+      try {
+        const probe=await widthEvidence(page)
+        media.queries.push(...probe.media.queries)
+        media.inaccessible+=probe.media.inaccessible
+        containers.edges.push(...probe.found.edges)
+        containers.partial ||= probe.found.partial
+      } finally {await page.context().close()}
+    }
+    return scanPlan(media,requested,containers)
+  })
+}
+
+/** 顺序核对各尺寸；每个尺寸仍并行渲染改前和改后，完成或停止时释放两个页面。 */
+export async function compareSizes(before:string,after:string,allow:string[],sizes:string[],options:SetOptions={}):Promise<ComparisonSet> {
+  if (![before,after].every(path=>/\.html?$/i.test(path))) throw new Error('多尺寸和布局切换检查只适用于两个 HTML 文件')
+  checkOptions(options,true)
+  const a=webFile(before), b=webFile(after)
+  if (options.against!==undefined && sizes.length) throw new Error('复查使用上次的实测尺寸，--against 不能和 --size 同时使用')
+  const prior=options.against===undefined ? undefined : verifiedRecord(options.against,a.html,allow,options.tabs)
+  const tabs=prior?.tabs ?? options.tabs ?? DEFAULT_TABS
+  const requested=(prior ? prior.rows.map(row=>row.size) : [...new Set(sizes)]).map(compareSize)
+  if (!requested.length && !options.breakpoints) throw new Error('请选择尺寸或检查布局切换点')
+  const plan=options.breakpoints ? await planComparison([a,b],requested,options.progress) : {sizes:requested,note:undefined}
+  if (options.visual && plan.sizes.reduce((sum,s)=>sum+s.width*s.height,0)>32e6)
+    throw new Error('带图对照的尺寸合计超过 3200 万像素，请减少尺寸或分批比较')
+  const results:ComparisonSet['results']=[]
+  for(const [i,viewport] of plan.sizes.entries()){
+    const size=viewport.width+'x'+viewport.height
+    const label=`正在比较 ${i+1}/${plan.sizes.length} · ${size.replace('x','×')}`
+    options.progress?.(label)
+    let furthest=0
+    try {
+      const result=await compareHTML(a,b,allow,viewport,{...options,tabs,onStep(step){
+        furthest=Math.max(furthest,step)
+        options.progress?.(label+' · 比较键盘路径，Tab 第 '+furthest+' 步')
+        options.onStep?.(step)
+      }})
+      results.push({size,...result})
+    } catch (e) {throw new Error(size+' · '+(e as Error).message,{cause:e})}
+  }
+  const verdict=results.some(r=>r.verdict==='fail')?'fail':results.some(r=>r.verdict==='manual')?'manual':'pass'
+  const recheck=comparisonRecord(a.html,allow,tabs,results)
+  return {results,verdict,note:plan.note,recheck,delta:prior && comparisonDelta(prior,recheck)}
 }

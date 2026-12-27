@@ -208,6 +208,149 @@ test('一页走完全程：提问、出稿、按意见修改、通过，源码�
   } finally { await s.close() }
 })
 
+test('改源码后核对已选和关联页面，像素没变也报告丢失的按钮名称、点击拦截与指针穿透，不追加模型调用', async () => {
+  const dir = site('accessibility')
+  for (const name of ['index.html', 'same.html']) {
+    const file = join(dir, name)
+    writeFileSync(file, readFileSync(file, 'utf8') + '<style>button{background:#133967;color:white;min-width:38px;min-height:38px}footer{position:relative;display:inline-block}footer::after{content:"";position:absolute;inset:0;pointer-events:none}</style><footer><button aria-label="菜单" style="width:40px;height:40px"></button></footer><section style="pointer-events: auto"><button>预览</button></section><button aria-label="private-old">+</button><button style="display:block;background:#133967;width:92px;height:44px;margin:10px" aria-describedby="private-desc">取件</button><div id="private-desc">出示短信</div>')
+  }
+  git(dir, 'commit', '-qam', '添加菜单')
+  process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } })
+  process.env.UNMET = '[]'
+  const p = await ready(dir)
+  writeFileSync(log, '')
+  process.env.EDIT = JSON.stringify([[['a.css', 'h1{font-size:16px', 'h1{font-size:24px'],
+    ...['index.html','same.html'].flatMap(name=>[[name,' aria-label="菜单"',''],[name,'pointer-events:none','pointer-events:auto'],[name,'pointer-events: auto','pointer-events: none'],[name,'aria-label="private-old"','aria-label="private-new"'],[name,' aria-describedby="private-desc"','']])]])
+  const done = await apply(p)
+  assert.deepEqual(done.pages[0]!.diffs, [])
+  assert.deepEqual(done.pages[0]!.accessibility?.map(f => f.rule), ['axe-button-name','pointer-blocked','pointer-none','control-name','control-description'])
+  const other = done.others?.find(x => x.path === '/same.html')
+  assert.equal(other?.pixels, 0)
+  assert.deepEqual(other?.accessibility?.map(f => f.rule), ['axe-button-name','pointer-blocked','pointer-none','control-name','control-description'])
+  assert.equal(done.pages[0]!.accessibility!.at(-1)!.locations![0]!.source,undefined)
+  assert.deepEqual(other!.accessibility!.at(-1)!.locations!.map(l=>l.source),['previous','previous'])
+  assert.doesNotMatch(JSON.stringify([done.pages[0]!.accessibility,other?.accessibility]),/private-old|private-new|textKey|private-desc|出示短信/)
+  assert.equal(calls().filter(c => c.kind === 'edit').length, 1)
+})
+
+test('改源码核对目标链接，跳转参数变化需要修正，动态签名和关联页只提醒', async t => {
+  const dir=site('link-guard')
+  for (const name of ['index.html','same.html']) {
+    const file=join(dir,name)
+    writeFileSync(file,readFileSync(file,'utf8')+
+      '<main><a id="private-link" href="/details?order=private-original">查看详情</a></main>'+
+      '<script>const a=document.querySelector("main a");a.href+="&nonce="+crypto.randomUUID();a.ariaLabel="查看详情 private-"+crypto.randomUUID()</script>')
+  }
+  git(dir,'commit','-qam','订单详情入口')
+  process.env.PLAN=JSON.stringify({ h1:{'font-size':'24px'} })
+  process.env.UNMET='[]'
+  const p=await ready(dir)
+  writeFileSync(log,'')
+  process.env.EDIT=JSON.stringify([
+    [['a.css','h1{font-size:16px','h1{font-size:24px'],['index.html','private-original','private-new'],['same.html','/details?','/changed?']],
+    [['index.html','private-new','private-original']],
+  ])
+  const result=await apply(p)
+  const edits=calls().filter(c=>c.kind==='edit')
+  assert.equal(edits.length,2)
+  assert.match(edits[1].text,/链接.*查询参数变化.*main > a/)
+  assert.equal(result.pages[0]!.pixels,0)
+  assert.ok(result.pages[0]!.accessibility?.some(f=>f.rule==='link-variable' && f.level==='warn'))
+  assert.ok(result.pages[0]!.accessibility?.some(f=>f.rule==='control-variable' && f.level==='warn'))
+  const other=result.others!.find(o=>o.path==='/same.html')!
+  assert.equal(other.pixels,0)
+  assert.ok(other.accessibility?.some(f=>f.rule==='link-changed' && f.level==='warn'))
+  assert.ok(other.accessibility?.some(f=>f.rule==='control-variable' && f.level==='warn'))
+  assert.doesNotMatch(JSON.stringify([edits,P.loadProject(p.id).applied]),/private-|nonce=/)
+  const app=await studio(p.id,0)
+  t.after(()=>app.close())
+  await withBrowser(async b=>{
+    const tab=await b.newPage({viewport:{width:390,height:844}})
+    tab.setDefaultTimeout(7000)
+    try {
+      await tab.goto(app.url)
+      const locate=tab.getByRole('button',{name:/查看位置.*链接.*路径变化/})
+      await locate.waitFor()
+      const related=tab.locator('.related-page').filter({has:locate})
+      assert.match(await related.innerText(),/链接、无障碍提醒/)
+      await locate.click()
+      await tab.locator('#issueFrame i').waitFor()
+      assert.match(await tab.innerText('#issuePath'),/body > main > a/)
+      await tab.keyboard.press('Escape')
+      await related.getByRole('button',{name:/查看位置.*重复加载时.*无障碍名称不稳定/}).click()
+      await tab.locator('#issueFrame i').waitFor()
+      assert.equal(await tab.innerText('#issueTitle'),'控件信息不稳定')
+      assert.match(await tab.innerText('#issuePath'),/body > main > a/)
+      assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),390)
+    } finally { await tab.close() }
+  })
+})
+
+test('改源码核对表单：不可见的选项变动阻止提交，修好后保留关联页提醒，核对信息不带原值', async t => {
+  const dir = site('form-guard')
+  for (const name of ['index.html','same.html']) {
+    const file = join(dir,name)
+    writeFileSync(file, readFileSync(file,'utf8') +
+      '<form id="private-delivery"></form><input id="private-street" name="private-key" form="private-delivery" aria-label="地址" value="private-address">' +
+      '<select aria-label="配送"><option>自提</option><option value="private-code">private-label</option></select>' +
+      '<button role="combobox" aria-expanded="false" aria-controls="slots" aria-label="时间">早上</button>' +
+      '<ul id="slots" hidden role="listbox"><li role="option">早上</li><li role="option">private-slot</li></ul>')
+  }
+  git(dir,'commit','-qam','配送表单')
+  process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } })
+  process.env.UNMET = '[]'
+  const p = await ready(dir)
+  const style = ['a.css','h1{font-size:16px','h1{font-size:24px']
+  const disable = (file:string) => [file,'<option value=', '<option disabled value=']
+  writeFileSync(log,'')
+  process.env.EDIT = JSON.stringify([[style,disable('index.html')],[]])
+  await assert.rejects(apply(p), /没有提交.*可选项从 2 项减至 1 项/)
+  assert.equal(git(dir,'branch','--list','glowui/*'),'')
+  assert.doesNotMatch(readFileSync(log,'utf8'), /private-/)
+  writeFileSync(log,'')
+  process.env.EDIT = JSON.stringify([
+    [style,['index.html','name="private-key"','readonly'],disable('same.html'),
+      ['same.html','form="private-delivery"',''],['index.html','id="slots"','id="slots" aria-busy="true"']],
+    [['index.html','readonly','name="private-key"']],
+  ])
+  const done = await apply(p)
+  const edits = calls().filter(c=>c.kind==='edit')
+  assert.equal(edits.length,2)
+  assert.match(edits[1].text,/第 1 个表单控件，变为只读/)
+  assert.match(edits[1].text,/失去提交名称.*body > input/)
+  assert.ok(done.pages[0]!.accessibility?.some(f=>f.rule==='field-options-incomplete' && f.level==='warn'))
+  const other = done.others?.find(x=>x.path==='/same.html')
+  assert.equal(other?.pixels,0)
+  assert.ok(other?.accessibility?.some(f=>f.rule==='field-binding' && f.level==='warn' && f.message.includes('不再关联表单')))
+  const warning = other?.accessibility?.find(f=>f.rule==='field-changed')
+  assert.equal(warning?.level,'warn')
+  assert.match(warning!.message,/可选项从 2 项减至 1 项/)
+  assert.ok(warning!.locations?.length)
+  assert.doesNotMatch(JSON.stringify([edits,P.loadProject(p.id).applied]),/private-/)
+  const studioPage = await studio(p.id,0)
+  t.after(()=>studioPage.close())
+  await withBrowser(async b => {
+    const tab = await b.newPage({viewport:{width:390,height:844}})
+    tab.setDefaultTimeout(6000)
+    try {
+      await tab.goto(studioPage.url)
+      const locate = tab.getByRole('button',{name:/查看位置.*可选项从 2 项减至 1 项/})
+      await locate.waitFor()
+      const affected = tab.locator('.related-page').filter({has:locate})
+      assert.match(await affected.locator('.related-title').innerText(),/same.html\s*表单提醒/)
+      assert.match(await affected.locator('.choice-change').innerText(),/禁用.*改后第 2 项/)
+      assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),390)
+      assert.equal(await locate.locator('..').locator('b').innerText(),'表单')
+      await locate.click()
+      const overlay = tab.locator('#issueFrame')
+      await overlay.locator('i').waitFor()
+      assert.match(await overlay.locator('img').getAttribute('src') ?? '',/other=.*kind=after/)
+      assert.equal(await overlay.locator('img').evaluate((img:HTMLImageElement)=>img.naturalWidth),600)
+    } finally { await tab.close() }
+  })
+  assert.equal(git(dir,'status','--porcelain'),'')
+})
+
 test('越界、内容被改、起点不一致都不提交，仓库保持原样', async () => {
   const dir = site('guard')
   process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } }); process.env.UNMET = '[]'
@@ -513,4 +656,127 @@ test('自动找页面跳过可能执行操作的链接，保留列表、管理�
       assert.deepEqual(await navLinks(page), keep.map(([path, text]) => ({ path, text })))
     } finally { await page.context().close() }
   })
+})
+
+test('源码只在 767px 溢出也要修正，大字检查复用已通过方案的设置，截图只来自最终一轮', { timeout: 100_000 }, async t => {
+  const dir = site('checked-layout')
+  const file = join(dir,'index.html')
+  writeFileSync(file,readFileSync(file,'utf8')+'<select aria-label="配送"><option>自提</option><option>快递</option></select>')
+  git(dir,'commit','-qam','配送方式')
+  process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } })
+  process.env.UNMET = '[]'
+  const p = await ready(dir), page = p.pages[0]!
+  const { loadRun, runDir } = await import('../src/store.ts')
+  const { fit, reading } = await import('../src/pipeline.ts')
+  const approved = loadRun(page.case, page.approved!), source = await P.connect(p)
+  P.pointTo(p, source.url)
+  try {
+    const checked = await fit(page.case, approved.id, [{ width:767, height:900 }])
+    approved.fit = checked.map(({size,findings}) => ({ size, findings, shot:true }))
+    saveRun(approved)
+    await reading(page.case, approved.id, { size: { width:390, height:700 }, dark:true })
+  } finally { await source.stop() }
+  const reviewDir = runDir(page.case, approved.id)
+  const review = () => ['run.json','fit/767x900/after.png','reading/report.json','reading/large.png'].map(f => readFileSync(join(reviewDir,f)))
+  const original = review()
+  const size = ['a.css','h1{font-size:16px','h1{font-size:24px']
+  const wrong = '@media(width:767px){body{width:900px}option+option{display:none}}'
+  const clip = 'p{white-space:nowrap;width:112px;overflow:hidden}'
+  writeFileSync(log, '')
+  process.env.EDIT = JSON.stringify([[size, ['a.css','', wrong + clip]], [['a.css',wrong,'']]])
+  const result = await apply(p)
+  const edits = calls().filter(c => c.kind === 'edit')
+  assert.equal(edits.length, 2, '主尺寸没有问题也应修正换尺寸后的溢出')
+  assert.match(edits[1].text,/767x900.*横向溢出 133px/)
+  assert.match(edits[1].text,/767x900.*可选项从 2 项减至 1 项/)
+  assert.doesNotMatch(git(dir, 'show', result.branch + ':a.css'), /width:900px/)
+  assert.deepEqual(result.pages[0]!.sizes?.map(s => [s.size,s.diffs,s.pixels]), [['767x900',[],0]])
+  const read = result.pages[0]!.reading!
+  assert.deepEqual([read.width, read.height, read.dark], [390,700,true])
+  assert.ok(read.tests[0]!.findings.some(f => f.rule === 'text-clipped' && f.message.includes('三笔待发货')), JSON.stringify(read.tests))
+  assert.deepEqual(review(),original)
+  assert.equal(git(dir, 'status', '--porcelain'),'')
+  assert.equal(git(dir, 'worktree', 'list').split('\n').length,1)
+  // 从磁盘重新打开项目，只能取这次提交已核对的尺寸和阅读截图。
+  const studioPage = await studio(p.id, 0)
+  t.after(() => studioPage.close())
+  const image = (params: string, commit = result.commit) => fetch(studioPage.url + 'img?page=0&commit=' + commit + '&' + params)
+  const query = 'kind=actual&size=767x900'
+  const png = Buffer.from(await (await image(query)).arrayBuffer())
+  assert.equal(png.readUInt32BE(16),767)
+  assert.deepEqual(png,Buffer.from(await (await image('kind=expected&size=767x900')).arrayBuffer()))
+  assert.equal((await image(query,'old')).status,400)
+  for (const invalid of ['kind=actual&size=766x900','kind=actual&size=../','kind=actualReading&mode=wrong',query + '&run=' + approved.id]) {
+    assert.equal((await image(invalid)).status,400)
+  }
+  await withBrowser(async b => {
+    const tab = await b.newPage({ viewport:{width:1240,height:880} })
+    tab.setDefaultTimeout(6000)
+    try {
+      await tab.goto(studioPage.url)
+      await tab.locator('.sizeCheck summary').click()
+      assert.equal(await tab.locator('.sizeCheck img').count(),2)
+      await tab.getByRole('button',{name:'滑动核对这个尺寸'}).click()
+      const pair = tab.getByRole('dialog',{name:/767×900/})
+      const slider = pair.getByRole('slider')
+      await slider.press('ArrowRight')
+      assert.equal(await slider.inputValue(),'51')
+      assert.match(await pair.locator('img').first().getAttribute('src') ?? '', /kind=expected/)
+      await tab.keyboard.press('Escape')
+      assert.doesNotMatch(await tab.locator('aside').innerText(), /object HTML/)
+      await tab.getByRole('button',{name:/查看位置.*三笔待发货.*裁切/}).click()
+      const overlay = tab.locator('#issueFrame')
+      await overlay.locator('i').waitFor()
+      assert.match(await overlay.locator('img').getAttribute('src') ?? '',/kind=actualReading.*mode=large/)
+      assert.equal(await overlay.locator('img').evaluate((i: HTMLImageElement) => i.naturalWidth),390)
+    } finally { await tab.close() }
+  })
+})
+
+test('额外尺寸一直溢出时保留补丁，不提交，也不覆盖上次成功的截图', { timeout: 90000 }, async () => {
+  const dir = site('failed-sizing')
+  process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } })
+  process.env.UNMET = '[]'
+  const p = await ready(dir), page = p.pages[0]!
+  const { loadRun } = await import('../src/store.ts')
+  const approved = loadRun(page.case,page.approved!)
+  approved.fit = [{ size:'390x844', shot:true, findings:[] }]
+  saveRun(approved)
+  const first = ['a.css','h1{font-size:16px','h1{font-size:24px']
+  writeFileSync(log,'')
+  process.env.EDIT = JSON.stringify([[first]])
+  const ok = await apply(p), evidence = P.evidenceDir(p)
+  const snapshot = () => ['.applied.png','.390x844.actual.png','.390x844.expected.png'].map(part => readFileSync(join(evidence,page.case + part)))
+  const original = snapshot()
+  const fail = '@media(width:390px){body{width:700px}}'
+  writeFileSync(log,'')
+  process.env.EDIT = JSON.stringify([[first,['a.css','',fail]],[]])
+  await assert.rejects(apply(p),/没有提交.*390x844.*横向溢出 310px/)
+  assert.equal(git(dir,'branch','--list','glowui/*'),ok.branch)
+  assert.equal(P.loadProject(p.id).applied?.commit,ok.commit)
+  assert.deepEqual(snapshot(),original)
+  assert.match(readFileSync(join(P.projectDir(p.id),'applied.patch'),'utf8'), /width:700px/)
+  assert.equal(git(dir,'worktree','list').split('\n').length,1)
+})
+
+test('补改中途失败时，按前一轮源码复查，无法判断的尺寸不算通过', {timeout:90000}, async () => {
+  const dir = site('partial-edit')
+  process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } })
+  process.env.UNMET = '[]'
+  const p = await ready(dir), page = p.pages[0]!
+  const { loadRun } = await import('../src/store.ts')
+  const approved = loadRun(page.case,page.approved!)
+  approved.fit = [{size:'390x844',shot:false,findings:[{rule:'unstable_page',level:'fail',message:'一直在变'}]}]
+  saveRun(approved)
+  writeFileSync(log,'')
+  // 第二轮写完一个文件后因删除不存在的文件退出。
+  process.env.EDIT = JSON.stringify([[['a.css','h1{font-size:16px','h1{font-size:23px']],
+    [['same.html','没用公共样式','中断前的脏数据'], ['missing.html','',null]]])
+  const ok = await apply(p)
+  assert.equal(calls().filter(c => c.kind === 'edit').length,2)
+  assert.ok(ok.pages[0]!.sizes![0]!.skipped)
+  assert.ok(ok.pages[0]!.diffs.some(d => d.includes('font-size')))
+  assert.ok(!ok.others?.some(o => o.path === '/same.html'))
+  assert.match(git(dir,'show',ok.branch + ':a.css'),/font-size:23px/)
+  assert.match(git(dir,'show',ok.branch + ':same.html'),/没用公共样式/)
 })

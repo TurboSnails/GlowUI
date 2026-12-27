@@ -15,7 +15,10 @@
 *{box-sizing:border-box}
 body{margin:0;height:100dvh;display:grid;grid-template:auto auto 1fr/1fr 400px;background:var(--bg);color:var(--text)}
 h1,h2,h3,p,ul,ol,fieldset,dl,dd{margin:0;padding:0;border:0}
-button,textarea,input{font:inherit;color:inherit}
+button,textarea,input,select{font:inherit;color:inherit}
+.read-size{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
+.read-size select{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 9px;min-height:36px;max-width:100%}
+.read-size+.note{margin-bottom:10px}
 button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:6px;min-height:34px;padding:4px 14px}
 button:hover{background:var(--hover)}
 button:disabled{opacity:.5;cursor:not-allowed}
@@ -75,12 +78,22 @@ dialog::backdrop{background:#0009}
 dialog .row{position:sticky;top:0;left:0;margin:0;padding:8px;background:var(--panel);width:fit-content}
 dialog img{display:block;max-width:none}
 aside{overflow-wrap:anywhere}
+#proof{padding:14px;max-width:96vw}
+#proof .row{padding:0;width:100%;justify-content:space-between;z-index:1}
+#proof .row b{overflow-wrap:anywhere;min-width:0;flex:1}
+#proof figure{margin:12px 0 0}
+#proof img{width:100%;height:auto}
+.sizeCheck .two{margin:10px 0}
+.sizeCheck figure{margin:0}
+.sizeCheck figcaption{display:flex;align-items:center;flex-wrap:wrap;gap:4px}
+.sizeCheck .two img{margin:0;border:1px solid var(--line)}
 aside img{display:block;width:100%;margin-top:10px}
 .stage img{display:block;width:100%;height:auto;background:#fff;box-shadow:0 0 0 1px var(--line)}
 .two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 aside{background:var(--panel);border-left:1px solid var(--line);overflow:auto;padding:18px}
 aside.wide{grid-column:1/-1;border:0;padding:32px 20px}
 aside.wide>*{max-width:860px;margin-inline:auto}
+aside .read-size~.reading{border:0;padding:0;margin:0}
 aside section+section{margin-top:22px;padding-top:18px;border-top:1px solid var(--line)}
 h2{font-size:15px;font-weight:600;margin-bottom:8px}
 .note{color:var(--muted);font-size:13px}
@@ -101,11 +114,31 @@ textarea{min-height:88px;resize:vertical}
 .opt small{grid-column:2;color:var(--muted);font-size:13px}
 .opt em{font-style:normal;font-size:12px;color:var(--accent);margin-left:6px}
 .finding{overflow-wrap:anywhere}
+.related{margin-top:16px}
+.related h3{font-size:14px;margin:0 0 3px}
+.related-page{padding:10px 0;border-bottom:1px solid var(--line)}
+.related-page .related-title{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px}
+.related-page .related-title button{max-width:100%;white-space:normal;overflow-wrap:anywhere}
+.related-page .related-title b{font-size:13px;margin:0}
+.related-page .finding{margin-top:7px}
+.choice-change{display:block;font-size:13px;margin:5px 0;padding-left:9px;border-left:2px solid var(--accent);font-variant-numeric:tabular-nums}
 .finding b{font-weight:600;margin-right:6px}
 .fail b{color:var(--bad)}.warn b{color:var(--accent)}.pass b{color:var(--ok)}
 details{margin-top:10px}
+.revise-list{max-height:34vh;overflow:auto;margin:6px 0 10px;padding:0 4px 4px}
+.revise-list label,.rechecked li{border-top:1px solid var(--line);margin:0;padding:9px 0;cursor:pointer}
+.revise-list small,.rechecked small{display:block;font-variant-numeric:tabular-nums;color:var(--muted);font-size:13px}
+.revise-list label:has(:checked) small{color:var(--accent);font-weight:600}
+.revise-list label:hover{background:var(--hover)}
+.rechecked{margin:12px 0;padding:8px 12px;border-left:3px solid var(--accent);background:var(--hover)}
+.rechecked ul{list-style:none;padding:0;margin-top:6px}
+.rechecked li{display:flex;align-items:center;justify-content:space-between;gap:10px;cursor:default}
+.rechecked strong{font-weight:500;color:var(--accent);font-size:13px}
+.rechecked .clear{color:var(--ok)}
+.rechecked button{margin-top:8px}
 summary{cursor:pointer}
-.change{padding:6px 0;border-top:1px solid var(--line)}
+.change .change-view{float:right;margin:0 0 4px 6px}
+.change{display:flow-root;padding:6px 0;border-top:1px solid var(--line)}
 .change p{color:var(--muted);font-size:12.5px}
 code,pre{font:12px/1.55 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
 pre{white-space:pre-wrap;background:var(--hover);border-radius:6px;padding:10px;margin:8px 0 0;max-height:50vh;overflow:auto}
@@ -124,9 +157,14 @@ aside ul{padding-left:18px}
 <main class="work" id="work"><div class="tools" id="tools"></div><div class="stage" id="stage" tabindex="0" role="region" aria-label="页面画面"></div></main>
 <aside id="side" aria-label="操作"></aside>
 <dialog id="zoom" aria-label="原始大小"><div class="row"><button autofocus onclick="$('zoom').close()">退出放大（Esc）</button></div><img alt=""></dialog>
+<dialog id="proof" aria-labelledby="proofTitle">
+<div class="row"><b id="proofTitle"></b><button onclick="$('proof').close()">关闭</button></div>
+<div id="proofImages"></div>
+</dialog>
+<!-- inspection tools -->
 <script>
 const $ = (id) => document.getElementById(id)
-const S = { d: null, page: 0, run: null, view: 'after', form: null, picks: {}, other: {}, drafts: new Map(), expanded: new Map(), msg: '', sig: '', designMd: false, stamp: Date.now(), split: 50 }
+const S = { d: null, breakpoints: false, page: 0, run: null, view: 'after', form: null, picks: {}, other: {}, drafts: new Map(), expanded: new Map(), msg: '', sig: '', designMd: false, stamp: Date.now(), split: 50 }
 // 模型输出一律走 textContent，不拼 HTML。
 function el(tag, props = {}, ...kids) {
   const n = document.createElement(tag)
@@ -156,6 +194,7 @@ function update(d) {
     for (const f of S.drafts.values()) if (f.pending?.id === d.done.draft) {
       if (f.notes === f.pending.notes) f.notes = ''
       if (JSON.stringify(f.marks) === f.pending.marks) f.marks = []
+      for (const key of f.pending.issues) f.issues.delete(key)
       delete f.pending
     }
   }
@@ -183,7 +222,7 @@ async function post(name, body = {}) {
   try {
     const r = await fetch('/api/' + name, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), j = await r.json()
     if (!r.ok) throw new Error(j.error)
-    if (name === 'export') return j
+    if (name === 'export' || name === 'combination') return j
     announce(j); update(j); return true
   } catch (e) {
     S.msg = e.message === 'Failed to fetch' ? '和 GlowUI 断开了，请重新打开 GlowUI' : e.message
@@ -193,7 +232,12 @@ async function post(name, body = {}) {
 }
 const page = () => S.d.pages[S.page]
 const run = () => page()?.runs.find((r) => r.id === S.run)
-const img = (kind, r, alt) => el('img', { src: `/img?page=${S.page}&kind=${kind}${r ? `&run=${r}` : ''}&t=${r ? 0 : S.stamp}`, alt })
+const shotUrl = (kind, r, pageIndex = S.page) => `/img?page=${pageIndex}&kind=${kind}${r ? `&run=${r}` : ''}&t=${r ? 0 : S.stamp}`
+const img = (kind, r, alt) => el('img', { src: shotUrl(kind,r), alt })
+const changeRow = (r,c,i) => el('div', {className:'change'},
+  viewChange(c,i,kind=>shotUrl(kind,r.id),r),c.label,
+  el('p',{},el('code',{},c.property+': ',sw(c.from),c.from,' → ',sw(c.value),c.value)),
+  c.reason && el('p',{},c.reason))
 function zoom(pic) {
   const dlg = $('zoom'), image = dlg.querySelector('img')
   image.src = pic.src; image.alt = pic.alt
@@ -207,7 +251,7 @@ const current = () => { const d = S.d; return S.editing || !d.pages.length || !d
 const step = () => S.preview ?? current()
 const draft = () => {
   const key = page().path + '\n' + S.run
-  if (!S.drafts.has(key)) S.drafts.set(key, { notes: '', marks: [] })
+  if (!S.drafts.has(key)) S.drafts.set(key, { notes: '', marks: [], issues: new Set(), recheck: true })
   return S.drafts.get(key)
 }
 const cost = () => el('small', { className: 'note' }, '会用 AI 额度')
@@ -218,32 +262,91 @@ async function copy(text) {
 
 function exportBox(btn, r, main = false) {
   const f = draft()
-  const save = async (copyOnly) => {
-    const result = await post('export', { page: S.page, run: r.id, copyOnly })
+  const save = async (copyOnly, report = false, images = false, changes = false) => {
+    const result = await post('export', { page: S.page, run: r.id, copyOnly, report, images, changes })
     if (!result) return
     if (copyOnly) return copy(result.css)
     f.path = result.path
-    if (result.shown) notice('已在访达里选中导出文件夹')
+    if (result.shown) notice(report ? '已在访达里选中检查报告' : '已在访达里选中导出文件夹')
     render()
   }
   return el('section', {}, el('h2', {}, main ? '导出通过的设计稿' : '导出这一版'),
     el('p', { className: 'note' }, '保存改前和改后的截图、CSS 和改动清单。'),
     el('div', { className: 'row' }, btn('导出当前方案', () => save(false), main ? 'primary' : ''), btn('复制 CSS', () => save(true))),
+    reportBox((images,changes) => save(false, true, images, changes), Boolean(S.d.busy), false, r.changes.length > 0),
     f.path && el('p', { className: 'note', role: 'status' }, '已保存到 ', f.path))
 }
+function projectReading(r, f) {
+  const params = {page:S.page, run:r.id}
+  // 长时间运行的首页可能仍使用更新前的服务代码。
+  if (!r.readingSizes) return el('section', {}, readingBox(r.reading, () => post('reading', params), params, Boolean(S.d.busy), enlarge))
+  const label = key => key.replace('x','×').replace('-dark',' 深色').replace(/-p(\d+)$/, ' 第 $1 屏')
+  const select = el('select', {disabled:Boolean(S.d.busy), onchange:e => { f.readSize = e.target.value }},
+    r.readingSizes.map((key,i) => el('option', {value:key}, (i ? '' : '主尺寸 ') + label(key))))
+  select.value = r.readingSizes.includes(f.readSize) ? f.readSize : r.readingSize
+  return el('section', {},
+    el('label', {className:'read-size'}, '阅读检查尺寸', select),
+    el('p', {className:'note'}, '每版保留最近一次阅读检查。重新检查成功后将替换上次的报告和截图。'),
+    readingBox(r.reading, () => post('reading', {...params, size:select.value}), params, Boolean(S.d.busy), enlarge))
+}
+function revisionBox(r, f, again) {
+  if (!r.choices || (!r.fit?.length && !r.reading)) return null
+  const sizes = [r.fit?.length && r.fit.length + ' 个尺寸', r.reading && '大字和间距'].filter(Boolean).join('、')
+  const valid = new Set(r.choices.map(c => c.key))
+  for (const key of f.issues) if (!valid.has(key)) f.issues.delete(key)
+  const repeat = el('input', {type:'checkbox', onchange:e => { f.recheck = e.target.checked }})
+  const summary = el('summary')
+  const sync = () => {
+    summary.textContent = '选择要修改的检查问题（' + f.issues.size + '/' + r.choices.length + '）'
+    repeat.checked = f.recheck || f.issues.size > 0
+    repeat.disabled = Boolean(S.d.busy || f.issues.size)
+    if (again) again.hidden = Boolean(f.issues.size)
+  }
+  sync()
+  const choices = r.choices.map(c => el('label', {className:'check'},
+    el('input', {type:'checkbox', disabled:Boolean(S.d.busy), checked:f.issues.has(c.key), onchange:e => {
+      if (e.target.checked && f.issues.size >= 12) { e.target.checked = false; notice('一次最多选择 12 个问题'); return }
+      if (e.target.checked) f.issues.add(c.key)
+      else f.issues.delete(c.key)
+      sync()
+    }}), el('span', {}, el('small', {}, c.label), c.message)))
+  return el('div', {},
+    choices.length > 0 && el('details', {open:f.openIssues ?? choices.length <= 3, ontoggle:e => { f.openIssues = e.target.open }},
+      summary, el('div', {className:'revise-list'}, choices),
+      el('p', {className:'note'}, '勾选后可直接提交修改。AI 会收到问题类型、复现条件和可对应的元素编号。')),
+    el('label', {className:'check'}, repeat, '修改后复查 ' + sizes),
+    el('p', {className:'note'}, '复查只用浏览器。选了问题时自动复查。'))
+}
+function recheckedBox(btn, r) {
+  const v = r.recheck
+  if (!v) return null
+  const incomplete = v.error || v.covered < v.total
+  return el('div', {className:'rechecked'},
+    el('b', {}, (v.error ? '复查未完成' : '按原设置复查　' + v.covered + '/' + v.total)),
+    el('p', {className:'note'}, v.error ? '下方保留已保存的检查记录。' : '按尺寸和阅读设置计数，' + (v.flagged ? v.flagged + ' 项有提示。' : '已查项目均无提示。')),
+    v.results.length > 0 && el('ul', {}, v.results.map(t => el('li', {},
+      el('span', {}, el('small', {}, t.label), '改前' + t.issue),
+      el('strong', {className:t.status === '本次未检出' ? 'clear' : ''}, t.status)))),
+    incomplete && el('p', {className:'note'}, v.error || '部分设置没有可靠结果，请到下方查看。'),
+    incomplete && btn('重新复查，不用 AI', () => post('recheck', {page:S.page, run:r.id})))
+}
 function fitBox(btn, r) {
-  const body = { page: S.page, run: r.id }, labels = { 390: '手机', 820: '平板', 1440: '电脑' }
-  const status = (s) => s.findings.some((f) => ['too-wide', 'unstable_page'].includes(f.rule)) ? '无法判断' : s.findings.some((f) => f.level === 'fail') ? '有问题' : '正常'
+  const body = { page: S.page, run: r.id }, labels = { '390x844': '手机 ', '820x1180': '平板 ', '1440x900': '电脑 ' }
+  const status = (s) => s.findings.some((f) => ['too-wide', 'unstable_page'].includes(f.rule)) ? '无法判断' : s.findings.some((f) => f.level === 'fail') ? '有问题' : s.findings.length ? '需留意' : '正常'
+  const rank = s => ['有问题', '无法判断', '需留意', '正常'].indexOf(status(s))
   return el('section', {}, el('h2', {}, '换尺寸看看'),
     el('p', { className: 'note' }, '检查手机 390×844、平板 820×1180、电脑 1440×900，跳过当前尺寸。无需 AI 额度。'),
-    el('div', { className: 'row' }, btn(r.fit ? '重新检查' : '检查其他尺寸', () => post('fit', body))),
-    r.fit?.map((s) => {
-      const size = s.size.split('-')[0], label = labels[size.split('x')[0]] + ' ' + size.replace('x', '×')
+    el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: S.breakpoints, onchange: e => { S.breakpoints = e.target.checked } }), '加查窄屏和布局切换处'),
+    el('p', { className: 'note' }, '加查 320 像素窄屏。页面或卡片等组件切换布局时，抽查切换前后相差 1 像素的画面。最多加查 9 个尺寸。'),
+    el('div', { className: 'row' }, btn(r.fit ? '重新检查' : '检查其他尺寸', () => post('fit', { ...body, breakpoints: S.breakpoints }))),
+    r.fitNote && el('p', { className: 'note' }, r.fitNote),
+    r.fit?.slice().sort((a,b) => rank(a) - rank(b) || parseInt(a.size, 10) - parseInt(b.size, 10)).map((s) => {
+      const size = s.size.split('-')[0], label = (labels[size] ?? '') + size.replace('x', '×')
       const pic = img('after', r.id, label + '改后')
       pic.src += '&size=' + s.size + '&v=' + S.stamp
       pic.loading = 'lazy'
-      return el('details', {}, el('summary', {}, label, ' · ', status(s)),
-        s.findings.map((f) => el('p', { className: 'finding ' + f.level }, el('b', {}, f.level === 'fail' ? '问题' : '留意'), f.message)),
+      return el('details', {}, el('summary', {}, label, '　', status(s)),
+        s.findings.map((f) => el('p', { className: 'finding ' + f.level }, el('b', {}, f.level === 'fail' ? '问题' : '留意'), f.message, locateIssue(f, s.shot ? () => pic.src : null))),
         s.shot && [pic, enlarge(pic)], !s.shot && el('p', { className: 'note' }, '没能拍到截图，请重新检查'))
     }),
     r.fit?.some((s) => status(s) === '有问题') && el('div', { className: 'row' }, btn('去掉有问题的改动，存成新方案', () => post('fitFix', body))))
@@ -252,8 +355,8 @@ function review(d, at) {
   if (at === 0) return el('section', {}, el('h2', {}, '已选页面'), el('ul', {}, d.pages.map((p) => el('li', {}, p.path, p.approved && '（已通过）'))), el('h2', {}, '优化要求'), el('p', {}, d.want))
   if (at === 1) return el('section', {}, el('h2', {}, '你的回答'), d.answers.length ? d.answers.map((a) => el('div', { className: 'change' }, a.question, el('p', {}, a.answer))) : el('p', {}, '没有需要回答的问题'))
   const r = run()
-  return el('section', {}, el('h2', {}, r?.name ?? page().path), r && el('p', {}, page().approved === r.id ? '已通过' : '其他方案'), r?.findings.map((f) => el('p', { className: 'finding' }, f.message)),
-    r?.changes.map((c) => el('div', { className: 'change' }, c.label, el('p', {}, c.property, ' ', c.from, ' → ', c.value))))
+  return el('section', {}, el('h2', {}, r?.name ?? page().path), r && el('p', {}, page().approved === r.id ? '已通过' : '其他方案'), r?.findings.map((f) => el('p', { className: 'finding' }, f.message, locateIssue(f, () => img(f.locations?.[0]?.source==='previous' ? 'before' : 'after', r.id, '').src))),
+    r?.changes.map((c,i) => changeRow(r,c,i)))
 }
 function side() {
   const d = S.d, at = step(), out = [], btn = (text, onclick, cls = '') => el('button', { className: cls, onclick, disabled: Boolean(d.busy) }, text)
@@ -309,25 +412,32 @@ function side() {
       else {
         const bad = r.status === 'rejected', ok = p.approved === r.id
         out.push(el('section', {}, el('h2', {}, `${r.name}${ok ? '，已通过' : bad ? '，没通过检查' : ''}`),
+          r.sources && el('p', { className:'note' }, '选自' + r.sources.map(s => s.name + ' 的 ' + s.count + ' 条改动').join('、')),
+          recheckedBox(btn, r),
           r.concept && el('p', { className: 'note', style: 'margin-bottom:8px' }, r.concept),
-          r.findings.map((f) => el('p', { className: `finding ${f.level}` }, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message)),
+          r.findings.map((f) => el('p', { className: `finding ${f.level}` }, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message, locateIssue(f, () => img(f.locations?.[0]?.source==='previous' ? 'before' : 'after', r.id, '').src))),
           !r.findings.length && el('p', { className: 'finding pass' }, el('b', {}, '✓'), '文字和图片都在，没有新增裁切或重叠'),
-          el('div', { className: 'row' }, ok ? btn('撤回通过', () => post('reopen', { page: S.page })) : el('button', { className: 'primary', disabled: Boolean(d.busy) || bad, onclick: () => post('approve', { page: S.page, run: r.id }) }, '就用这一版'), !ok && d.pages.some((x) => x !== p && !x.approved && !x.runs.some((y) => y.recent)) && el('small', { className: 'note' }, '下一页出稿会用 AI 额度')), msg))
+          el('div', { className: 'row' }, ok ? btn('撤回通过', () => post('reopen', { page: S.page })) : el('button', { className: 'primary', disabled: Boolean(d.busy) || bad, onclick: () => post('approve', { page: S.page, run: r.id }) }, '就用这一版'),
+            !bad && r.changes.length > 0 && btn('挑选改动', () => pickChanges(p.runs.filter(y => y.status === 'candidate' && y.changes.length), r)),
+            !ok && d.pages.some((x) => x !== p && !x.approved && !x.runs.some((y) => y.recent)) && el('small', { className: 'note' }, '下一页出稿会用 AI 额度')), msg))
         const f = draft()
         const submit = (from) => {
           const draftId = crypto.randomUUID()
-          f.pending = { id: draftId, notes: f.notes, marks: JSON.stringify(f.marks) }
-          post('draft', { draftId, page: S.page, notes: f.notes, ...(from ? { from: r.id, marks: f.marks } : {}) })
+          const issues = from ? [...f.issues] : []
+          f.pending = { id: draftId, notes: f.notes, marks: JSON.stringify(f.marks), issues }
+          post('draft', { draftId, page: S.page, notes: f.notes, ...(from ? { from: r.id, marks: f.marks, issues, recheck:f.recheck } : {}) })
         }
+        const again = !f.marks.length && btn('重新出一批', () => submit(false))
         out.push(el('section', {}, el('h2', {}, '哪里还不满意'),
           el('p', { className: 'note' }, '在“改后”画面点一下要改的地方，最多标注 20 处。也可以直接写在下面。'),
+          revisionBox(r, f, again),
           f.marks.map((m, i) => el('div', { className: 'row' }, el('span', { style: 'flex:1' }, i + 1, ' · ', m.label, '：', m.text),
             el('button', { 'aria-label': '删除第 ' + (i + 1) + ' 处意见', onclick: () => { f.marks.splice(i, 1); render() } }, '删除'))),
           el('textarea', { value: f.notes, maxLength: 5000, placeholder: '例如：表格行还是太密；蓝色再深一点', 'aria-label': '修改意见', oninput: (e) => (f.notes = e.target.value) }),
-          el('div', { className: 'row' }, btn(`在${r.name} 上修改`, () => submit(true)), !f.marks.length && btn('重新出一批', () => submit(false)), cost()),
+          el('div', { className: 'row' }, btn(`在${r.name} 上修改`, () => submit(true)), again, cost()),
           el('p', { className: 'note', style: 'margin-top:8px' }, '文字和标注会一起提交，修改会存成新方案。')))
-        out.push(fitBox(btn, r), exportBox(btn, r))
-        out.push(el('section', {}, el('details', {}, el('summary', {}, `${r.changes.length} 处改动`), r.changes.map((c) => el('div', { className: 'change' }, c.label, el('p', {}, el('code', {}, `${c.property}: `, sw(c.from), c.from, ' → ', sw(c.value), c.value)), c.reason && el('p', {}, c.reason))))))
+        out.push(fitBox(btn, r), projectReading(r, f), exportBox(btn, r))
+        out.push(el('section', {}, el('details', {}, el('summary', {}, `${r.changes.length} 处改动`), r.changes.map((c,i) => changeRow(r,c,i)))))
       }
     }
     if (d.error && /登录/.test(d.error)) out.push(loginBox())
@@ -354,12 +464,91 @@ async function send(d, last) {
   for (const q of d.questions) answers[q.id] = (S.other[q.id] ?? '').trim() || (S.picks[q.id] === q.recommended ? '' : q.options[S.picks[q.id]].label)
   await post('answer', { round: d.round, answers, last })
 }
+function reviewKind(f) {
+  if (f.rule.startsWith('link-')) return '链接'
+  if (f.rule.startsWith('field-')) return '表单'
+  return f.rule.startsWith('pointer-') ? '操作' : '无障碍'
+}
+function accessLabel(item) {
+  return [...new Set(item.accessibility.map(reviewKind))].join('、') + '提醒'
+}
+function accessibilityNotes(item, source, before) {
+  return (item.accessibility ?? []).map(f => el('p', {className:'finding warn'},
+    el('b', {}, reviewKind(f)), f.message,
+    (f.optionExamples ?? []).map(e => el('span', {className:'choice-change'}, e.label + ' · ' + e.where)),
+    locateIssue(f, f.locations?.[0]?.source==='previous' ? before : source)))
+}
+function compareSize(title, width, src) {
+  const dlg = $('proof')
+  dlg.style.width = (width + 30) + 'px'
+  $('proofTitle').textContent = title
+  const shot = (kind, alt) => el('img', {src:src(kind), alt})
+  const pair = compareImages(shot('expected','设计稿'),shot('actual','实际页面'),true)
+  $('proofImages').replaceChildren(pair)
+  dlg.showModal()
+  dlg.scrollTop = 0
+  pair.querySelector('input').focus({preventScroll:true})
+}
+function needsAttention(s) {
+  return s.skipped || s.diffs.length || s.accessibility.length || s.preview.length || s.pixels >= 0.001
+}
+function sourceChecks(item, page, commit) {
+  const src = (kind, size) => '/img?' + new URLSearchParams({kind, page, size, commit})
+  const checks = (item.sizes || []).slice().sort((a,b) => Number(Boolean(needsAttention(b))) - Number(Boolean(needsAttention(a))))
+  return [
+    checks.length > 0 && el('p', {className:'note'}, '已复查 ' + checks.filter(s => !s.skipped).length + '/' + checks.length + ' 个其他尺寸，点开可对照截图。'),
+    ...checks.map(s => {
+      const size = s.size.replace('x','×').replace('-dark',' 深色')
+      const shot = (kind, label) => fig(label, el('img', {src:src(kind,s.size), alt:item.path + ' ' + size + ' ' + label, loading:'lazy'}))
+      const status = s.skipped ? '无法判断' : s.diffs.length ? '有差异' : s.accessibility.length ? accessLabel(s) : s.preview.length ? '设计稿有提示' : s.pixels >= 0.001 ? '像素有变化' : '未发现差异'
+      return el('details', {className:'sizeCheck'},
+        el('summary', {}, size, '　', status),
+        s.skipped ? el('p', {className:'finding warn'}, s.skipped) : [
+          s.pixels >= 0.001 && el('p', {className:'note'}, '约 ' + (100 * s.pixels).toFixed(1) + '% 的像素不同，请对照画面确认。'),
+          s.diffs.length > 0 && el('ul', {}, s.diffs.map(d => el('li', {}, d))),
+          ...accessibilityNotes(s, () => src('actual',s.size)),
+          ...s.preview.map(f => el('p', {className:'finding warn'}, el('b', {}, '设计稿'), f.message)),
+          el('button',{onclick:() => compareSize(item.path + ' · ' + size,parseInt(s.size,10),kind => src(kind,s.size))}, '滑动核对这个尺寸'),
+          el('div',{className:'two'},shot('expected','设计稿'),shot('actual','实际页面'))])
+    }),
+    item.reading && readingBox(item.reading, null, {kind:'actualReading',page,commit}, false, enlarge),
+    item.readingError && el('p', {className:'finding warn'}, '未能复查大字和间距。', item.readingError)
+  ]
+}
 function finish(btn, msg) {
   const d = S.d, a = d.applied, out = []
+  const approved = d.pages.map(p => p.runs.find(r => r.id === p.approved))
+  const sizes = approved.reduce((n,r) => n + (r?.fit?.length || 0),0), readers = approved.filter(r => r?.reading).length
   if (a) out.push(el('section', {}, el('h2', {}, a.merged ? '已经改好并合并' : '已经改好，放在新分支上'), el('p', {}, '分支 ', el('code', {}, a.branch), `，改了 ${a.files.length} 个文件。${a.merged ? '' : '你当前的分支和文件没有动过。'}`),
-    a.pages.map((p) => el('div', {}, el('p', { className: `finding ${p.diffs.length ? 'warn' : 'pass'}` }, el('b', {}, p.diffs.length ? '留意' : '✓'), `${p.path} ${p.diffs.length ? `有 ${p.diffs.length} 处和设计稿不完全一样` : '和设计稿一致'}`), p.diffs.length > 0 && el('details', {}, el('summary', {}, '看差别'), el('ul', {}, p.diffs.map((x) => el('li', {}, x)))))),
+    a.pages.map(p => {
+      const alerts = [
+        p.diffs.length ? '主尺寸有 ' + p.diffs.length + ' 处差异' : p.pixels >= 0.001 && '主尺寸有 ' + (100 * p.pixels).toFixed(1) + '% 像素不同',
+        p.accessibility?.length && accessLabel(p),
+        p.sizes?.some(needsAttention) && '其他尺寸需确认',
+        p.readingError ? '阅读检查未完成' : p.reading?.tests.some(t => t.findings.length) && '阅读设置需确认'
+      ].filter(Boolean)
+      const warn = alerts.length > 0
+      const i = d.pages.findIndex(x => x.path === p.path)
+      return el('div', {}, el('p', { className: 'finding ' + (warn ? 'warn' : 'pass') },
+        el('b', {}, warn ? '留意' : '✓'), p.path, ' · ', warn ? alerts.join('、') : '已核对的画面与设计稿一致'),
+        p.diffs.length > 0 && el('details', {}, el('summary', {}, '看差别'), el('ul', {}, p.diffs.map(x => el('li', {}, x)))),
+        accessibilityNotes(p, i < 0 || a.stale ? null : () => `/img?page=${i}&kind=applied&t=${encodeURIComponent(a.commit)}`),
+        i >= 0 && !a.stale && sourceChecks(p,i,a.commit))
+    }),
     a.shared?.length > 0 && el('p', { className: 'finding warn' }, `改到了其他应用也可能在用的共用文件：${a.shared.join('、')}。合并前请看一眼用到它们的应用`),
-    a.others?.length > 0 && el('div', { style: 'margin-top:10px' }, el('p', {}, '这些没列出的页面也跟着变了，合并前请看一眼：'), a.others.map((o, i) => el('p', { className: `finding ${o.broken.length ? 'fail' : 'warn'}` }, el('button', { 'aria-pressed': String(S.other_ === i), onclick: () => { S.other_ = S.other_ === i ? null : i; render() } }, o.path), ' ', o.broken.length ? `可能有问题：${o.broken.map((x) => (x.length > 60 ? x.slice(0, 60) + '…' : x)).join('；')}` : '没有缺字、重叠或裁切'))),
+    a.others?.length > 0 && el('div', {className:'related'},
+      el('h3', {}, '受影响的关联页面 · ' + a.others.length),
+      el('p', {className:'note'}, '点击路径对照改前和改后的画面。'),
+      a.others.map((o,i) => {
+        const status = o.broken.length ? '可能有问题' : o.accessibility?.length ? accessLabel(o) : ''
+        return el('div', {className:'related-page finding ' + (o.broken.length ? 'fail' : 'warn')},
+          el('div', {className:'related-title'},
+            el('button', { 'aria-pressed': String(S.other_ === i), onclick: () => { S.other_ = S.other_ === i ? null : i; render() } }, o.path),
+            status ? el('b', {}, status) : el('span', {className:'note'}, '像素变化 ' + (100 * o.pixels).toFixed(1) + '%')),
+          o.broken.map(x => el('p', {className:'finding'}, x)),
+          accessibilityNotes(o, () => `/img?other=${i}&kind=after&t=${encodeURIComponent(a.commit)}`,
+            () => `/img?other=${i}&kind=before&t=${encodeURIComponent(a.commit)}`))
+      })),
     a.merged ? el('p', { className: 'finding pass', style: 'margin-top:10px' }, el('b', {}, '✓'), `已合并到 ${a.merged.into}。想撤回，在项目里运行 `, el('code', {}, `git revert -m 1 ${a.merged.commit}`), ' ', el('button', { onclick: () => copy(`git revert -m 1 ${a.merged.commit}`) }, '复制'))
       : !a.stale && el('div', { className: 'row' }, btn('合并到我当前的分支', () => post('merge'), 'primary')),
     a.stale && el('p', { className: 'finding warn' }, '设计已经变了，请重新改到项目里'),
@@ -369,6 +558,10 @@ function finish(btn, msg) {
   if (!d.root) out.push(exportBox(btn, run(), true))
   else out.push(el('section', {}, el('h2', {}, a ? '再改一次' : '全部通过，可以改到项目里了'),
     d.source.ok ? [el('p', { className: 'note' }, '会在一份独立副本里改源码，打开页面和设计稿比对，一致后提交到新分支。你正在用的分支和文件不会被动到。'),
+      (sizes > 0 || readers > 0) && el('p', {className:'note'}, [
+        sizes ? `同时复查设计稿的 ${sizes} 项尺寸记录，发现差异会在原有轮次内尝试修正。` : '',
+        readers ? `另有 ${readers} 页会复查大字和间距，仅提示人工确认。` : ''
+      ].join('')),
       d.source.dirty > 0 && el('p', { className: 'note' }, `项目有 ${d.source.dirty} 个文件没提交，副本里只有已提交的内容。如果它们影响这些页面，请先提交。`),
       el('label', { className: 'check' }, el('input', { type: 'checkbox', checked: S.designMd, onchange: (e) => (S.designMd = e.target.checked) }), el('span', {}, '同时把 DESIGN.md 放进项目，以后用 AI 写新页面时会沿用这套风格')),
       el('div', { className: 'row' }, btn(a ? '重新改到项目里' : '改到项目里', () => post('apply', { designMd: S.designMd }), a ? '' : 'primary'), cost())] : el('p', {}, d.source.why)))
@@ -380,12 +573,15 @@ function finish(btn, msg) {
 const sw = (v) => (/^(#|rgb|hsl)/.test(v) ? el('i', { className: 'sw', style: `background:${v}` }) : null)
 
 function compare(r) {
-  const before = img('before', r.id, '改前'), after = img('after', r.id, '改后')
+  return compareImages(img('before', r.id, '改前'), img('after', r.id, '改后'))
+}
+function compareImages(before, after, proof = false) {
   const line = el('div', { className: 'compare' }, before, after, el('i'))
-  const slider = el('input', { type: 'range', min: 0, max: 100, value: S.split, 'aria-label': '改前画面占比，左右键调整' })
+  const slider = el('input', { type: 'range', min: 0, max: 100, value: S.split, 'aria-label': before.alt + '画面占比，左右键调整' })
   const move = (v) => {
-    slider.value = v; S.split = Number(slider.value)
-    line.style.setProperty('--split', S.split + '%')
+    slider.value = v
+    if (!proof) S.split = Number(slider.value)
+    line.style.setProperty('--split', slider.value + '%')
   }
   slider.oninput = () => move(slider.value)
   line.onpointerdown = (e) => { line.setPointerCapture(e.pointerId); drag(e) }
@@ -394,8 +590,9 @@ function compare(r) {
     move(100 * (e.clientX - box.left) / box.width)
   }
   line.onpointermove = (e) => { if (line.hasPointerCapture(e.pointerId)) drag(e) }
-  move(S.split)
-  return el('figure', {}, el('figcaption', {}, '左边改前，右边改后。拖动竖线或用左右键调整。', enlarge(before, '放大改前'), enlarge(after, '放大改后')), slider, line)
+  move(proof ? 50 : S.split)
+  return el('figure', {}, el('figcaption', {}, '左边' + before.alt + '，右边' + after.alt + '。拖动竖线或用左右键调整。',
+    !proof && [enlarge(before, '放大改前'), enlarge(after, '放大改后')]), slider, line)
 }
 function annotate(pic, r) {
   const f = draft(), box = el('div', { className: 'picture' }, pic)
@@ -450,7 +647,7 @@ function stage() {
   const r = run(), applied = at === 3 && d.applied
   $('tools').replaceChildren(...[
     d.pages.length > 1 && seg(d.pages.map((x, i) => [i, x.path + (x.approved ? ' ✓' : '')]), S.page, (v) => { S.page = v; S.run = null; S.look = false; S.other_ = null }, '页面'),
-    at >= 2 && p.runs.length > 0 && seg(p.runs.map((x) => [x.id, x.name + (x.from >= 0 ? `（改自 ${p.runs[x.from].name.slice(3)}）` : '')]), S.run, (v) => { S.run = v; S.look = true; S.other_ = null }, '方案'),
+    at >= 2 && p.runs.length > 0 && seg(p.runs.map((x) => [x.id, x.name + (x.sources ? '（组合）' : x.from >= 0 ? `（改自 ${p.runs[x.from].name.slice(3)}）` : '')]), S.run, (v) => { S.run = v; S.look = true; S.other_ = null }, '方案'),
     at >= 2 && r && seg([['after', '改后'], ['before', '改前'], ['both', '并排'], ['slide', '滑动对比'], ...(applied ? [['applied', '项目实际效果']] : [])], S.view, (v) => { S.view = v; S.other_ = null }, '画面'),
     at === 3 && S.look && el('button', { onclick: () => { S.look = false; S.run = page().approved; render() } }, '回到最后一步'),
   ].filter(Boolean))

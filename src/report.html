@@ -1,0 +1,18 @@
+<style>
+.reportBox{margin:14px 0 6px;border-top:1px solid var(--line);padding-top:12px}
+.reportBox label{display:inline-flex;align-items:center;gap:6px;min-height:36px;font-size:14px}
+.reportBox input{width:16px;height:16px;margin:0;accent-color:var(--accent)}
+.reportBox p{margin:6px 0}
+</style>
+<script>
+function reportBox(save, disabled, original = false, hasChanges = false) {
+  const changes = el('input', {type:'checkbox', disabled})
+  const images = el('input', {type:'checkbox', disabled})
+  return el('div', {className:'reportBox'},
+    el('div', {className:'row'},
+      el('button', {type:'button', disabled, onclick:() => save(images.checked, changes.checked)}, original ? '保存原页面检查报告' : '保存离线检查报告'),
+      el('label', {}, images, '附上截图'),
+      hasChanges ? el('label', {}, changes, '附上改动清单') : null),
+    el('p', {className:'note'}, (original ? '汇总原页面已保存的尺寸和阅读检查。' : hasChanges ? '清单包含元素名称和实测值。两项都勾选可看局部对照。' : '汇总这版已有的检查结果。') + '单个 HTML 文件，分享前请核对文字和截图中的隐私信息。'))
+}
+</script>

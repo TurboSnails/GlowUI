@@ -1,3 +1,4 @@
+import { findingText } from './check.ts'
 import { copyFileSync, existsSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { BOOST, toCss, type ResolvedChange } from './patch.ts'
@@ -25,7 +26,7 @@ export function changelog(c: Case, run: Run, score?: unknown): string {
   }
   const strong = run.changes.filter((x) => x.strong)
   if (strong.length) lines.push(`> ${strong.length} 条改动被页面自带的 \`!important\` 压着，落地时要改原来的规则：${strong.map((x) => cell(`${x.label} 的 ${x.property}`)).join('、')}`, '')
-  lines.push('## 自动检查', '', ...(run.findings.length ? run.findings.map((f) => `- ${f.level === 'fail' ? '不通过' : '待确认'}：${f.message}`) : ['- 没有发现问题']), '')
+  lines.push('## 自动检查', '', ...(run.findings.length ? run.findings.map((f) => `- ${f.level === 'fail' ? '不通过' : '待确认'}：${findingText(f)}`) : ['- 没有发现问题']), '')
   if (score) lines.push('## 评审', '', '```json', JSON.stringify(score, null, 2), '```', '')
   lines.push('## 落地前回归', '', '- [ ] 改动的组件是否被其他页面共用', '- [ ] 深色模式', '- [ ] 小屏与大字体', '- [ ] 长文案、空数据、登录与未登录等状态', '')
   return lines.join('\n')

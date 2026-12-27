@@ -6,13 +6,31 @@ import { hideOn, navLinks, openUrl, withBrowser } from './browser.ts'
 import { facts, lintDesign, tokensOf, writeDesign, type Voice } from './designmd.ts'
 import { freePort, startDev, type Running } from './devserver.ts'
 import { interviewPrompt, parseInterview, type Answer, type Interview, type Question } from './generate.ts'
+import { scanSize } from './breakpoints.ts'
+import type { ReadingReport } from './reading.ts'
+import type { Finding } from './check.ts'
 import type { Measurement } from './measure.ts'
 import { mergeChanges, type ResolvedChange } from './patch.ts'
 import { carry, rendered, snapshot, tune } from './pipeline.ts'
 import { listRuns, loadRun, ROOT, runsDir, saveCase, saveRun, writeJson, type Case, type Run } from './store.ts'
 
 export type PageState = { path: string; case: string; hints: string[]; approved?: string; ready?: boolean; concepts?: Interview['concepts'] }
-export type Applied = { branch: string; approvals?: Record<string, string>; /** 已经合并到哪个分支。 */ merged?: { into: string; commit: string }; commit: string; at: string; files: string[]; note: string; pages: { path: string; diffs: string[]; pixels: number }[]; /** 多包仓库里，改到了这个应用以外的共用文件。 */ shared?: string[]; /** 没列出、但被公共组件带动的页面。 */ others?: { path: string; broken: string[]; pixels: number }[] }
+export type AppliedSize = {
+  size: string
+  skipped?: string
+  diffs: string[]
+  pixels: number
+  accessibility: Finding[]
+  /** 预览本身需留意的地方，和改源码后新增的差异分开列。 */
+  preview: Finding[]
+}
+export type AppliedPage = {
+  path: string; diffs: string[]; pixels: number; accessibility?: Finding[]
+  sizes?: AppliedSize[]
+  reading?: ReadingReport
+  readingError?: string
+}
+export type Applied = { branch: string; evidence?: string; approvals?: Record<string, string>; /** 已经合并到哪个分支。 */ merged?: { into: string; commit: string }; commit: string; at: string; files: string[]; note: string; pages: AppliedPage[]; /** 多包仓库里，改到了这个应用以外的共用文件。 */ shared?: string[]; /** 没列出、但被公共组件带动的页面。 */ others?: { path: string; broken: string[]; pixels: number; accessibility?: Finding[] }[] }
 export type Project = {
   id: string
   name?: string
@@ -38,6 +56,22 @@ export type Project = {
   applied?: Applied
   /** 启动项目后在导航里找到的页面，供用户挑选。shot 表示小图已拍好。 */
   found?: { path: string; name: string; shot?: boolean }[]
+}
+
+const presets = [{ width: 390, height: 844 }, { width: 820, height: 1180 }, { width: 1440, height: 900 }]
+export function projectSizes(p: Project) {
+  const targets = presets.filter(s => s.width !== p.viewport.width || s.height !== p.viewport.height)
+  const dark = p.colorScheme === 'dark'
+  const checkedSize = (key: string) => targets.find(s => `${s.width}x${s.height}${dark ? '-dark' : ''}` === key) ?? scanSize(key, dark)
+  return { targets, checkedSize }
+}
+
+/** 旧项目截图在项目目录。新结果独立存放，后续失败的尝试不能覆盖已提交版本。 */
+export function evidenceDir(p: Project) {
+  const dir = p.applied?.evidence
+  if (!dir) return projectDir(p.id)
+  if (!/^applied-[a-zA-Z0-9]{6}$/.test(dir)) throw new Error('找不到对应的核对截图')
+  return join(projectDir(p.id), dir)
 }
 
 export function stale(p: Project): boolean {
@@ -228,7 +262,7 @@ const ready = (r: Run) => r.status === 'candidate'
 export const pageRuns = (x: PageState) => (existsSync(join(ROOT, 'private', x.case, 'case.json')) ? listRuns(x.case) : [])
 
 /** 出设计稿。没有通过检查的自动带着原因重做一次。 */
-export async function draft(p: Project, x: PageState, o: { notes?: string; from?: string; stopped?: () => boolean } = {}): Promise<Run[]> {
+export async function draft(p: Project, x: PageState, o: { notes?: string; from?: string; checks?: string; stopped?: () => boolean } = {}): Promise<Run[]> {
   if (o.stopped?.()) throw new Error('已停止')
   const design = designText(p), one = async (notes: string, parent?: string, concept?: string) => {
     const go = (extra = '') => tune(x.case, { direction: 'overall', agent: p.agent, model: p.model, design, concept, parent, notes: notes + extra, timeoutMs: 600_000 })
@@ -247,7 +281,7 @@ export async function draft(p: Project, x: PageState, o: { notes?: string; from?
   const others = p.pages.filter((y) => y !== x).map((y) => y.path)
   const only = others.length ? `\n这次只出 ${x.path} 这一页，${others.join('、')} 会另外单独出，与它们有关的要求不用写进 unmet。` : ''
   let made: Run[], base: Run | null = null
-  if (o.from) made = [await one(`这是在已有方案上的修改。对方看过之后说：${o.notes}\n只改和这条意见有关的地方，其余保持。`, o.from)]
+  if (o.from) made = [await one(`这是在已有方案上的修改。对方看过之后说：${o.notes}\n只改和这条意见有关的地方，其余保持。${o.checks ? '\n' + o.checks : ''}`, o.from)]
   else {
     const approved = p.pages.filter((y) => y !== x && y.approved).flatMap((y) => loadRun(y.case, y.approved!).changes)
     const shared = approved.length ? await carry(x.case, approved) : null
@@ -283,7 +317,7 @@ export async function approve(p: Project, x: PageState, runId: string): Promise<
   x.approved = runId
   // 看过设计稿后提的意见也是决定，写进规范，免得和最初的说法矛盾。
   const said: string[] = []
-  for (let y: Run | undefined = r; y; y = y.parent ? pageRuns(x).find((z) => z.id === y!.parent) : undefined) { const t = y.notes?.match(/对方看过之后说：([\s\S]*)\n只改和这条意见有关/)?.[1]; const plain = t?.replace(/⟦.*?⟧ /g, ''); if (plain && !said.includes(plain)) said.unshift(plain) }
+  for (let y: Run | undefined = r; y; y = y.parent && !y.combination ? pageRuns(x).find((z) => z.id === y!.parent) : undefined) { const t = y.notes?.match(/对方看过之后说：([\s\S]*)\n只改和这条意见有关/)?.[1]; const plain = t?.replace(/⟦.*?⟧ /g, ''); if (plain && !said.includes(plain)) said.unshift(plain) }
   p.feedback = { ...p.feedback, [x.path]: said }
   saveProject(p)
   record(p, await Promise.all(p.pages.map((y) => (y.approved ? rendered(y.case, loadRun(y.case, y.approved).changes) : measured(p, y))).slice(0, 8)))

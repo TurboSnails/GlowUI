@@ -1,0 +1,57 @@
+<style>
+.reading{container-type:inline-size;margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
+aside section>.reading{margin:0;border:0;padding:0}
+.reading .read-head{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
+.reading .read-head .note{flex:1 1 190px}
+.reading .read-set{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.reading .read-set button{font-size:13px;min-height:34px;padding:4px 9px}
+.reading .read-set [aria-pressed=true]{background:var(--text);color:var(--panel);border-color:var(--text)}
+.reading .read-set strong{margin-left:6px;font-weight:500;border-bottom:2px solid var(--accent)}
+.reading .read-status{margin:12px 0 0;font-size:13px}
+.reading .read-pair{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.reading .read-panel{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);align-items:start}
+.reading .finding{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;border-top:1px solid var(--line);padding:9px 0 0;margin:9px 0 0}
+.reading .finding>span{flex:1 1 155px}
+.reading .finding .locate{margin:0;padding:4px 9px}
+.reading .finding code{max-width:100%}
+.reading .read-shot{max-height:62dvh;overflow:auto;margin-top:8px;padding:8px;background:var(--bg);border-radius:6px}
+.reading .read-shot img{display:block;width:100%;margin:0 auto}
+@container (min-width:680px){
+  .reading .read-panel{grid-template-columns:minmax(270px,2fr) minmax(0,3fr);gap:22px}
+  .reading .read-shot{margin:0}
+}
+</style>
+<script>
+// 只切换本次检查生成的三张图，不混用原方案的旧截图。
+function readingBox(report, start, query, disabled, zoomButton) {
+  const header = start ? el('div', {className:'read-head'},
+    el('button', {type:'button', disabled, onclick:start}, report ? '重新检查大字和间距' : '检查大字和间距'),
+    el('p', {className:'note'}, '分别模拟字号放大到 200% 和加宽文字间距。只用浏览器，不用 AI。')) : el('b', {}, '实际页面的大字和间距')
+  const box = el('div', {className:'reading'}, header)
+  if (!report) return box
+  const tests = report.tests, count = tests.filter(t => t.findings.length).length
+  const suffix = report.width + '×' + report.height + (report.dark ? ' 深色' : '') + (report.screen > 1 ? ' 第 ' + report.screen + ' 屏' : '')
+  const status = count ? count + ' 种设置需确认' : '未发现新增问题'
+  const modes = [{mode:'normal',findings:[]}, ...tests]
+  const titles = {normal:'原字号',large:'字号 200%',spacing:'加大间距'}
+  const controls = el('div', {className:'read-set', role:'group', 'aria-label':'阅读设置对照'})
+  const panel = el('div', {className:'read-panel'})
+  const view = mode => {
+    const shot = setting => '/img?' + new URLSearchParams({kind:'reading',...query,mode:setting,t:report.checkedAt})
+    for (const b of controls.children) b.setAttribute('aria-pressed', String(b.dataset.mode === mode))
+    const test = modes.find(t => t.mode === mode)
+    const pic = el('img', {src:shot(mode), loading:'lazy', alt:titles[mode] + '截图', style:'max-width:' + report.width + 'px'})
+    const caption = mode === 'normal' ? '本次检查的原始画面' : mode === 'large' ? '字号翻倍，画面宽度保持不变。' : '同时增大行距、段后距、字距和词距。'
+    const items = test.findings.map(f => el('p', {className:'finding warn'}, el('span', {}, f.message),
+      locateIssue(f, () => shot(f.locations?.[0]?.source ?? mode))))
+    panel.replaceChildren(el('div', {}, el('div', {className:'read-pair'}, el('p', {className:'note'}, caption), zoomButton ? zoomButton(pic) : null),
+      ...items, mode !== 'normal' && !items.length ? el('p', {className:'finding pass'}, '未发现新增问题，请对照截图确认。') : null),
+      el('div', {className:'read-shot', tabIndex:0, role:'region', 'aria-label':pic.alt}, pic))
+  }
+  for (const t of modes) controls.append(el('button', {type:'button','data-mode':t.mode,onclick:() => view(t.mode)},
+    titles[t.mode], t.findings.length ? el('strong', {}, '留意') : null))
+  box.append(el('p', {className:'read-status',role:'status'}, suffix + '　' + status), controls, panel)
+  view(tests.find(t => t.findings.length)?.mode ?? 'large')
+  return box
+}
+</script>

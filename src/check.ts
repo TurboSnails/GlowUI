@@ -1,8 +1,37 @@
 // 硬性检查：对比原版与候选的渲染测量。fail 直接淘汰，warn 交人确认。
+import { optionExamples, type OptionDiff } from './select-options.ts'
 import type { Measurement, Node, Rect } from './measure.ts'
 import { currentValue, type ResolvedChange } from './patch.ts'
 
-export type Finding = { rule: string; level: 'fail' | 'warn'; message: string }
+export const locationLabels = {described:'原控件',hint:'原说明',target:'被挡控件',blocker:'拦截元素',ignored:'待查控件',ancestor:'外层元素',surface:'控件范围',hit:'命中区域'} as const
+
+/** 位置框使用截图宽高的百分比，原点在左上角。 */
+type Annotation = 'described'|'hint'
+export type IssueLocation = {
+  path: string; box?: Rect
+  /** 内容消失时，标回原字号或上次检查的截图。 */
+  source?: 'normal' | 'previous'
+  /** 同批次中仍有该操作的尺寸。 */
+  neighbor?: string
+  pointer?: Exclude<keyof typeof locationLabels, Annotation>
+  annotation?: Annotation
+}
+type Dimensions = { width:number; height:number }
+export type HitArea = { kind:'child'|'edge'; center:boolean; target:Dimensions; hit:Dimensions }
+export type Finding = { rule: string; level: 'fail' | 'warn'; message: string; locations?: IssueLocation[]; options?:OptionDiff; hitArea?:HitArea }
+export function fitVerdict(findings: Finding[], original = false) {
+  if (findings.some(f => f.rule === 'too-wide' || f.rule === 'unstable_page')) return '无法判断'
+  if (findings.some(f => f.level === 'fail')) return '不通过'
+  return original && findings.length ? '待确认' : '通过'
+}
+/** 终端、导出和跨屏摘要无法显示定位框，给出元素路径。 */
+export function findingText(f: Finding, examples=true): string {
+  const paths = f.locations?.filter(p => p.path).map(p => (p.annotation ? locationLabels[p.annotation]+' ' : p.pointer === 'target' ? '控件 ' : p.pointer ? locationLabels[p.pointer]+' ' : '') + p.path)
+  const message=paths?.length ? f.message + '（' + paths.join('、') + '）' : f.message
+  if (!examples || !f.options) return message
+  return message+'。'+optionExamples(f.options).map(e=>e.label+' '+e.where).join('，')
+}
+
 export type CheckOptions = { maxShift: number; maxHeightChange: number }
 export const DEFAULT_CHECK: CheckOptions = { maxShift: 12, maxHeightChange: 24 }
 
@@ -96,14 +125,40 @@ export function misfit(m: Measurement): boolean {
   return m.nodes.filter((n) => n.seen && /^(div|main|section|article|header|footer|nav|aside|ul|form)$/.test(n.tag) && n.rect.y - m.top < m.height && n.rect.y + n.rect.h > m.top && n.rect.x < m.width && n.rect.x + n.rect.w > m.width * 1.1).length >= 5
 }
 
-function overlapPairs(m: Measurement, list: Node[]): Set<string> {
+export function overlapPairs(m: Measurement, list: (Node | undefined)[]): Set<string> {
   const out = new Set<string>()
   for (let i = 0; i < list.length; i++) for (let j = i + 1; j < list.length; j++) {
-    const a = list[i]!.shownText, b = list[j]!.shownText
+    const a = list[i]?.shownText, b = list[j]?.shownText
     if (a && b && overlap(a, b) > 1 && !scrollsClear(m, list[i]!, list[j]!)) out.add(`${i}|${j}`)
   }
   return out
 }
+
+export function issueLocation(m: Measurement, n: Node, r = n.shownText ?? n.rect): IssueLocation {
+  const x = Math.max(0, r.x), y = Math.max(0, r.y - m.top)
+  const w = Math.min(m.width, r.x + r.w) - x, h = Math.min(m.height, r.y + r.h - m.top) - y
+  const result: IssueLocation = { path: n.selector }
+  if (n.seen && w > 0 && h > 0) result.box = { x: 100 * x / m.width, y: 100 * y / m.height, w: 100 * w / m.width, h: 100 * h / m.height }
+  return result
+}
+
+/** 标出右缘与页面宽度一致的元素，优先显示当前屏。仅是复查线索，不能断定该元素导致溢出。 */
+export function overflowFinding(m: Measurement, level: Finding['level'] = 'fail'): Finding {
+  const locations = m.nodes.filter(n => n.seen && n.rect.w > 0 && Math.abs(n.rect.x + n.rect.w - m.scrollWidth) <= 0.5)
+    .map(n => issueLocation(m, n, n.rect)).sort((a,b) => Number(!!b.box) - Number(!!a.box)).slice(0, 3)
+  return { rule: 'overflow-x', level, message: overflowMessage(m), locations }
+}
+
+/** 初稿没有原版可对照，可能是有意叠放的文字，只提醒看稿者。 */
+export function designOverlaps(m: Measurement): Finding[] {
+  const visible = texts(m).filter((n) => n.shownText)
+  return [...overlapPairs(m, visible)].map((pair) => {
+    const [i, j] = pair.split('|').map(Number)
+    return { rule: 'text-overlap', level: 'warn', locations: [issueLocation(m, visible[i!]!), issueLocation(m, visible[j!]!)], message: `请检查文字是否相互遮挡：“${visible[i!]!.text.slice(0, 50)}”和“${visible[j!]!.text.slice(0, 50)}”` }
+  })
+}
+
+export const overflowMessage = (m: Measurement) => `横向溢出 ${m.scrollWidth - m.width}px（页面宽 ${m.scrollWidth}px，画面宽 ${m.width}px）`
 
 /** 只看首屏：列表每行长高 1px 时，屏外元素累计位移很大是正常的，由页面高度变化提示。 */
 export const onScreen = (m: Measurement, n: Node) => n.seen && n.rect.y - m.top < m.height && n.rect.y - m.top + n.rect.h > 0 && n.rect.x < m.width && n.rect.x + n.rect.w > 0
@@ -122,7 +177,11 @@ export function condense(list: Finding[]): Finding[] {
 
 export function check(base: Measurement, next: Measurement, opt: CheckOptions = DEFAULT_CHECK): Finding[] {
   const out: Finding[] = []
-  const add = (rule: string, level: Finding['level'], message: string) => out.push({ rule, level, message })
+  const add = (rule: string, level: Finding['level'], message: string, ...nodes: Node[]) => {
+    const f: Finding = { rule, level, message }
+    if (nodes.length) f.locations = nodes.map(n => issueLocation(next, n))
+    out.push(f)
+  }
   const bt = texts(base), nt = texts(next)
   const sameText = bt.length === nt.length && bt.every((n, i) => norm(n.text) === norm(nt[i]!.text))
   if (!sameText) {
@@ -147,30 +206,30 @@ export function check(base: Measurement, next: Measurement, opt: CheckOptions = 
     const odd = more.nodes.find((n) => !count.get(n.kind + n.text)?.pop())
     add('structure', 'warn', `元素数量变化：${base.nodes.length} → ${next.nodes.length}${odd ? `（${more === next ? '多了' : '少了'} ${odd.text ? `“${odd.text.slice(0, 20)}”` : odd.kind.split('>').at(-1)}）` : ''}，请确认没有多余或缺失的装饰`)
   }
-  if (next.scrollWidth > Math.max(base.scrollWidth, next.width)) add('overflow-x', 'fail', `出现横向溢出：${next.scrollWidth}px`)
+  if (next.scrollWidth > Math.max(base.scrollWidth, next.width)) out.push(overflowFinding(next))
   const dh = next.scrollHeight - base.scrollHeight
   if (Math.abs(dh) > opt.maxHeightChange) add('height', 'warn', `页面高度变化 ${dh > 0 ? '+' : ''}${dh}px`)
   if (sameText) {
     const known = overlapPairs(base, bt)
-    for (const p of overlapPairs(next, nt)) if (!known.has(p)) { const [i, j] = p.split('|').map(Number); add('text-overlap', 'fail', `文字重叠：“${nt[i!]!.text}”与“${nt[j!]!.text}”`) }
+    for (const p of overlapPairs(next, nt)) if (!known.has(p)) { const [i, j] = p.split('|').map(Number); add('text-overlap', 'fail', `文字重叠：“${nt[i!]!.text}”与“${nt[j!]!.text}”`, nt[i!]!, nt[j!]!) }
     bt.forEach((b, i) => {
       const n = nt[i]!
-      if (b.rect.w > 2 && b.rect.h > 2 && n.clipped > b.clipped + 1) add('text-clipped', 'fail', `文字被裁切 ${n.clipped}px：“${n.text}”`)
-      if (n.veil !== b.veil) add('veil', 'warn', `“${n.text}”的遮罩、裁剪或变形样式有变化，请确认文字仍完整可见`)
+      if (b.rect.w > 2 && b.rect.h > 2 && n.clipped > b.clipped + 1) add('text-clipped', 'fail', `文字被裁切 ${n.clipped}px：“${n.text}”`, n)
+      if (n.veil !== b.veil) add('veil', 'warn', `“${n.text}”的遮罩、裁剪或变形样式有变化，请确认文字仍完整可见`, n)
       const lh = (x: Node) => Number.parseFloat(x.style['line-height']!) || Number.parseFloat(x.style['font-size']!) * 1.4
-      if (b.textRect && n.textRect && Math.round(n.textRect.h / lh(n)) > Math.max(1, Math.round(b.textRect.h / lh(b)))) add('text-wrap', 'warn', `新增折行：“${n.text}”`)
+      if (b.textRect && n.textRect && Math.round(n.textRect.h / lh(n)) > Math.max(1, Math.round(b.textRect.h / lh(b)))) add('text-wrap', 'warn', `新增折行：“${n.text}”`, n)
       const cb = contrast(b), cn = contrast(n)
       if (cb !== null && cn !== null) {
         // WCAG AA：24px 以上，或 18.66px 以上的粗体，只要求 3:1。
         const size = Number.parseFloat(n.style['font-size']!), need = size >= 24 || (size >= 18.66 && Number(n.style['font-weight']) >= 700) ? 3 : 4.5
-        if (cb >= need && cn < need) add('contrast-lost', 'warn', `对比度跌破 ${need}：${cb.toFixed(2)} → ${cn.toFixed(2)}：“${n.text}”`)
-        else if (cn < need && cn < cb - 0.1) add('contrast', 'warn', `对比度下降 ${cb.toFixed(2)} → ${cn.toFixed(2)}：“${n.text}”`)
+        if (cb >= need && cn < need) add('contrast-lost', 'warn', `对比度跌破 ${need}：${cb.toFixed(2)} → ${cn.toFixed(2)}：“${n.text}”`, n)
+        else if (cn < need && cn < cb - 0.1) add('contrast', 'warn', `对比度下降 ${cb.toFixed(2)} → ${cn.toFixed(2)}：“${n.text}”`, n)
       }
     })
     const moved = [...bt.map((b, i) => [b, nt[i]!] as const), ...(bi.length === ni.length ? bi.map((b, i) => [b, ni[i]!] as const) : [])]
       .filter(([b]) => onScreen(base, b))
-      .map(([b, n]) => ({ b, d: Math.max(Math.abs(b.rect.x - n.rect.x), Math.abs(b.rect.y - base.top - (n.rect.y - next.top))) })).filter((m) => m.d > opt.maxShift)
-    if (moved.length) { const worst = moved.sort((a, b) => b.d - a.d)[0]!; add('layout-shift', 'fail', `${moved.length} 个元素位移超过 ${opt.maxShift}px，最大 ${worst.d.toFixed(0)}px：${worst.b.text || worst.b.selector}`) }
+      .map(([b, n]) => ({ b, n, d: Math.max(Math.abs(b.rect.x - n.rect.x), Math.abs(b.rect.y - base.top - (n.rect.y - next.top))) })).filter((m) => m.d > opt.maxShift)
+    if (moved.length) { const worst = moved.sort((a, b) => b.d - a.d)[0]!; add('layout-shift', 'fail', `${moved.length} 个元素位移超过 ${opt.maxShift}px，最大 ${worst.d.toFixed(0)}px：${worst.b.text || worst.b.selector}`, worst.n) }
   }
   return out
 }

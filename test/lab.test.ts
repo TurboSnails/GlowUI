@@ -19,9 +19,10 @@ process.stdin.on('data', d => input += d).on('end', () => {
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ text, images: content.length - 1, model: process.argv.includes('--model') ? process.argv[process.argv.indexOf('--model') + 1] : null }) + '\\n')
   if (text.includes('等停止')) return setTimeout(() => {}, 60000)
   const title = text.match(/(e\\d+) <h1>/)?.[1]
-  const result = text.includes('看不到图片的测试') ? 'IMAGE_UNAVAILABLE' : title
+  const result = text.includes('link-original') ? '<!doctype html><html><body><a aria-label="private-after" href="/link-changed" style="font-size:17px">跟踪</a></body></html>'
+    : text.includes('看不到图片的测试') ? 'IMAGE_UNAVAILABLE' : title
     ? JSON.stringify({ changes: [{ ref: title, property: 'font-size', value: text.includes('放大标题') ? '20px' : '18px', reason: '突出标题' }] })
-    : text.includes('固定宽度样例') ? '<!doctype html><html lang="zh"><title>订单</title><body style="width:680px"><h1>订单</h1><button></button></body></html>'
+    : text.includes('固定宽度样例') ? '<!doctype html><html lang="zh"><title>订单</title><body style="width:680px"><h1>订单</h1><style>button{width:44px;height:44px;margin:12px}button:focus-visible{outline:none}</style><button></button><button></button><footer style="margin-top:1300px"><button></button></footer></body></html>'
     : '<!doctype html><html><body><h1 style="font:16px/30px sans-serif">订单</h1></body></html>'
   console.log(JSON.stringify({ type:'result', result, usage:{} }))
 })
@@ -47,7 +48,7 @@ const png = (value: number) => {
   return { name: '订单.png', data: PNG.sync.write(p).toString('base64') }
 }
 const image = png(255), brief = { kind: 'brief', title: '订单', size: '390x844', brief: '做一个订单页面', reference: image }
-const calls = () => readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+const calls = () => !existsSync(log) ? [] : readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l))
 const img = (id: string, run: string, kind = 'after') => fetch(s.url + 'img?' + new URLSearchParams({ id, run, kind }))
 
 test('只列出单页记录，项目里的页面不能从这里打开或删除', async () => {
@@ -150,6 +151,7 @@ test('确认前即可按初稿原文检查窄屏和无障碍，不改原结论�
   const initial = loadRun(id, run), count = calls().length
   assert.equal(initial.status, 'candidate')
   assert.ok(initial.findings.some((f) => f.rule === 'axe-button-name' && f.level === 'warn'))
+  assert.ok(initial.findings.some(f => f.rule === 'focus-invisible' && f.level === 'warn'))
   assert.match(calls().at(-1).text, /固定宽度样例[\s\S]*布局草图[\s\S]*深色模式[\s\S]*prefers-reduced-motion/)
   await post('fit', { id, run, sizes: ['390x844', '820x1180'] })
   const fits = (await state(id)).selected.runs[0].fits
@@ -167,6 +169,21 @@ test('确认前即可按初稿原文检查窄屏和无障碍，不改原结论�
       await page.locator('#fit summary').filter({ hasText: '390×844' }).waitFor()
       assert.equal(await page.locator('#fits img[alt="初稿"]').count(), 2)
       assert.equal(await page.locator('#repair').isVisible(), false)
+      assert.equal(await page.getByLabel('附上改动清单').count(),0)
+      const open = page.locator('#fits [data-size="390x844-dark"]').getByRole('button', { name: /查看位置.*按钮/ })
+      await open.press('Enter')
+      const dialog = page.getByRole('dialog', { name: '问题位置' })
+      await dialog.locator('i').waitFor()
+      assert.match(await dialog.innerText(), /截图中无法标出的位置.*footer/)
+      assert.match(await dialog.locator('img').getAttribute('src') ?? '', /390x844-dark/)
+      assert.match(await dialog.ariaSnapshot(), /下一处[\s\S]*关闭/)
+      const first = await dialog.locator('i').boundingBox()
+      await dialog.getByRole('button', { name: '下一处' }).press('Space')
+      const second = await dialog.locator('i').boundingBox()
+      assert.ok(first && second && second.x > first.x + first.width)
+      assert.equal(await dialog.evaluate(d => d.scrollWidth <= d.clientWidth), true)
+      await page.keyboard.press('Escape')
+      assert.ok(await open.evaluate(b => b === document.activeElement))
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
     } finally { await page.context().close() }
   })
@@ -317,6 +334,18 @@ test('局部微调使用选中的版本和模型，失败重试保留范围，�
   assert.deepEqual(await (await elements(parent)).json(), [])
 })
 
+test('静态网页整页重写时，文字不变也不能换掉链接地址',async ()=>{
+  const {id}=await post('create',{kind:'html',title:'跟踪',size:'390x844',file:{name:'a.html',
+    data:'<!doctype html><html><body><a aria-label="private-before" aria-description="private-info" href="/link-original" style="font-size:16px">跟踪</a></body></html>'}})
+  const {made}=await post('tune',{id,agent:'claude',directions:['type'],mode:'html'})
+  const run=loadRun(id,made[0])
+  assert.equal(run.status,'rejected')
+  assert.ok(run.findings.some(f=>f.rule==='link-changed' && f.level==='fail'))
+  assert.ok(run.findings.some(f=>f.rule==='control-name' && f.level==='warn'))
+  assert.ok(run.findings.some(f=>f.rule==='control-description' && f.locations?.[0]?.source==='previous'))
+  assert.doesNotMatch(JSON.stringify(run.findings),/link-original|\/link-changed|private-before|private-after|private-info/)
+})
+
 test('静态网页第一次整页重写时可同时出两版，使用同一个 AI', async () => {
   const { id } = await post('create', { kind:'html', title:'订单', size:'390x844', file:{ name:'a.html', data:'<body><h1 style="font:16px/30px sans-serif">订单</h1></body>' } })
   const { made } = await post('tune', { id, agent:'claude', directions:['type'], mode:'html', via:'direct,openui', model:'sonnet' })
@@ -339,6 +368,15 @@ test('网页中点选局部，轮询保留输入和展开状态，微调失败�
     try {
       await page.goto(s.url)
       await page.getByRole('button', { name:/点选测试/ }).click()
+      const output=page.locator('#runReport')
+      await output.getByLabel('附上截图').check()
+      await output.getByLabel('附上改动清单').check()
+      await output.getByRole('button',{name:'保存离线检查报告'}).click()
+      await output.getByText(/已保存到 .*checks-changes-images\.html/).waitFor()
+      const checklist=readFileSync(join(runDir(id,parent),'checks-changes-images.html'),'utf8')
+      assert.match(checklist,/font-size[\s\S]*16px → 18px[\s\S]*局部对照/)
+      assert.doesNotMatch(checklist,/<script/)
+
       assert.deepEqual(await page.locator('#agent option').allTextContents(), ['请先选择','Claude Code','Codex（未安装）','Cursor（未安装）'])
       await page.selectOption('#agent', 'claude')
       const pic = page.locator('#preview img[role=button]')
@@ -364,5 +402,1100 @@ test('网页中点选局部，轮询保留输入和展开状态，微调失败�
       await page.waitForFunction(() => !(document.querySelector('#notes') as HTMLTextAreaElement).value)
       assert.equal(loadRun(id, (await state(id)).selected.runs.at(-1).id).scope, title.selector)
     } finally { await page.context().close() }
+  })
+})
+
+test('单页工具可以只查布局切换处，按这版初稿读取样式，优先展开失败截图', async () => {
+  const { id } = await post('create', brief)
+  const r = newRun(id, 'design')
+  r.status = 'candidate'
+  writeFileSync(join(runDir(id, r.id), 'candidate.html'), readFileSync(new URL('./fixtures/container-orders.html', import.meta.url)))
+  saveRun(r)
+  const { withBrowser } = await import('../src/browser.ts')
+  await withBrowser(async (browser) => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+    try {
+      await page.goto(s.url)
+      await page.locator(`#records [data-id="${id}"]`).click()
+      await page.locator('#sizes input:checked').uncheck()
+      await page.getByLabel('加查窄屏和布局切换处').check()
+      await page.locator('#inspect').click()
+      const first = page.locator('#fits details').first()
+      await first.waitFor()
+      assert.equal(await first.getAttribute('data-size'), '639x900')
+      assert.match(await first.innerText(), /横向溢出 61px/)
+      assert.match(await page.locator('#scanNote').innerText(), /3 个布局切换点.*容器.*638–639、639–640/)
+      assert.equal(await page.locator('#fits details').count(), 6)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+    } finally { await page.context().close() }
+  })
+})
+
+test('加查中途停止时不覆盖旧截图，也不写入未完成的报告', async () => {
+  const { id } = await post('create', brief)
+  const r = newRun(id, 'design'), dir = runDir(id, r.id)
+  r.status = 'candidate'
+  writeFileSync(join(dir, 'candidate.html'), '<!doctype html><title>订单</title><main>订单内容</main>')
+  saveRun(r)
+  const old = join(dir, 'fit', '320x900')
+  mkdirSync(old, { recursive: true })
+  writeFileSync(join(old, 'after.png'), '上次核对的截图')
+  const { fit } = await import('../src/pipeline.ts')
+  const sizes = [320, 639, 640, 641].map((width) => ({ width, height: 900 }))
+  await assert.rejects(fit(id, r.id, sizes, undefined, (done) => {
+    if (done === 3) throw new Error('已停止')
+  }), /已停止/)
+  assert.equal(readFileSync(join(old, 'after.png'), 'utf8'), '上次核对的截图')
+  assert.deepEqual(readdirSync(join(dir, 'fit')), ['320x900'])
+})
+
+test('换尺寸微调按元素核对对比度，指出新位置，保留全量计数，只展示三个示例', async () => {
+  const data = `<!doctype html><html lang="zh"><title>商品</title><style>
+    body{color:#222;background:white}.old{color:#bbb}
+    @media (min-width:600px){.new{background:#111;color:#fff}}
+    </style><main><h1>商品</h1>
+    ${['old', 'new'].map(cls => '<section class="' + cls + '">' + [1,2,3,4].map(i => '<p>商品' + i + '</p>').join('') + '</section>').join('')}</main></html>`
+  const { id } = await post('create', { kind: 'html', title: '商品', size: '820x1180', file: { name: 'shop.html', data } })
+  const r = newRun(id, 'tune')
+  r.status = 'candidate'; r.direction = 'color'
+  r.changes = ['old', 'new'].map((name, i) => ({ ref: 'e' + i, property: 'color', value: i ? '#bbb' : '#222',
+    from: i ? '#fff' : '#bbb', reason: '测试', selectors: ['.' + name], label: '商品', region: '正文' }))
+  saveRun(r)
+  await post('fit', { id, run: r.id, sizes: ['390x844','820x1180'] })
+  const fits = (await state(id)).selected.runs[0].fits
+  const issues = (key: string) => fits.find((x: any) => x.key === key).findings.filter((f: any) => f.message.includes('无障碍问题'))
+  assert.deepEqual(issues('820x1180'), [])
+  const [f] = issues('390x844')
+  assert.match(f.message, /新增 4 处无障碍问题/)
+  assert.equal(f.locations.length, 3)
+  assert.ok(f.locations.every((p: any) => p.path.includes('section:nth-child(3)') && p.box))
+})
+
+test('阅读检查可直接用于原网页和未确认初稿，切换截图和定位，拒绝越界读取和写入', async () => {
+  const html = `<!doctype html><html lang="zh"><title>小店</title>
+    <style>button{width:112px;padding:0;font:16px/1.4 system-ui;white-space:nowrap;overflow:hidden}</style>
+    <main><h1>订单</h1><button>确认收货</button></main></html>`
+  const { id } = await post('create', { kind: 'html', title: '订单', size: '390x844', file: { name:'shop.html', data:html } })
+  const { withBrowser } = await import('../src/browser.ts')
+  await withBrowser(async browser => {
+    const page = await browser.newPage({viewport:{width:390,height:844}, colorScheme:'dark'})
+    try {
+      await page.goto(s.url)
+      await page.locator(`#records [data-id="${id}"]`).click()
+      const section = page.locator('#nowReading')
+      await section.getByRole('button', {name:'检查大字和间距'}).press('Enter')
+      await section.getByText(/确认收货.*裁切/).first().waitFor()
+      await section.getByRole('button', {name:/查看位置/}).click()
+      await page.locator('#issueFrame i').waitFor()
+      assert.match(await page.locator('#issueFrame img').getAttribute('src') ?? '', /mode=large/)
+      await page.keyboard.press('Escape')
+      await section.getByRole('button', {name:'原字号'}).click()
+      assert.match(await section.locator('img').getAttribute('src') ?? '', /mode=normal/)
+      await section.getByRole('button', {name:'加大间距'}).press('Space')
+      assert.equal(await section.locator('.finding.warn').count(), 0)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+    } finally { await page.close() }
+  })
+  const file = s.url + 'img?id=' + id + '&kind=reading&mode='
+  assert.equal((await fetch(file + 'spacing')).status, 200)
+  assert.equal((await fetch(file + '../normal')).status, 400)
+  assert.equal((await fetch(file + 'normal&run=unknown')).status, 400)
+  const draft = await post('create', { ...brief, dark: true })
+  const r = newRun(draft.id, 'design')
+  r.status = 'candidate'; saveRun(r)
+  const dir = runDir(r.case, r.id)
+  writeFileSync(join(dir,'candidate.html'), html)
+  writeFileSync(join(caseDir(r.case),'baseline.html'), '<main>已经确认的另一个方案</main>')
+  await post('reading', { id:r.case, run:r.id })
+  const report = (await state(r.case)).selected.runs[0].reading
+  assert.equal(report.dark, true)
+  assert.match(report.tests[0].findings[0].message, /确认收货/)
+  assert.deepEqual(loadRun(r.case,r.id), r)
+  const victim = join(dir,'after.png')
+  writeFileSync(victim,'保留')
+  rmSync(join(dir,'reading','normal.png'))
+  symlinkSync(victim,join(dir,'reading','normal.png'))
+  assert.equal((await send('report', { id:r.case, run:r.id, images:true })).status, 400)
+  assert.equal((await send('report', { id:r.case, run:'../' })).status, 400)
+  const saved = await post('report', { id:r.case, run:r.id })
+  assert.match(readFileSync(saved.path,'utf8'), /确认收货[\s\S]*--dark/)
+  assert.equal((await send('reading', { id:r.case, run:r.id })).status, 400)
+  assert.equal(readFileSync(victim,'utf8'), '保留')
+})
+
+test('中途停止阅读检查时保留上一次报告和三张图，不改变原始文件', async () => {
+  const { reading } = await import('../src/pipeline.ts')
+  const html = '<!doctype html><main style="font:16px/1.6 system-ui">订单状态正常</main>'
+  const { id } = await post('create', {kind:'html', title:'订单', size:'390x844', file:{name:'demo.html', data:html}})
+  const source = loadCase(id).source
+  assert.equal(source.kind, 'html')
+  const original = readFileSync(join(caseDir(id),source.path),'utf8')
+  const report = await reading(id)
+  assert.ok(report.tests.every(t => !t.findings.length))
+  const output = () => ['normal.png','large.png','spacing.png','report.json'].map(name => readFileSync(join(runsDir(id),'.reading',name)))
+  const previous = output()
+  await assert.rejects(reading(id, undefined, { size:{width:820,height:1180}, progress(label) {
+    if (label.includes('间距')) throw new Error('已停止')
+  } }), /已停止/)
+  assert.deepEqual(output(), previous)
+  assert.equal(readFileSync(join(caseDir(id),source.path),'utf8'),original)
+})
+
+test('已有 HTML 案例没有预览图也能检查，文字消失时回原字号截图定位', async () => {
+  const id = 'reading-no-preview'
+  saveCase({ id, title: '已有网页', platform: 'web', source: { kind:'html', path:'shop.html' }, locked: [], viewport:{width:390,height:640,scale:1} })
+  writeFileSync(join(caseDir(id), 'shop.html'), `<!doctype html><style>
+    main{container-type:inline-size;font:16px/1.5 system-ui;width:10em}
+    @container (min-width:220px){p{display:none}}
+    </style><main><h1>订单</h1><p>运费另付</p></main>`)
+  const { withBrowser } = await import('../src/browser.ts')
+  await withBrowser(async b => {
+    const tab = await b.newPage()
+    try {
+      await tab.goto(s.url)
+      await tab.locator(`#records [data-id="${id}"]`).click()
+      await tab.getByRole('button', {name:'检查大字和间距'}).click()
+      await tab.getByRole('button', {name:/查看原位置.*运费另付/}).click()
+      const dialog = tab.getByRole('dialog', {name:'原字号时的位置'})
+      await dialog.locator('i').waitFor()
+      assert.match(await dialog.locator('img').getAttribute('src') ?? '', /mode=normal/)
+      await tab.keyboard.press('Escape')
+      await tab.getByLabel('附上截图').check()
+      await tab.getByRole('button', {name:'保存原页面检查报告'}).click()
+      await tab.getByText(/已保存到 .*checks-images.html/).waitFor()
+      const { pathToFileURL } = await import('node:url')
+      await tab.goto(pathToFileURL(join(runsDir(id),'.reading','checks-images.html')).href)
+      await tab.getByRole('link', {name:/查看原位置/}).click()
+      assert.equal(await tab.locator('figure:has(:target) figcaption').textContent(), '原字号')
+      await tab.keyboard.press('Enter')
+      assert.match(await tab.locator(':target').textContent() ?? '', /查看原位置/)
+    } finally { await tab.close() }
+  })
+})
+
+test('手机上对照 Tab 路径，勾选才展示截图，换文件清空上一次的图，检查不调用模型', async () => {
+  const { withBrowser } = await import('../src/browser.ts')
+  const count = calls().length
+  const file = (outline: string) => ({
+    name:'shop.html', mimeType:'text/html',
+    buffer:Buffer.from(`<!doctype html><html lang="zh"><title>订单</title><style>button:focus-visible{outline:${outline}}</style>
+      <main><button id="private-name">编辑</button><input aria-label="备注" value="private-text"></main></html>`)
+  })
+  await withBrowser(async browser => {
+    const page = await browser.newPage({ viewport:{ width:390, height:844 }, colorScheme:'dark' })
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old', file('3px solid green'))
+      await page.setInputFiles('#next', file('none'))
+      assert.equal(await page.isChecked('#tabPreview'), false)
+      const compare = async () => {
+        const response = page.waitForResponse(r => r.url().endsWith('/api/compare'))
+        await page.click('#check button[type=submit]')
+        const data = await (await response).text()
+        assert.doesNotMatch(data, /private-|处理失败/)
+        await page.locator('.tabWalk[open]').waitFor()
+        return data
+      }
+      assert.doesNotMatch(await compare(), /preview/)
+      assert.match(await page.innerText('#report'), /第 1 次按 Tab.*焦点/)
+      await page.check('#tabPreview')
+      await compare()
+      await page.waitForFunction(() => [...document.querySelectorAll<HTMLImageElement>('.tabWalk img')].filter(i => i.naturalWidth > 0).length === 2)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+      await page.setInputFiles('#next', file('2px solid blue'))
+      assert.equal(await page.isChecked('#tabPreview'), false)
+      assert.equal(await page.locator('#report img').count(), 0)
+    } finally { await page.context().close() }
+  })
+  assert.equal(calls().length, count)
+  assert.ok(!readdirSync(home).some(name => name.startsWith('.glowui-')))
+})
+
+test('取消长 Tab 路径后，两边都停止上报进度，释放临时文件并可再次比较', async () => {
+  const files = [{ name:'buttons.html', data:'<main>' + '<button>打开</button>'.repeat(40) + '</main>' }]
+  const task = send('compare', { before:files, after:files, size:'390x844', tabs:40 })
+  const start = Date.now()
+  while (!s.busy()?.includes('比较键盘路径') && Date.now() - start < 10000) await new Promise(resolve => setTimeout(resolve, 50))
+  assert.match(s.busy() ?? '', /比较键盘路径/)
+  await post('stop', {})
+  assert.match(await (await task).text(), /已停止/)
+  assert.equal(s.busy(), null)
+  assert.ok(!readdirSync(home).some(name => name.startsWith('.glowui-')))
+  const result = await post('compare', { before:[image], after:[image], size:'390x844' })
+  assert.equal(result.verdict, '通过')
+  assert.equal(result.keyboard, undefined)
+})
+
+test('网址检查区分登录、请求频率和服务故障', async t => {
+  const { createServer } = await import('node:http')
+  const site = createServer((req,res) => {
+    res.writeHead(Number(req.url!.slice(1)) || 404, {'content-type':'text/html'})
+    res.end('<p>unavailable</p>')
+  })
+  await new Promise<void>(ok => site.listen(0,'127.0.0.1',ok))
+  t.after(() => site.close())
+  const base = 'http://127.0.0.1:' + (site.address() as {port:number}).port
+  for (const [status, reason] of [[403, /登录/], [429, /429.*请求过多/], [503, /503.*服务器/]] as const) {
+    const { id } = await post('create', { kind:'url', url:base + '/' + status, title:'订单', size:'390x844', platform:'web' })
+    const res = await send('reading', { id })
+    const body = await res.text()
+    assert.equal(res.status,400,body)
+    assert.match(body,reason)
+    if (status !== 403) assert.doesNotMatch(body,/登录/)
+  }
+})
+
+test('原网页可以在出稿前检查，方向键核对相邻宽度，定位和报告只用原页面截图', async () => {
+  const data = readFileSync(new URL('./fixtures/container-orders.html', import.meta.url), 'utf8')
+  const { id } = await post('create', {kind:'html',title:'北仓发货',size:'1280x800',scale:1,file:{name:'orders.html',data}})
+  const { withBrowser } = await import('../src/browser.ts')
+  const count = calls().length
+  await withBrowser(async browser => {
+    const tab = await browser.newPage({viewport:{width:320,height:850},colorScheme:'dark'})
+    try {
+      await tab.goto(s.url)
+      const select = async () => tab.locator(`#records [data-id="${id}"]`).click()
+      await select()
+      await tab.locator('#nowPic').waitFor()
+      await tab.locator('#nowPic').press('Enter')
+      assert.equal(await tab.locator('#nowPic').getAttribute('aria-expanded'),'true')
+      await tab.locator('#nowPic').press('Enter')
+      await tab.locator('#nowScan').check()
+      await tab.locator('#nowInspect').press('Enter')
+      const box = tab.locator('#nowFits'), current = box.locator('button[aria-pressed=true]')
+      await current.waitFor()
+      assert.match(await tab.locator('#nowStatus').innerText(),/7 项，1 项需复核.*638–639/)
+      assert.equal(await current.getAttribute('data-size'),'639x900')
+      assert.match(await box.innerText(),/横向溢出 61px/)
+      await box.getByRole('button',{name:/查看位置/}).press('Enter')
+      await tab.locator('#issueFrame i').waitFor()
+      assert.match(await tab.locator('#issueFrame img').getAttribute('src') ?? '',/kind=original.*size=639x900/)
+      await tab.keyboard.press('Escape')
+      for (const [key, width] of [['ArrowLeft',638],['ArrowRight',639],['ArrowRight',640],['End',740],['Home',320]] as const) {
+        await current.press(key)
+        assert.equal(await current.getAttribute('data-size'),width+'x900')
+        assert.equal(await current.evaluate(el => document.activeElement === el), true)
+        const src = await box.locator('img').getAttribute('src') ?? ''
+        assert.ok(src.endsWith('size='+width+'x900'))
+        assert.doesNotMatch(src,/run=/)
+      }
+      assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth),320)
+      await tab.locator('#nowScan').uncheck()
+      const sizes = tab.locator('#nowSizes')
+      await sizes.getByLabel(/手机/).uncheck()
+      await sizes.getByLabel('自定义').check()
+      await sizes.getByLabel('宽').fill('639')
+      await sizes.getByLabel('高').fill('712')
+      await tab.locator('#nowDark').check()
+      await tab.locator('#nowInspect').click()
+      await box.locator('[data-size="639x712-dark"][aria-pressed=true]').waitFor()
+      assert.match(await tab.locator('#nowStatus').innerText(),/另保留 7 项历史结果/)
+      await tab.reload()
+      await select()
+      await box.locator('[data-size="639x712-dark"][aria-pressed=true]').waitFor()
+      assert.equal(await box.locator('.widths button').count(),8)
+      assert.equal(await tab.getByRole('button',{name:'保存原页面检查报告'}).count(),1)
+    } finally { await tab.close() }
+  })
+  const selected = (await state(id)).selected
+  assert.deepEqual(selected.runs,[])
+  assert.equal(selected.fits.every((x:any) => x.shots && !x.fix),true)
+  assert.equal(calls().length,count)
+  const draft = newRun(id,'design')
+  draft.status = 'candidate'; saveRun(draft)
+  const file = s.url+'img?id='+id+'&kind=original&size='
+  assert.equal((await fetch(file+'639x900')).status,200)
+  for (const key of ['638x900-dark','639x900&run='+draft.id,'../x','640x900.png']) assert.equal((await fetch(file+key)).status,400)
+  assert.equal((await fetch(s.url+'img?id='+id+'&kind=after&run='+draft.id+'&size=639x900')).status,400)
+  assert.equal((await send('fitFix',{id})).status,400)
+  assert.equal((await send('fit',{id,run:'',sizes:['390x844']})).status,400)
+  const {path} = await post('report',{id})
+  const html = readFileSync(path,'utf8')
+  assert.match(html,/8 项检查[\s\S]*glowui fit .* --size 639x712 --dark/)
+  assert.doesNotMatch(html,/data:image|方案生成时/)
+  const keep = join(runsDir(id),'.fit','639x900','after.png'), source = join(caseDir(id),'source.html')
+  rmSync(keep); symlinkSync(source,keep)
+  assert.equal((await fetch(file+'639x900')).status,400)
+  assert.equal((await send('fit',{id,sizes:['639x900']})).status,400)
+  assert.equal(readFileSync(source,'utf8'),data)
+})
+
+test('网址出稿前按真实视口重新加载，网页脚本产生的溢出能定位，报告合并阅读检查', async t => {
+  const {createServer} = await import('node:http')
+  let broken = 421
+  const site = createServer((req,res) => {
+    res.setHeader('content-type','text/html; charset=utf-8')
+    res.end(`<!doctype html><html lang="zh"><title>发货</title><style>body{margin:0}</style>
+      <main>订单</main><script>if (innerWidth === ${broken}) document.querySelector('main').style.width = '700px'</script>`)
+  })
+  await new Promise<void>(resolve => site.listen(0,'127.0.0.1',resolve))
+  t.after(() => site.close())
+  const id = 'original-live', url = 'http://127.0.0.1:' + (site.address() as {port:number}).port + '/?key=secret'
+  saveCase({id,title:'发货',source:{kind:'url',url},locked:[],platform:'web',viewport:{width:390,height:640,scale:1}})
+  const count = calls().length
+  await post('fit',{id,sizes:['420x640','421x640']})
+  const selected = (await state(id)).selected
+  assert.deepEqual(selected.fits.map((x:any) => [x.key,x.verdict]),[['420x640','通过'],['421x640','不通过']])
+  assert.match(selected.fits[1].findings[0].message,/横向溢出 279px/)
+  await post('reading',{id})
+  const {path} = await post('report',{id,images:true})
+  const html = readFileSync(path,'utf8')
+  assert.match(html,/4 项检查[\s\S]*横向溢出 279px[\s\S]*glowui reading/)
+  assert.doesNotMatch(html,/secret|127.0.0.1/)
+  broken = 420
+  await post('repeatFit',{id,against:id,checkedAt:selected.fits[0].checkedAt})
+  const repeated = (await state(id)).selected
+  assert.equal(repeated.fits.find((x:any)=>x.key==='420x640').delta.added,1)
+  assert.equal(repeated.fits.find((x:any)=>x.key==='421x640').delta.absent,1)
+  assert.equal(calls().length,count)
+})
+
+test('按原尺寸复查另一份网页，锁定所选批次，切换对照图，拒绝跨项目、过期和未记录的截图', async () => {
+  const data = readFileSync(new URL('./fixtures/container-orders.html',import.meta.url),'utf8')
+  const create = async (title:string,html:string) => (await post('create',{kind:'html',title,size:'1280x800',scale:1,file:{name:'orders.html',data:html}})).id
+  const against = await create('北仓发货',data)
+  const id = await create('发货修正版',data.replace('max-width: 519px','width < 519px'))
+  const count = calls().length
+  await post('fit',{id:against,sizes:['638x900','639x900','640x900']})
+  const {checkedAt} = await (await fetch(s.url+'api/fit-batch?id='+against)).json() as {checkedAt:number}
+  for (const body of [{against,checkedAt:checkedAt-1},{against:'../'+against,checkedAt},{against,checkedAt,run:'fake'}]) {
+    assert.equal((await send('repeatFit',{id,...body})).status,400)
+  }
+  const {withBrowser} = await import('../src/browser.ts')
+  await withBrowser(async b=>{
+    const tab = await b.newPage({viewport:{width:320,height:800},colorScheme:'dark'})
+    try {
+      await tab.goto(s.url)
+      await tab.locator('#records [data-id="'+id+'"]').click()
+      await tab.locator('#against summary').click()
+      await tab.getByLabel('使用哪次检查').selectOption(against)
+      await tab.getByText(/638×900、639×900、640×900/).waitFor()
+      await tab.getByRole('button',{name:'复查并对照'}).click()
+      await tab.locator('.changeLine').waitFor()
+      assert.match(await tab.locator('.changeLine').innerText(),/本次未检出 1[\s\S]*61px → 0px/)
+      assert.equal(await tab.locator('#nowFits .widths button[aria-pressed=true]').getAttribute('data-size'),'639x900')
+      await tab.getByRole('button',{name:'对照截图'}).press('Enter')
+      const src = await tab.locator('#nowFits img').getAttribute('src') ?? ''
+      assert.match(src,/kind=previous/)
+      assert.deepEqual(Buffer.from(await (await fetch(new URL(src,s.url))).arrayBuffer()),readFileSync(join(runsDir(against),'.fit','639x900','after.png')))
+      await tab.getByRole('button',{name:'本次截图'}).press('Space')
+      assert.match(await tab.locator('#nowFits img').getAttribute('src') ?? '',/kind=original/)
+      assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),320)
+    } finally {await tab.close()}
+  })
+  for (const q of ['id='+against+'&size=639x900','id='+id+'&size=1200x900','id='+id+'&size=639x900&run=fake']) {
+    assert.equal((await fetch(s.url+'img?kind=previous&'+q)).status,400)
+  }
+  const project = join(home,'projects','locked-source')
+  mkdirSync(project,{recursive:true})
+  writeJson(join(project,'project.json'),{pages:[{case:against}]})
+  try {
+    assert.equal((await fetch(s.url+'api/fit-batch?id='+against)).status,400)
+    assert.equal((await send('repeatFit',{id,against,checkedAt})).status,400)
+  } finally {rmSync(project,{recursive:true,force:true})}
+  assert.equal(count,calls().length)
+})
+
+test('操作丢失只标回对照截图，键盘能打开和关闭位置，离线报告也指向旧图', async () => {
+  const data = readFileSync(new URL('./fixtures/shipping.html',import.meta.url),'utf8')
+  const create = async (title:string,html:string) => (await post('create',{kind:'html',title,size:'639x900',scale:2,file:{name:'shipping.html',data:html}})).id
+  const against = await create('出库台原版',data.replace('width <= 639px','width < 639px'))
+  const id = await create('出库台新版',data)
+  await post('fit',{id:against,sizes:['639x900']})
+  const checkedAt = (await state(against)).selected.fits[0].checkedAt
+  await post('repeatFit',{id,against,checkedAt})
+  const row = (await state(id)).selected.fits[0]
+  assert.equal(row.verdict,'待确认')
+  assert.equal(row.delta.added,1)
+  assert.doesNotMatch(JSON.stringify(row),/确认发货|[a-f0-9]{64}/)
+  const {withBrowser} = await import('../src/browser.ts')
+  await withBrowser(async b=>{
+    const tab = await b.newPage({viewport:{width:320,height:800},colorScheme:'dark'})
+    tab.setDefaultTimeout(4500)
+    try {
+      await tab.goto(s.url)
+      await tab.locator('#records [data-id="'+id+'"]').click()
+      const trigger = tab.getByRole('button',{name:/查看对照位置/})
+      await trigger.press('Enter')
+      await tab.locator('#issueFrame i').waitFor({state:'visible'})
+      assert.equal(await tab.locator('#issueTitle').innerText(),'对照截图中的位置')
+      assert.match(await tab.locator('#issueFrame img').getAttribute('src') ?? '',/kind=previous/)
+      assert.match(await tab.locator('#nowFits img').getAttribute('src') ?? '',/kind=original/)
+      assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),320)
+      await tab.keyboard.press('Escape')
+      assert.ok(await trigger.evaluate(el=>el===document.activeElement))
+    } finally {await tab.close()}
+    const {path} = await post('report',{id,images:true})
+    const offline = await b.newPage({javaScriptEnabled:false,offline:true})
+    try {
+      await offline.setContent(readFileSync(path,'utf8'))
+      await offline.getByRole('link',{name:/查看对照位置/}).click({timeout:3500})
+      const marked = offline.locator('figure:has(a:target)')
+      assert.equal(await marked.locator('figcaption').innerText({timeout:3500}),'对照')
+      assert.equal(await marked.locator('img').getAttribute('src'),'data:image/png;base64,' + readFileSync(join(runsDir(against),'.fit','639x900','after.png')).toString('base64'))
+    } finally {await offline.close()}
+  })
+})
+
+test('加查宽度能从缺口定位到较窄的截图，邻近尺寸重查后不再引用旧标记', async () => {
+  const data = readFileSync(new URL('./fixtures/shipping.html',import.meta.url),'utf8')
+  const {id} = await post('create',{kind:'html',title:'发货复核',size:'390x844',scale:1,file:{name:'shipping.html',data}})
+  await post('fit',{id,sizes:['390x844'],breakpoints:true})
+  const {withBrowser} = await import('../src/browser.ts')
+  await withBrowser(async b=>{
+    const tab = await b.newPage()
+    tab.setDefaultTimeout(4500)
+    try {
+      await tab.goto(s.url)
+      await tab.locator('#records [data-id="'+id+'"]').click()
+      await tab.getByRole('button',{name:/查看 638px 位置/}).click()
+      assert.equal(await tab.locator('#issueTitle').innerText(),'638px 截图中的位置')
+      assert.match(await tab.locator('#issueFrame img').getAttribute('src') ?? '',/kind=original.*size=638x900/)
+      assert.match(await tab.locator('#nowFits img').getAttribute('src') ?? '',/size=639x900/)
+      await tab.keyboard.press('Escape')
+      const report = async () => readFileSync((await post('report',{id,images:true})).path,'utf8')
+      const offline = await report()
+      assert.equal(offline.match(/data:image\/png;base64,/g)?.length,5)
+      await tab.setContent(offline)
+      await tab.getByRole('link',{name:/查看 638px 位置/}).click()
+      assert.match(await tab.locator('section:has(figure a:target) h2').innerText(),/638×900/)
+      await post('fit',{id,sizes:['638x900']})
+      assert.doesNotMatch(await report(),/查看 638px 位置/)
+      await tab.goto(s.url)
+      await tab.locator('#records [data-id="'+id+'"]').click()
+      await tab.locator('button[data-size="639x900"]').click()
+      assert.match(await tab.locator('#nowFits .finding').innerText(),/路径来自较窄/)
+      assert.equal(await tab.locator('#nowFits .locate').count(),0)
+    } finally {await tab.close()}
+  })
+})
+
+test('透明层拦截时可切换控件和拦截元素，离线报告无需脚本可分别定位', async () => {
+  const data = readFileSync(new URL('./fixtures/shipping-overlay.html',import.meta.url),'utf8')
+  const {id} = await post('create',{kind:'html',title:'面单',size:'390x844',scale:2,file:{name:'print.html',data}})
+  await post('fit',{id,sizes:['390x844','480x844']})
+  const rows = (await state(id)).selected.fits
+  assert.deepEqual(rows.map((x:any)=>x.verdict),['待确认','通过'])
+  const {withBrowser} = await import('../src/browser.ts')
+  await withBrowser(async browser=>{
+    const tab = await browser.newPage({viewport:{width:320,height:740},colorScheme:'dark'})
+    tab.setDefaultTimeout(6000)
+    try {
+      await tab.goto(s.url)
+      await tab.locator('#records [data-id="'+id+'"]').click()
+      const trigger = tab.getByRole('button',{name:/查看拦截位置/})
+      await trigger.press('Enter')
+      const marker = tab.locator('#issueFrame i')
+      await marker.waitFor({state:'visible'})
+      assert.match(await tab.innerText('#issuePath'),/被挡控件.*footer > button/)
+      const target = (await marker.boundingBox())!
+      const frame = await tab.locator('#issueFrame').boundingBox()
+      await tab.getByRole('button',{name:'拦截元素'}).press('Space')
+      assert.equal(await marker.getAttribute('data-pointer'),'blocker')
+      assert.match(await tab.innerText('#issuePath'),/拦截元素.*footer$/)
+      assert.ok((await marker.boundingBox())!.width>target.width*2)
+      assert.deepEqual(await tab.locator('#issueFrame').boundingBox(),frame)
+      assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),320)
+      await tab.keyboard.press('Escape')
+      assert.ok(await trigger.evaluate(el=>el===document.activeElement))
+      await trigger.click()
+      assert.equal(await marker.getAttribute('data-pointer'),'target')
+    } finally {await tab.close()}
+    const html = async (images:boolean)=>readFileSync((await post('report',{id,images})).path,'utf8')
+    const text = await html(false)
+    assert.match(text,/被挡控件.*footer &gt; button[\s\S]+拦截元素.*footer/)
+    assert.doesNotMatch(text,/data:image|确认打印/)
+    const offline = await browser.newPage({javaScriptEnabled:false,offline:true,viewport:{width:390,height:844}})
+    offline.setDefaultTimeout(5000)
+    try {
+      await offline.setContent(await html(true))
+      const widths = []
+      for (const name of [/查看被挡控件/,/查看拦截元素/]) {
+        await offline.getByRole('link',{name}).press('Enter')
+        const mark = offline.locator('figure a:target')
+        widths.push((await mark.boundingBox())!.width)
+        await mark.press('Enter')
+        assert.equal(await offline.locator('figure a:target').count(),0)
+      }
+      assert.ok(widths[1]!>widths[0]!*2)
+    } finally {await offline.close()}
+  })
+})
+
+test('带图对照在窄屏显示实际局部，下载后离线禁用脚本仍可切换，取消时清空截图',async ()=>{
+  const {withBrowser} = await import('../src/browser.ts')
+  const count = calls().length
+  await withBrowser(async browser=>{
+    const page = await browser.newPage({viewport:{width:320,height:780}})
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old','test/fixtures/roborazzi/base.png')
+      await page.setInputFiles('#next','test/fixtures/roborazzi/text-changed.png')
+      assert.ok(await page.isChecked('#checkVisual'))
+      await page.click('#check button[type=submit]')
+      await page.locator('.vd-0').waitFor()
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
+      const crops = page.locator('.fileView details svg')
+      const before = PNG.sync.read(await crops.first().screenshot())
+      const after = PNG.sync.read(await crops.last().screenshot())
+      assert.ok(!before.data.equals(after.data))
+      assert.ok(before.data.some(v=>v<150) && after.data.some(v=>v<150))
+      const download = page.waitForEvent('download')
+      await page.getByRole('button',{name:'下载带图对照'}).click()
+      const path = await (await download).path()
+      const offline = await browser.newPage({offline:true,javaScriptEnabled:false,colorScheme:'dark'})
+      try {
+        await offline.setContent(readFileSync(path,'utf8'))
+        assert.equal(await offline.locator('script').count(),0)
+        await offline.locator('.vd-0').waitFor()
+        await offline.locator('.vd-modes input').first().press('ArrowRight')
+        await offline.locator('.vd-1').waitFor()
+        await offline.getByText('并排',{exact:true}).click()
+        assert.equal(await offline.locator('.vd-frames svg:visible').count(),2)
+        await offline.uncheck('.vd-outline')
+        assert.equal(await offline.locator('details rect:visible').count(),0)
+      } finally { await offline.context().close() }
+      await page.uncheck('#checkVisual')
+      assert.equal(await page.locator('#report svg').count(),0)
+      const response = page.waitForResponse(r=>r.url().endsWith('/api/compare'))
+      await page.click('#check button[type=submit]')
+      const data = await (await response).text()
+      assert.ok(!/visual|base64|处理失败/.test(data))
+      assert.match(data,/1914/)
+    } finally { await page.context().close() }
+  })
+  assert.equal(calls().length,count)
+})
+
+test('网页对照默认不带图，开启后即使画面未变也可分别定位透明拦截层和按钮',async ()=>{
+  const {withBrowser} = await import('../src/browser.ts')
+  const html = readFileSync('test/fixtures/shipping-overlay.html','utf8')
+  const file = (value:string)=>({name:'page.html',mimeType:'text/html',buffer:Buffer.from(value)})
+  await withBrowser(async browser=>{
+    const page = await browser.newPage()
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file(html.replace('pointer-events: auto','pointer-events: none')))
+      await page.setInputFiles('#next',file(html))
+      assert.ok(!await page.isChecked('#checkVisual'))
+      await page.check('#checkSize input[value="390x844"]')
+      await page.fill('#tabLimit','0')
+      await page.check('#checkVisual')
+      const response = page.waitForResponse(r=>r.url().endsWith('/api/compare'))
+      await page.click('#check button[type=submit]')
+      const data = await (await response).text()
+      assert.ok(data.includes('查看被挡控件') && data.includes('查看拦截元素'))
+      await page.locator('.fileView').waitFor()
+      assert.match(await page.innerText('.fileView'),/未检出像素变化/)
+      await page.locator('#report .locate').first().click()
+      await page.locator('#issueFrame i').waitFor()
+      assert.ok((await page.getAttribute('#issueFrame img','src'))?.startsWith('data:image/png;base64,'))
+      assert.equal(await page.getAttribute('#issueFrame i','data-pointer'),'target')
+      await page.getByRole('button',{name:'拦截元素'}).click()
+      assert.equal(await page.getAttribute('#issueFrame i','data-pointer'),'blocker')
+      await page.click('#issueClose')
+      await page.setInputFiles('#next',file(html))
+      assert.equal(await page.getAttribute('#issueFrame img','src'),null)
+      assert.equal(await page.locator('#report svg').count(),0)
+      assert.ok(!await page.isChecked('#checkVisual'))
+    } finally { await page.context().close() }
+  })
+})
+
+test('带图比较默认遮盖表单，取消带图或换文件会清除显示原文的选择',async ()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const file=(n:number)=>({name:'shipping.html',mimeType:'text/html',buffer:Buffer.from(`<!doctype html>
+    <html lang="zh"><title>配送</title><main><h1>填写信息</h1><input type="password" aria-label="密码" value="private-key-${n}">
+    <input id="private-user" aria-label="账号" value="private-user-${n}"></main></html>`)})
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:320,height:710},colorScheme:'dark'})
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file(1))
+      await page.setInputFiles('#next',file(2))
+      await page.check('#checkSize input[value="390x844"]')
+      await page.fill('#tabLimit','0')
+      assert.ok(!await page.isVisible('#showFields'))
+      await page.check('#checkVisual')
+      assert.ok(!await page.isChecked('#showFields'))
+      for (const show of [false,true]) {
+        if(show) await page.check('#showFields')
+        const response=page.waitForResponse(r=>r.url().endsWith('/api/compare'))
+        await page.click('#check button[type=submit]')
+        const data=await (await response).text()
+        assert.ok(!data.includes('private-'))
+        await page.locator('.fileView').waitFor()
+        const notice=await page.locator('.vd-privacy').innerText()
+        assert.ok(notice.includes(show?'改后 1 处':'改后 2 处'))
+        assert.equal(notice.includes('已开启表单原文'),show)
+        assert.equal(notice.includes('已遮盖密码框'),show)
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
+        await page.locator('#report .locate').first().click()
+        await page.locator('#issueFrame i').waitFor()
+        assert.match(await page.innerText('#issuePath'),/input/)
+        await page.click('#issueClose')
+      }
+      await page.uncheck('#checkVisual')
+      assert.ok(!await page.isChecked('#showFields'))
+      await page.check('#checkVisual')
+      await page.check('#showFields')
+      await page.setInputFiles('#next',file(3))
+      assert.ok(!await page.isChecked('#showFields'))
+      assert.ok(!await page.isChecked('#checkVisual'))
+      assert.equal(await page.locator('#report svg').count(),0)
+    } finally {await page.context().close()}
+  })
+})
+
+test('下拉框的未选中项被禁用，单页和离线报告给出变化序号和控件位置，隐藏选项原文',async ()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const html=readFileSync('test/fixtures/delivery-form.html','utf8').replace('下午 2–5 时','private-slot').replace('value="pm"','value="private-code"')
+  const file=(text:string)=>({name:'form.html',mimeType:'text/html',buffer:Buffer.from(text)})
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:320,height:800},colorScheme:'dark'})
+    try{
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file(html))
+      await page.setInputFiles('#next',file(html.replace('value="private-code"','disabled value="private-code"')))
+      await page.check('#checkSize input[value="390x844"]')
+      await page.fill('#tabLimit','0')
+      await page.check('#checkVisual')
+      const response=page.waitForResponse(r=>r.url().endsWith('/api/compare'))
+      await page.click('#check button[type=submit]')
+      const data=await (await response).text()
+      assert.ok(!data.includes('private-'))
+      await page.locator('.optionExamples').waitFor()
+      const details=await page.innerText('.optionExamples')
+      assert.match(details,/禁用/)
+      assert.match(details,/改前第 2 项 → 改后第 2 项/)
+      assert.ok(data.includes('变化的选项') && data.includes('改前第 2 项'))
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
+      await page.locator('#report .locate').first().click()
+      await page.locator('#issueFrame i').waitFor()
+      assert.match(await page.innerText('#issuePath'),/select/)
+    } finally{await page.context().close()}
+  })
+})
+
+test('提交字段名丢失时，比较页定位到原生表单字段，下载内容和接口都不含字段名', async ()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const html=readFileSync('test/fixtures/delivery-form.html','utf8').replace('name="recipient"','name="private-field"')
+  const file=(text:string)=>({name:'form.html',mimeType:'text/html',buffer:Buffer.from(text)})
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:320,height:800},colorScheme:'dark'})
+    page.setDefaultTimeout(10000)
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file(html))
+      await page.setInputFiles('#next',file(html.replace('name="private-field"','')))
+      await page.check('#checkSize input[value="390x844"]')
+      await page.fill('#tabLimit','0')
+      await page.check('#checkVisual')
+      const response=page.waitForResponse(r=>r.url().endsWith('/api/compare'))
+      await page.click('#check button[type=submit]')
+      const data=await (await response).text()
+      assert.doesNotMatch(data,/private-field/)
+      const result=JSON.parse(data)
+      assert.equal(result.verdict,'不通过')
+      assert.match(result.findings[0].message,/字段 1 失去提交名称/)
+      await page.getByRole('button',{name:/查看位置.*字段 1 失去提交名称/}).click()
+      await page.locator('#issueFrame i').waitFor()
+      assert.match(await page.innerText('#issuePath'),/body > main > input/)
+      await page.click('#issueClose')
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
+      const downloading=page.waitForEvent('download')
+      await page.getByRole('button',{name:'下载带图对照'}).click()
+      const report=readFileSync(await (await downloading).path(),'utf8')
+      assert.match(report,/字段 1 失去提交名称/)
+      assert.doesNotMatch(report,/private-field/)
+    } finally { await page.context().close() }
+  })
+})
+
+test('单页工具定位消失的链接时使用改前图片，改动地址时使用改后图片',async ()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const file=(text:string)=>({name:'track.html',mimeType:'text/html',buffer:Buffer.from(
+    '<!doctype html><html lang="zh"><title>跟踪</title><main><h1>进度</h1>'+text+'</main></html>')})
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:320,height:820},colorScheme:'dark'})
+    page.setDefaultTimeout(8000)
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file('<a href="/private-destination">跟踪</a>'))
+      await page.check('#checkSize input[value="390x844"]')
+      for (const before of [true,false]) {
+        await page.setInputFiles('#next',file(before?'<span>跟踪</span>':'<a href="/private-new" style="color:#115525">跟踪</a>'))
+        await page.fill('#tabLimit','0')
+        await page.check('#checkVisual')
+        const response=page.waitForResponse(r=>r.url().endsWith('/api/compare'))
+        await page.click('#check button[type=submit]')
+        assert.doesNotMatch(await (await response).text(),/private-/)
+        await page.getByRole('button',{name:before?/查看对照位置.*链接.*已移除/:/查看位置.*链接.*路径变化/}).click()
+        await page.locator('#issueFrame i').waitFor()
+        const src=await page.getAttribute('#issueFrame img','src')
+        assert.equal(src,await page.getAttribute(before?'#vd-before':'#vd-after','href'))
+        assert.notEqual(src,await page.getAttribute(before?'#vd-after':'#vd-before','href'))
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
+        await page.click('#issueClose')
+      }
+    } finally { await page.context().close() }
+  })
+})
+
+test('多尺寸对照先展示消失的链接，按当前宽度定位改前图片，一次下载所有尺寸',async ()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const html=readFileSync('test/fixtures/order-links.html','utf8')
+  const file=(edge:number)=>({name:'配送.html',mimeType:'text/html',
+    buffer:Buffer.from(html.replace('</style>',`@media(max-width:${edge}px){.track{display:none}}</style>`))})
+  const start=calls().length
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:340,height:820},colorScheme:'dark'})
+    page.setDefaultTimeout(30000)
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file(639))
+      await page.setInputFiles('#next',file(767))
+      await page.fill('#tabLimit','0')
+      await page.check('#checkMany')
+      await page.check('#checkSize input[value="390x844"]')
+      await page.check('#checkEdges')
+      await page.check('#checkVisual')
+      await page.click('#check button[type=submit]')
+      const options=page.locator('#report .compare-widths')
+      await options.waitFor()
+      assert.deepEqual(await options.locator('span').evaluateAll(labels=>labels.map(el=>el.firstChild?.textContent)),
+        ['320×900','390×844','639×900','640×900','767×900','768×900','1440×900'])
+      assert.match(await page.innerText('#report h2'),/7 个尺寸 · 2 个不通过，5 个通过/)
+      const selected=options.getByRole('radio',{name:/640×900.*不通过/})
+      assert.ok(await selected.isChecked())
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),340)
+      const locate=page.getByRole('button',{name:/查看对照位置.*链接.*已移除/})
+      for (const width of [640,767]) {
+        assert.match(await page.innerText('#report .fileView'),new RegExp(width+'×900'))
+        await locate.click()
+        await page.locator('#issueFrame i').waitFor()
+        const src=await page.getAttribute('#issueFrame img','src')
+        assert.equal(src,await page.getAttribute('#report [id$="vd-before"]','href'))
+        assert.equal(await page.locator('#issueFrame img').evaluate(img=>(img as HTMLImageElement).naturalWidth),width)
+        await page.click('#issueClose')
+        await options.locator(':checked').focus()
+        await page.keyboard.press('ArrowRight')
+      }
+      assert.match(await page.innerText('#report .fileView'),/768×900/)
+      assert.equal(await locate.count(),0)
+      const downloading=page.waitForEvent('download')
+      await page.getByRole('button',{name:'下载带图对照'}).click()
+      const report=readFileSync(await (await downloading).path(),'utf8')
+      assert.equal((report.match(/<image id=/g)??[]).length,14)
+      assert.doesNotMatch(report,/parcel=6831|<script/i)
+      await page.uncheck('#checkMany')
+      assert.equal(await page.locator('#checkSize input:checked').count(),1)
+      assert.equal(await page.locator('#report .fileView').count(),0)
+      assert.equal(calls().length,start)
+    } finally {await page.context().close()}
+  })
+})
+
+test('多尺寸对照不走 Tab 也能停止，停止后可继续提交纯文字检查', async ()=>{
+  const files=[{name:'page.html',data:'<!doctype html><html lang="zh"><title>订单</title><main><h1>订单</h1></main></html>'}]
+  const opts={before:files,after:files,sizes:['390x844','820x1180'],tabs:0}
+  const task=send('compare',{...opts,visual:true})
+  const start=Date.now()
+  while (!s.busy()?.includes('正在比较 1/') && Date.now()-start<10000) await new Promise(resolve=>setTimeout(resolve,30))
+  assert.match(s.busy()??'',/正在比较 1\//)
+  await post('stop',{})
+  assert.match(await (await task).text(),/已停止/)
+  assert.equal(s.busy(),null)
+  assert.ok(!readdirSync(home).some(name=>name.startsWith('.glowui-')))
+  const result=await post('compare',opts)
+  assert.equal(result.verdict,'通过')
+  assert.equal(result.results.length,2)
+  assert.equal(result.visual,undefined)
+})
+
+test('点击穿过控件时能按键切到外层检查继承，换成普通拦截后正确更新两处标注',async ()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const overlay=readFileSync('test/fixtures/shipping-overlay.html','utf8')
+  const file=(html:string)=>({name:'print.html',mimeType:'text/html',buffer:Buffer.from(html)})
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:340,height:800},colorScheme:'dark'})
+    page.setDefaultTimeout(10000)
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file(overlay.replace('pointer-events: auto','pointer-events: none')))
+      await page.check('#checkSize input[value="390x844"]')
+      for(const [css,first,second] of [
+        ['footer {pointer-events:none}','待查控件','外层元素'],
+        ['','被挡控件','拦截元素'],
+        ['button {pointer-events:none}','待查控件',''],
+      ] as const){
+        await page.setInputFiles('#next',file(css ? overlay.replace(/footer::after \{.*\}/,css) : overlay))
+        await page.check('#checkVisual')
+        await page.click('#check button[type=submit]')
+        await page.locator('#report .locate').click()
+        const marker=page.locator('#issueFrame i')
+        await marker.waitFor()
+        const width=(await marker.boundingBox())!.width
+        assert.match(await page.innerText('#issuePath'),new RegExp(first+'.*footer > button'))
+        const frame=page.locator('#issueFrame'), original=(await frame.boundingBox())!
+        const mark=(await marker.boundingBox())!
+        const zoom=page.getByRole('button',{name:'查看局部'})
+        await zoom.press('Enter')
+        const closeup=(await marker.boundingBox())!
+        assert.ok(closeup.width>width*2)
+        assert.deepEqual(await frame.boundingBox(),original)
+        const img=(await frame.locator('img').boundingBox())!
+        assert.ok(Math.abs((closeup.x-img.x)/img.width-(mark.x-original.x)/original.width)<0.001)
+        assert.ok(Math.abs((closeup.y-img.y)/img.height-(mark.y-original.y)/original.height)<0.001)
+        assert.ok(closeup.x>=original.x && closeup.x+closeup.width<=original.x+original.width+1)
+        await page.getByRole('button',{name:'返回全图'}).press('Enter')
+        assert.equal((await marker.boundingBox())!.width,width)
+        assert.equal(await page.isVisible('#issuePair'),Boolean(second))
+        if (second) {
+          const toggle=page.getByRole('button',{name:second,exact:true})
+          await toggle.press('Space')
+          assert.equal(await toggle.getAttribute('aria-pressed'),'true')
+          assert.match(await page.innerText('#issuePath'),new RegExp(second+'.*footer$'))
+          assert.ok((await marker.boundingBox())!.width>width)
+          await page.getByRole('button',{name:first,exact:true}).click()
+          assert.equal((await marker.boundingBox())!.width,width)
+        }
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),340)
+        await page.click('#issueClose')
+      }
+    } finally {await page.context().close()}
+  })
+})
+
+test('单页工具对照小箭头和按钮的命中范围，放大局部时两种位置仍能切换',async()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const html=readFileSync('test/fixtures/shipping-area.html','utf8')
+  const file=(text:string)=>({name:'打印.html',mimeType:'text/html',buffer:Buffer.from(text)})
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:390,height:844},colorScheme:'light'})
+    page.setDefaultTimeout(12000)
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file(html.replace('pointer-events:none','pointer-events:auto')))
+      await page.setInputFiles('#next',file(html))
+      await page.check('#checkSize input[value="390x844"]')
+      await page.check('#checkVisual')
+      await page.click('#check button[type=submit]')
+      await page.getByRole('button',{name:/查看点击范围/}).click()
+      const marker=page.locator('#issueFrame i')
+      await marker.waitFor()
+      assert.equal(await page.innerText('#issueTitle'),'可点击区域偏小')
+      const target=(await marker.boundingBox())!
+      await page.getByRole('button',{name:/命中区域.*12×10/}).press('Space')
+      const area=(await marker.boundingBox())!
+      assert.ok(Math.abs(area.width/target.width-12/152)<0.002)
+      assert.ok(area.x>target.x+target.width/2 && area.x+area.width<target.x+target.width)
+      await page.getByRole('button',{name:'查看局部'}).click()
+      assert.ok((await marker.boundingBox())!.width>area.width*1.9)
+      const crop=await page.locator('#issueFrame img').boundingBox()
+      await page.getByRole('button',{name:/控件范围.*152×48/}).press('Enter')
+      assert.deepEqual(await page.locator('#issueFrame img').boundingBox(),crop)
+      assert.equal(await marker.getAttribute('data-pointer'),'surface')
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390)
+      await page.keyboard.press('Escape')
+    } finally {await page.context().close()}
+  })
+})
+
+test('手机端核对名称对调的音量按钮，读屏可区分两个定位入口并放大对应控件',async()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const html=readFileSync('test/fixtures/volume-controls.html','utf8')
+  const file=(text:string)=>({name:'音量.html',mimeType:'text/html',buffer:Buffer.from(text)})
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:390,height:844},colorScheme:'light'})
+    page.setDefaultTimeout(10000)
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file(html))
+      await page.setInputFiles('#next',file(html.replace(/降低|提高/g,s=>s==='降低'?'提高':'降低')))
+      await page.check('#checkSize input[value="390x844"]')
+      await page.check('#checkVisual')
+      await page.click('#check button[type=submit]')
+      const marker=page.locator('#issueFrame i')
+      for (const n of [1,2]) {
+        const button=page.getByRole('button',{name:new RegExp('查看位置.*第 '+n+' 个按钮的无障碍名称')})
+        await button.press('Enter')
+        await marker.waitFor()
+        assert.equal(await page.innerText('#issueTitle'),'无障碍名称变化')
+        const box=(await marker.boundingBox())!
+        assert.equal(box.x<195,n===1)
+        await page.getByRole('button',{name:'查看局部'}).click()
+        assert.ok((await marker.boundingBox())!.width>box.width*2)
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390)
+        await page.keyboard.press('Escape')
+        assert.ok(await button.evaluate(el=>el===document.activeElement))
+      }
+    } finally {await page.context().close()}
+  })
+})
+
+test('取件说明的关联丢失后，在手机上用键盘切换改前控件和说明位置',async()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const html=readFileSync('test/fixtures/pickup-code.html','utf8')
+  const file=(text:string)=>({name:'取件.html',mimeType:'text/html',buffer:Buffer.from(text)})
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:390,height:844},colorScheme:'light'})
+    page.setDefaultTimeout(10000)
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file(html))
+      await page.setInputFiles('#next',file(html.replace(' aria-describedby="private-hint"','').replace('#174abe','#653601')))
+      await page.check('#checkSize input[value="390x844"]')
+      await page.check('#checkVisual')
+      await page.click('#check button[type=submit]')
+      const trigger=page.getByRole('button',{name:/查看原说明.*输入框.*读屏说明/})
+      await trigger.press('Enter')
+      const marker=page.locator('#issueFrame i')
+      await marker.waitFor()
+      assert.equal(await page.innerText('#issueTitle'),'核对读屏说明')
+      const control=(await marker.boundingBox())!
+      const crop=await page.locator('#issueFrame img').boundingBox()
+      const src=await page.getAttribute('#issueFrame img','src')
+      assert.equal(src,await page.getAttribute('#vd-before','href'))
+      assert.notEqual(src,await page.getAttribute('#vd-after','href'))
+      assert.match(await page.innerText('#issuePath'),/原控件.*input/)
+      await page.getByRole('button',{name:'原说明',exact:true}).press('Space')
+      assert.match(await page.innerText('#issuePath'),/原说明.*main > p/)
+      assert.equal(await marker.getAttribute('data-pointer'),'hint')
+      assert.deepEqual(await page.locator('#issueFrame img').boundingBox(),crop)
+      assert.ok((await marker.boundingBox())!.y>control.y+control.height)
+      assert.equal(await page.getAttribute('#issueFrame img','src'),src)
+      await page.getByRole('button',{name:'原控件',exact:true}).press('Enter')
+      assert.deepEqual(await marker.boundingBox(),control)
+      await page.getByRole('button',{name:'返回全图'}).click()
+      assert.ok((await marker.boundingBox())!.width<control.width)
+      await page.getByRole('button',{name:'查看局部'}).click()
+      assert.deepEqual(await marker.boundingBox(),control)
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),390)
+      await page.keyboard.press('Escape')
+      assert.ok(await trigger.evaluate(el=>el===document.activeElement))
+    } finally {await page.context().close()}
+  })
+})
+
+test('按问题查看跨尺寸的证据，打开未选尺寸的原图再跳回该尺寸，纯文字比较也能用',async()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const html=readFileSync('test/fixtures/order-links.html','utf8')
+  const file=(edge:number)=>({name:'取件.html',mimeType:'text/html',
+    buffer:Buffer.from(html.replace('</style>',`@media(max-width:${edge}px){.track{display:none}}</style>`))})
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:340,height:820},colorScheme:'dark'})
+    page.setDefaultTimeout(15000)
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file(639))
+      await page.setInputFiles('#next',file(767))
+      await page.fill('#tabLimit','0')
+      await page.check('#checkMany')
+      await page.check('#checkSize input[value="390x844"]')
+      await page.check('#checkEdges')
+      for(const visual of [true,false]){
+        await page.setChecked('#checkVisual',visual)
+        await page.click('#check button[type=submit]')
+        const group=page.locator('#report .issue-index')
+        await group.locator(':scope > summary').press('Enter')
+        const row=group.locator('.issue-row').filter({hasText:'链接变化'})
+        await row.locator(':scope > summary').press('Space')
+        const sample=row.locator('.issue-sample').last()
+        await sample.waitFor()
+        assert.deepEqual(await row.locator('.issue-size').allTextContents(),['640×900','767×900'])
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),340)
+        const locate=sample.getByRole('button',{name:/查看对照位置.*已移除/})
+        if (visual) {
+          await locate.press('Enter')
+          await page.locator('#issueFrame i').waitFor()
+          assert.equal(await page.locator('#issueFrame img').evaluate(img=>(img as HTMLImageElement).naturalWidth),767)
+          await page.keyboard.press('Escape')
+          assert.ok(await locate.evaluate(el=>el===document.activeElement))
+          assert.match(await page.innerText('#report .fileView'),/640×900/)
+        } else {
+          assert.equal(await locate.count(),0)
+          assert.match(await sample.innerText(),/body > main > a/)
+        }
+        await sample.getByRole('button',{name:/查看该尺寸.*767×900/}).press('Enter')
+        assert.ok(await page.getByRole('radio',{name:/767×900.*不通过/}).isChecked())
+        assert.match(await page.evaluate(()=>document.activeElement?.textContent ?? ''),/767×900/)
+        if (visual) assert.match(await page.innerText('#report .fileView'),/767×900/)
+        assert.doesNotMatch(await group.innerText(),/parcel=6831/)
+      }
+    } finally {await page.context().close()}
+  })
+})
+
+test('复查改后文件沿用上次实测的尺寸，换文件后重新确认截图选项，改前文件变化时清空记录',async()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const html=readFileSync('test/fixtures/order-links.html','utf8')
+  const file=(css='')=>({name:'配送.html',mimeType:'text/html',
+    buffer:Buffer.from(html.replace('</style>',css+'</style>'))})
+  const before={name:'原始.html',data:html}
+  for(const options of [{against:null},{against:{rows:Array(14).fill({})}},{against:{rows:[{}]},breakpoints:true}]){
+    assert.equal((await send('compare',{before,after:before,...options})).status,400)
+  }
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:340,height:820},colorScheme:'dark'})
+    page.setDefaultTimeout(30000)
+    try {
+      await page.goto(s.url)
+      await page.click('#compareBtn')
+      await page.setInputFiles('#old',file())
+      await page.setInputFiles('#next',file('@media(width:767px){body::after{content:"";display:block;height:1px;width:850px}}'))
+      await page.fill('#tabLimit','0')
+      await page.check('#checkMany')
+      await page.check('#checkSize input[value="390x844"]')
+      await page.check('#checkEdges')
+      await page.check('#checkVisual')
+      await page.check('#showFields')
+      await page.click('#check button[type=submit]')
+      const options=page.locator('#report .compare-widths')
+      await options.waitFor()
+      assert.equal(await options.locator('label').count(),6)
+      const failed=options.getByRole('radio',{name:/767×900.*不通过/})
+      assert.ok(await failed.isChecked())
+      await page.setInputFiles('#next',file('body::after{content:"";display:block;height:1px;width:max(0px,850px - 100 * abs(100vw - 767px))}'))
+      assert.equal(await page.innerText('#report'),'')
+      assert.ok(!await page.isChecked('#showFields') && !await page.isChecked('#checkVisual'))
+      const repeat=page.locator('#repeatCheck')
+      assert.match(await repeat.innerText(),/6 个尺寸/)
+      assert.match(await page.innerText('#repeatSizes'),/767×900 · 上次检出 1 项/)
+      await page.check('#checkVisual')
+      await repeat.press('Enter')
+      const delta=page.locator('#report .check-delta')
+      await delta.waitFor()
+      assert.match(await delta.innerText(),/仍检出[\s\S]*767×900[\s\S]*横向溢出/)
+      assert.ok(await failed.isChecked())
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),340)
+      const saved=page.waitForEvent('download')
+      await page.getByRole('button',{name:'下载带图对照'}).click()
+      const offline=readFileSync(await (await saved).path(),'utf8')
+      assert.match(offline,/仍检出[\s\S]*767×900[\s\S]*横向溢出/)
+      assert.doesNotMatch(offline,/<script|recheck|parcel=6831/i)
+      await page.setInputFiles('#next',file())
+      await repeat.click()
+      await delta.waitFor()
+      assert.match(await delta.innerText(),/本次未检出[\s\S]*767×900[\s\S]*横向溢出/)
+      assert.match(await page.innerText('#report h2'),/6 个通过/)
+      await page.setInputFiles('#next',file())
+      assert.ok(await repeat.isVisible())
+      await page.setInputFiles('#old',file())
+      assert.ok(await repeat.isHidden())
+    } finally {await page.context().close()}
   })
 })

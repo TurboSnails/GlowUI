@@ -1,4 +1,5 @@
 // 单页工具：列表只看记录名，打开一份才读它的方案。
+import { positions } from './positions.ts'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
@@ -6,15 +7,21 @@ import { delimiter, extname, join, resolve, sep } from 'node:path'
 import { AGENTS, BIN, ownAgents, stopAgents, type AgentId } from './agents.ts'
 import { withBrowser } from './browser.ts'
 import { create } from './cases.ts'
-import { trimmable, type Finding } from './check.ts'
+import { fitVerdict, trimmable, type Finding } from './check.ts'
+import { comparisonExamples, comparisonText, lastBatch } from './fit-comparison.ts'
 import { changelog, exportRun } from './export.ts'
+import { saveReport } from './report.ts'
 import { saveScript } from './freeze.ts'
 import { BOOST, DIRECTIONS, toCss } from './patch.ts'
-import { accept, design, fit, fitFix, merge, rebuild, snapshot, tune } from './pipeline.ts'
+import { accept, design, fit, fitFix, merge, planFit, reading, rebuild, repeatFit, snapshot, tune } from './pipeline.ts'
+import { readingDir, readingFiles, readingImage, type ReadingReport } from './reading.ts'
 import { loadReview, serve as review } from './review.ts'
-import { compareFiles } from './scene.ts'
-import { image, json, serve } from './serve.ts'
-import { caseDir, loadCase, loadRun, ROOT, runDir, runsDir, saveCase, writeJson, type Case, type Run } from './store.ts'
+import { comparisonView, visualReport } from './visual-report.ts'
+import { deltaView } from './comparison-recheck.ts'
+import { compareFiles, compareSizes, type Report } from './scene.ts'
+import { optionExamples } from './select-options.ts'
+import { image, inspectionPage, json, serve } from './serve.ts'
+import { fitDir, savedFit, storedPath, caseDir, loadCase, loadRun, ROOT, runDir, runsDir, saveCase, writeJson, type Case, type Run } from './store.ts'
 
 const idPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/i
 const sizePattern = /^([1-9]\d{0,3})x([1-9]\d{0,3})$/
@@ -124,6 +131,7 @@ function comparison(dir: string, side: string, input: any) {
   return file
 }
 async function temporary<T>(fn: (dir: string) => Promise<T>) {
+  mkdirSync(ROOT, { recursive: true })
   const dir = mkdtempSync(join(ROOT, '.glowui-'))
   try { return await fn(dir) } finally { rmSync(dir, { recursive: true, force: true }) }
 }
@@ -136,12 +144,13 @@ function message(s: string) {
   if (/^请求过大/.test(s)) return '文件太大，请换小一点的文件再试'
   if (/^没有选中任何改动/.test(s)) return '请先勾选要保留的改动'
   if (/^前后两个文件/.test(s)) return '请选两张 PNG 图、两个 HTML 文件，或两组同名的界面文件和截图'
+  if (/^--tabs/.test(s)) return '每个网页的焦点数需为 0 到 100 的整数'
   if (/^--allow/.test(s)) return s.replace('--allow', '允许变化的部分') + '。请检查改动前的网页和选择器'
   if (/^范围选择器没有命中/.test(s)) return s + '。请在改后画面重新点选，或检查选择器'
   if (/waitForSelector/.test(s)) return '等不到指定的元素，请检查网址和“等这个元素出现再截图”里的选择器'
   if (/^没有可编辑基线|^还没有.*基线/.test(s)) return '请先确认一版可编辑页面，再开始微调'
   if (/^模型没有给出可用/.test(s)) return 'AI 没有给出可用的改动，请调整要求再试'
-  if (/跳到了登录页|网站返回|密码框/.test(s)) return '这个页面可能需要登录。请在浏览器里登录后，按“登录后的页面怎么保存”里的步骤上传网页'
+  if (/跳到了登录页|网站返回 (401|403)|密码框/.test(s)) return '这个页面可能需要登录。请在浏览器里登录后，按“登录后的页面怎么保存”里的步骤上传网页'
   if (/--freeze/.test(s)) return '页面每次打开都不一样。请重新用网址新建，勾选“存一份不变的快照”'
   if (/--hide/.test(s)) return s.split('。')[0] + '。请在“更多选项”的“要隐藏的部分”里填入上面的选择器，再微调'
   if (/--fetch/.test(s)) return s.split('。加 --fetch')[0] + '。请重新上传，勾选“从原网站补取缺的图片和字体”'
@@ -158,21 +167,15 @@ function message(s: string) {
     .replace(/请先看 before.png/g, '请先看改前截图').replace(/另建案例/g, '新建记录')
     .replace(/glowui save-script 输出的脚本/g, '“登录后的页面怎么保存”里复制的脚本')
 }
-const findings = (all: Finding[]) => all.map(({ level, message: s }) => ({ level, message: message(s) }))
-const checks = (all: Finding[]) => ({ verdict: all.some((f) => f.rule === 'too-wide') ? '无法判断' : all.some((f) => f.level === 'fail') ? '不通过' : '通过', findings: findings(all) })
+const findings = (all: Finding[]) => all.map(({ rule, level, message: s, locations, options, hitArea }) => ({
+  rule, level, message:message(s), locations, hitArea, ...(options ? {optionExamples:optionExamples(options)} : {}),
+}))
 type Retry = { picks: { run: string; indexes: number[] }[] } | { fix: string; dark?: boolean }
 
 // 同一份文件没变时复用解析结果，轮询不用反复读取长需求或大清单。
 function files() {
   const cache = new Map<string, { stamp: string; data: unknown }>()
-  const safe = (path: string) => {
-    if (!path || path.includes('\0') || resolve(path) !== path || !path.startsWith(ROOT + sep)) return fail('文件位置不正确，请重新选择')
-    for (let p = path; p !== ROOT; p = resolve(p, '..')) {
-      const stat = lstatSync(p, { throwIfNoEntry: false })
-      if (stat?.isSymbolicLink()) return fail('文件夹或文件指向了别处，请检查记录')
-    }
-    return path
-  }
+  const safe = storedPath
   const read = <T>(path: string, get: () => T) => {
     const stat = lstatSync(safe(path), { throwIfNoEntry: false })
     if (!stat?.isFile()) return
@@ -200,7 +203,8 @@ function files() {
       if (skip.has(id) || caseDir(id) !== join(ROOT, folder, id)) continue
       try {
         const c = one(id)
-        list.push({ id, title: c.title, kind: c.source.kind, private: folder === 'private', at: statSync(join(ROOT, folder, id)).birthtimeMs })
+        const measured = ['html','url'].includes(c.source.kind) && existsSync(safe(fitDir(id)))
+        list.push({ id, title: c.title, kind: c.source.kind, ...(measured ? { measured } : {}), private: folder === 'private', at: statSync(join(ROOT, folder, id)).birthtimeMs })
       } catch { /* 跳过不完整的记录 */ }
     }
     return list.sort((a, b) => b.at - a.at)
@@ -236,12 +240,13 @@ function files() {
 
 export async function lab(port: number, home?: string): Promise<{ url: string; busy(): string | null; seen(): number; close(): Promise<void> }> {
   const owner = {}, db = files(), reviews = new Map<string, Awaited<ReturnType<typeof review>>>()
-  let busy: string | null = null, job: Promise<unknown> = Promise.resolve(), closed = false
+  let busy: string | null = null, job: Promise<void> = Promise.resolve(), closed = false
   const work = <T>(label: string, fn: () => Promise<T>) => {
     if (closed || busy) return fail('正在处理，请稍等')
     busy = label
     const task = ownAgents(owner, fn).catch((e) => fail(message(e.message))).finally(() => { busy = null })
-    job = task.catch(() => {})
+    // 关闭时只需要等任务结束，避免一直引用上次返回的完整截图。
+    job = task.then(() => {}, () => {})
     return task
   }
   const stop = () => { if (busy) { busy = '正在停止'; stopAgents(owner) } }
@@ -255,16 +260,22 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     if (r.status === 'failed') writeJson(retryFile(r), retry)
     return { run: r.id }
   }
-  const fitFile = (r: Run, key: string) => db.safe(join(runDir(r.case, r.id), 'fit', key, 'lab.json'))
-  const fits = (r: Run) => {
-    const dir = db.safe(join(runDir(r.case, r.id), 'fit'))
+  const report = (id: string, run?: string) => db.data<ReadingReport>(join(readingDir(id, run), 'report.json'))
+  const scanFile = (id: string, run?: string) => db.safe(join(fitDir(id, run), 'scan.json'))
+  const fits = (id: string, r?: Run) => {
+    const dir = db.safe(fitDir(id, r?.id))
     return existsSync(dir) ? readdirSync(dir).filter((k) => /^\d+x\d+(-dark)?$/.test(k)).flatMap((key) => {
-      const f = db.data<Finding[]>(fitFile(r, key))
-      if (!f) return []
-      const names = r.kind === 'design' ? ['after.png'] : ['before.png', 'after.png']
-      const shots = names.every((name) => existsSync(db.safe(join(dir, key, name))))
-      const fix = shots && r.changes.length > 0 && f.some(trimmable) && !f.some((x) => x.rule === 'too-wide')
-      return [{ key, ...checks(f), shots, fix }]
+      const result = savedFit(join(dir, key), db.data)
+      if (!result) return []
+      const f = result.findings
+      const names = !r || r.kind === 'design' ? ['after.png'] : ['before.png', 'after.png']
+      const shots = result.shot && !f.some(x => x.rule === 'unstable_page') && names.every(name => existsSync(db.safe(join(dir, key, name))))
+      const fix = shots && !!r?.changes.length && f.some(trimmable) && !f.some((x) => x.rule === 'too-wide')
+      const old = !r && 'delta' in result && result.delta
+      const delta = old ? { text:comparisonText(old), examples:comparisonExamples(old), checkedAt:old.checkedAt, source:old.source,
+        shot:old.shot && existsSync(db.safe(join(dir,key,'before.png'))), reason:old.reason,
+        added:old.added.count, kept:old.kept.count, absent:old.absent.count } : undefined
+      return [{ key, verdict:fitVerdict(f, !r), findings:findings(f), shots, fix, checkedAt:result.checkedAt, delta }]
     }) : []
   }
   const view = (id: string) => {
@@ -272,7 +283,8 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     const list = db.runs(id).filter((r) => !r.replaced), dirs = directions(c)
     return {
       id, title: c.title, kind: src.kind, viewport: c.viewport, dark: c.colorScheme === 'dark', private: dir === join(ROOT, 'private', id),
-      now: existsSync(nowFile(id)), ready: ready(c), accepted, hints, directions: dirs, url: src.kind === 'url' ? src.url : undefined,
+      now: existsSync(nowFile(id)), reading: report(id), ready: ready(c), accepted, hints, directions: dirs, url: src.kind === 'url' ? src.url : undefined,
+      fits: fits(id), fitNote: db.data<string>(scanFile(id)),
       locked: c.locked, hide: c.hide ?? [], rewrite: src.kind !== 'url' && !list.some((r) => r.kind === 'tune' && r.status !== 'failed'),
       brief: src.kind === 'brief' ? db.read(join(dir, src.path), () => readFileSync(join(dir, src.path), 'utf8')) : undefined,
       reference: src.kind === 'image' || src.kind === 'brief' && !!src.reference,
@@ -281,7 +293,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         name: `方案 ${i + 1} · ` + (r.kind === 'design' ? r.direction || '初稿' : r.kind === 'rebuild' ? '还原' : r.kind === 'merge' ? '组合' : dirs.find((x) => x.id === r.direction)?.title ?? '微调') + (r.mode === 'html' ? r.generator === 'openui' ? ' · OpenUI' : ' · 整页重写' : ''),
         retry: r.status === 'failed' && (r.kind !== 'merge' || existsSync(retryFile(r))),
         before: r.status !== 'failed' && existsSync(db.safe(join(runDir(id, r.id), 'before.png'))),
-        error: r.status === 'failed' ? message(r.error?.message ?? '没有得到结果，请点重试') : undefined, findings: findings(r.findings), fits: fits(r),
+        error: r.status === 'failed' ? message(r.error?.message ?? '没有得到结果，请点重试') : undefined, findings: findings(r.findings), fits: fits(id, r), reading: report(id, r.id), fitNote: db.data<string>(scanFile(id, r.id)),
         changes: r.changes.map(({ label, property, from, value, reason }) => ({ label, property, from, value, reason })),
       }))
     }
@@ -351,12 +363,38 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     compare: (b: any) => work('正在比较', () => temporary(async (dir) => {
       const before = comparison(dir, 'before', b.before), after = comparison(dir, 'after', b.after)
       if (extname(before) !== extname(after)) return fail('请选两张 PNG 图、两个 HTML 文件，或两组界面文件和截图')
-      size(b.size)
+      const scan=b.breakpoints===true, repeat=b.against!==undefined
+      // 单页工具最多选 4 个尺寸，另有 9 个切换点样本。复查时不扩充这批尺寸。
+      if (repeat && (b.sizes!==undefined || b.size!==undefined || scan || !Array.isArray(b.against?.rows) ||
+          !b.against.rows.length || b.against.rows.length>13)) return fail('请使用上次比较的完整尺寸记录复查')
+      const widths=repeat?[]:b.sizes===undefined?[b.size]:b.sizes
+      if (!Array.isArray(widths) || (!widths.length && !scan && !repeat) || widths.length>4) return fail('请选一到四个尺寸，或勾选布局切换检查')
+      const sizes=[...new Set(widths.map(x=>{size(x);return x as string}))]
       const allow = lines(b.allow ?? [], '允许变化的部分')
       if (before.endsWith('.html')) await selectors(allow)
       if (before.endsWith('.png') && allow.length) return fail('只有截图时无法指定范围，请清空“允许变化的部分”或换成网页文件')
-      const result = await compareFiles(before, after, values(allow), b.size)
-      return { verdict: { pass: '通过', fail: '不通过', manual: '需要人看' }[result.verdict], findings: findings(result.findings) }
+      const progress=(label:string)=>{
+        if (busy === '正在停止' || closed) throw new Error('已停止')
+        busy=label
+      }
+      const options={tabs:b.tabs,previews:b.previews===true,visual:b.visual===true,showFields:b.showFields===true}
+      const verdict={pass:'通过',fail:'不通过',manual:'需要人看'}
+      const describe=(r:Report)=>({keyboard:r.keyboard,verdict:verdict[r.verdict],findings:findings(r.findings)})
+      if (repeat || scan || sizes.length>1) {
+        const result=await compareSizes(before,after,values(allow),sizes,{...options,against:b.against,breakpoints:scan,progress})
+        progress('正在整理比较结果')
+        const {summary,selected,results,groups}=comparisonView(result)
+        return {summary,selected,groups,verdict:verdict[result.verdict],note:result.note,
+          recheck:result.recheck,delta:result.delta && deltaView(result.delta),
+          results:results.map(r=>({size:r.size,...describe(r)})),visual:options.visual?visualReport(result):undefined}
+      }
+      let furthest=0
+      const result=await compareFiles(before,after,values(allow),sizes[0]!,{...options,onStep(step){
+        furthest=Math.max(furthest,step)
+        progress('正在比较键盘路径，Tab 第 '+furthest+' 步')
+      }})
+      progress('正在整理比较结果')
+      return {...describe(result),visual:result.visual && visualReport(result)}
     })),
     accept: (b: any) => work('正在确认', async () => {
       const c = db.get(b.id), r = db.run(c.id, b.run)
@@ -376,29 +414,42 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       })
       return combined(await merge(id, picks), { picks })
     }),
+    reading: (b: any) => work('正在检查阅读设置', async () => {
+      const c = db.get(b.id), r = b.run === undefined ? undefined : db.run(c.id, b.run)
+      if (r) db.safe(join(runDir(c.id, r.id), 'candidate.html'))
+      db.safe(join(caseDir(c.id), 'baseline.html'))
+      for (const file of readingFiles) db.safe(join(readingDir(c.id, r?.id), file))
+      await reading(c.id, r?.id, { progress: label => {
+        if (busy === '正在停止' || closed) throw new Error('已停止')
+        busy = label
+      } })
+    }),
+    repeatFit: (b: any) => work('正在检查尺寸', async () => {
+      const c = db.get(b.id), source = db.get(b.against)
+      if (b.run !== undefined || !Number.isSafeInteger(b.checkedAt) || !['html','url'].includes(source.source.kind)) return fail('请重新选择对照记录')
+      await repeatFit(c.id, source.id, (done,total) => {
+        if (busy === '正在停止' || closed) throw new Error('已停止')
+        busy = `正在检查尺寸，已完成 ${done}/${total}`
+      }, b.checkedAt)
+    }),
     fit: (b: any) => work('正在检查尺寸', async () => {
-      const c = db.get(b.id), r = db.run(c.id, b.run)
-      if (r.status === 'failed' || (!r.changes.length && r.kind !== 'design')) return fail('请选择初稿或有改动的方案')
-      if (r.kind === 'design') db.safe(join(runDir(c.id, r.id), 'candidate.html'))
-      if (!Array.isArray(b.sizes) || !b.sizes.length || b.sizes.length > 4) return fail('请选一到四个尺寸')
-      const sizes = [...new Set<unknown>(b.sizes)].map((s) => size(s, c.viewport.scale))
+      const c = db.get(b.id), r = b.run === undefined ? undefined : db.run(c.id, b.run)
+      if (r && (r.status === 'failed' || (!r.changes.length && r.kind !== 'design'))) return fail('请选择初稿或有改动的方案')
+      if (r?.kind === 'design') db.safe(join(runDir(c.id, r.id), 'candidate.html'))
+      const scan = b.breakpoints === true
+      if (!Array.isArray(b.sizes) || (!b.sizes.length && !scan) || b.sizes.length > 4) return fail('请选一到四个尺寸，或勾选布局切换检查')
+      const requested = [...new Set<unknown>(b.sizes)].map((s) => size(s, c.viewport.scale))
       const scheme = b.dark === true ? 'dark' : c.colorScheme
-      for (const s of sizes) {
-        const key = `${s.width}x${s.height}${scheme === 'dark' ? '-dark' : ''}`
-        for (const f of ['before.png', 'after.png', 'lab.json']) db.safe(join(runDir(c.id, r.id), 'fit', key, f))
-      }
-      for (const f of await fit(c.id, r.id, sizes, scheme)) {
-        mkdirSync(f.dir, { recursive: true })
-        if (f.findings.some((x) => x.rule === 'unstable_page')) {
-          for (const file of ['before.png', 'after.png']) rmSync(join(f.dir, file), { force: true })
-        }
-        writeJson(fitFile(r, f.size), f.findings)
-      }
+      const { sizes, note } = await planFit(c.id, r?.id, requested, scan, scheme)
+      await fit(c.id, r?.id, sizes, scheme, (done, total) => {
+        if (busy === '正在停止' || closed) throw new Error('已停止')
+        busy = `正在检查尺寸，已完成 ${done}/${total}`
+      }, note)
     }),
     fitFix: (b: any) => work('正在去掉有问题的改动', async () => {
       const c = db.get(b.id), r = db.run(c.id, b.run)
       const dark = b.dark === true || c.colorScheme === 'dark'
-      const sizes = fits(r).filter((x) => x.fix && x.key.endsWith('-dark') === dark).map((x) => size(x.key.replace(/-dark$/, ''), c.viewport.scale))
+      const sizes = fits(c.id, r).filter((x) => x.fix && x.key.endsWith('-dark') === dark).map((x) => size(x.key.replace(/-dark$/, ''), c.viewport.scale))
       if (!sizes.length) return fail('请先换尺寸检查，发现问题后再试')
       return combined(await fitFix(c.id, r.id, sizes, dark ? 'dark' : undefined), { fix: r.id, dark })
     }),
@@ -410,6 +461,12 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       const comment = r.changes.some((x) => x.strong) ? `/* ${BOOST} 用来压过页面自带的 !important。直接改源码时，改掉原来那条规则即可，不需要它。 */\n` : ''
       return { text: comment + toCss(r.changes) + '\n' }
     },
+    report: (b: any) => work('正在保存检查报告', async () => {
+      const c = db.get(b.id), r = b.run === undefined ? undefined : db.run(c.id, b.run)
+      const path = saveReport(c, r, b.images === true, {changes:b.changes === true})
+      if (process.platform === 'darwin') spawn('open', ['-R', path], { stdio: 'ignore' }).on('error', () => {})
+      return { path }
+    }),
     export: (b: any) => work('正在导出', async () => {
       const { id } = db.get(b.id), r = db.run(id, b.run), dir = runDir(id, r.id)
       if (r.status === 'failed') return fail('请选择有结果的方案')
@@ -475,7 +532,15 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
   // 出稿要几分钟，浏览器等不了那么久。先答复一个号码，网页凭它继续等结果。
   const waiting = new Map<number, Promise<unknown>>()
   let ticket = 0
-  const soon = (n: number) => { let t: NodeJS.Timeout; return Promise.race([waiting.get(n), new Promise((ok) => { t = setTimeout(ok, 30_000, { later: n }) })]).finally(() => clearTimeout(t)) }
+  const soon = async (n:number) => {
+    let timer:NodeJS.Timeout | undefined
+    try {
+      const value = await Promise.race([waiting.get(n),new Promise(resolve=>{timer=setTimeout(()=>resolve({later:n}),30_000)})])
+      // 带图报告可能很大，返回后无需再为轮询保留这份副本。
+      if (value && typeof value==='object' && 'visual' in value && value.visual) waiting.delete(n)
+      return value
+    } finally { clearTimeout(timer) }
+  }
   const later = (f: (b: any) => unknown) => async (b: any) => {
     const n = ++ticket, task = (async () => f(b))()
     waiting.set(n, task)
@@ -484,7 +549,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     return soon(n)
   }
   const server = await serve({
-    port, limit: 64e6, page: readFileSync(new URL('./lab.html', import.meta.url)),
+    port, limit: 64e6, page: inspectionPage('lab'),
     actions: Object.fromEntries(Object.entries({
       ...actions,
       design: (b: any) => generate('design', b), rebuild: (b: any) => generate('rebuild', b), tune: (b: any) => generate('tune', b),
@@ -514,16 +579,34 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         return true
       }
       if (url.pathname === '/api/script') { json(res, 200, { text: saveScript }); return true }
-      if (url.pathname === '/api/elements') {
+      if (url.pathname === '/api/fit-batch') {
+        const c = db.get(id!)
+        const { latest, rows, dark } = lastBatch(c.id)
+        json(res, 200, { checkedAt:latest, sizes:rows.map(x => x.size), dark })
+        return true
+      }
+      if (url.pathname === '/api/elements' || url.pathname === '/api/positions') {
         const c = db.get(id!), r = db.run(c.id, q.get('run')!)
         if (!r.changes.length || r.status === 'failed') return fail('请先选一版有改动的方案')
-        json(res, 200, db.data(join(runDir(c.id, r.id), 'elements.json')) ?? [])
+        if (url.pathname === '/api/positions') {
+          const size = q.get('size')
+          if (size !== null && !fits(c.id, r).some(f => f.key === size && f.shots)) return fail('没有这个尺寸的截图')
+          json(res, 200, positions(r, q.get('change'), size))
+        } else json(res, 200, db.data(join(runDir(c.id, r.id), 'elements.json')) ?? [])
         return true
       }
       if (url.pathname !== '/img') return false
       const c = db.get(id!), kind = q.get('kind'), key = q.get('size')
       let file: string
-      if (kind === 'reference' && !q.has('run') && !q.has('size')) {
+      if (kind === 'reading' && key === null) {
+        const run = q.has('run') ? db.run(c.id, q.get('run')!).id : undefined
+        if (!report(c.id, run)) return fail('请先检查大字和间距')
+        file = readingImage(readingDir(c.id, run), q.get('mode'))
+      } else if ((kind === 'original' || kind === 'previous') && !q.has('run') && key !== null) {
+        const row = fits(c.id).find(f => f.key === key)
+        if (!(kind === 'original' ? row?.shots : row?.delta?.shot)) return fail('没有这个尺寸的截图')
+        file = join(fitDir(c.id), key, kind === 'original' ? 'after.png' : 'before.png')
+      } else if (kind === 'reference' && !q.has('run') && !q.has('size')) {
         const path = c.source.kind === 'image' ? c.source.path : c.source.kind === 'brief' ? c.source.reference : undefined
         if (!path || !/\.(png|jpe?g)$/i.test(path)) return fail('没有这张图')
         file = join(caseDir(c.id), path)
@@ -531,7 +614,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       else {
         const r = db.run(c.id, q.get('run')!)
         if (r.status === 'failed' || kind !== 'before' && kind !== 'after') return fail('没有这张图')
-        if (key !== null && !fits(r).some((f) => f.key === key && f.shots)) return fail('没有这个尺寸的截图')
+        if (key !== null && !fits(c.id, r).some((f) => f.key === key && f.shots)) return fail('没有这个尺寸的截图')
         file = join(runDir(c.id, r.id), key ? join('fit', key) : '', kind + '.png')
       }
       image(res, db.safe(file))

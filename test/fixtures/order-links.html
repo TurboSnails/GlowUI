@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>北仓 · 配送进度</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#f6f6ef; color:#123e36; font:16px/1.55 "PingFang SC",sans-serif }
+  main { max-width:540px; padding:24px 22px; margin:auto }
+  header,nav,section div { display:flex; align-items:center; justify-content:space-between; gap:12px }
+  header { border-bottom:3px solid; padding-bottom:12px; font-weight:600 }
+  small,time { font-size:14px; font-variant-numeric:tabular-nums; color:#48675e }
+  h1 { margin:32px 0 0; font-size:32px; letter-spacing:1px }
+  p { margin:6px 0 20px }
+  a { color:#115949; text-underline-offset:4px; font-weight:600; padding:12px 0 }
+  a:focus-visible { outline:3px solid #b8461b; outline-offset:3px }
+  .track { display:flex; justify-content:space-between; align-items:center; padding:14px 18px; background:#10503f; color:#fff; border-radius:5px; text-decoration:none }
+  nav { margin:4px 0 22px; flex-wrap:wrap }
+  section { border-top:1px solid #afc3b8; padding-top:20px }
+  h2 { margin:0 0 16px; font-size:18px }
+  section div { padding:8px 0; justify-content:flex-start; gap:18px }
+  time { border-right:2px solid #537568; padding-right:16px }
+</style>
+<main>
+  <header>北仓　/　配送台 <small>订单 6831</small></header>
+  <h1>正在派送</h1>
+  <p>预计今天下午 2 至 5 时送达</p>
+  <a class="track" href="/delivery?parcel=6831">查看配送详情 <span aria-hidden="true">↗</span></a>
+  <nav aria-label="订单操作">
+    <a href="#updates">进度记录</a>
+    <a href="/receipt.pdf" download="receipt.pdf">下载收据</a>
+  </nav>
+  <section id="updates">
+    <h2>进度记录</h2>
+    <div><time>13:10</time>配送员已取件</div>
+    <div><time>11:45</time>包裹已到达城东站</div>
+    <div><time>08:30</time>包裹已出库</div>
+  </section>
+</main>
+</html>

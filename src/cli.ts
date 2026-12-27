@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+import { comparisonText, comparisonExamples } from './fit-comparison.ts'
+import { findingText, fitVerdict } from './check.ts'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
@@ -7,15 +9,20 @@ import { AGENTS, type AgentId } from './agents.ts'
 import { create } from './cases.ts'
 import { cliDoctor } from './doctor.ts'
 import { exportRun } from './export.ts'
+import { saveReport } from './report.ts'
 import { saveScript } from './freeze.ts'
-import { accept, design, fit, fitFix, merge, rebuild, tune } from './pipeline.ts'
-import { compareFiles } from './scene.ts'
+import { accept, design, fit, fitFix, merge, planFit, repeatFit, reading, rebuild, tune } from './pipeline.ts'
+import { readingDir } from './reading.ts'
+import { deltaView, loadComparisonRecord } from './comparison-recheck.ts'
+import { groupFindings } from './comparison-issues.ts'
+import { saveVisualReport } from './visual-report.ts'
+import { compareFiles, compareSizes, type Report } from './scene.ts'
 import { freePort } from './devserver.ts'
 import { home, makeApp } from './home.ts'
 import { createProject, isProject, listProjects } from './project.ts'
 import { serve } from './review.ts'
 import { studio } from './studio.ts'
-import { listRuns, loadCase, type Run } from './store.ts'
+import { listRuns, loadCase, loadRun, type Run } from './store.ts'
 
 const HELP = `GlowUI：设计新界面，或优化已经做好的界面
 
@@ -53,13 +60,24 @@ const HELP = `GlowUI：设计新界面，或优化已经做好的界面
   glowui accept <案例> <运行>                              确认某版为基线，之后可以 tune
   glowui review <案例> [--port 4310]                       并排、切换、滑动对比与盲评
   glowui merge <案例> 运行[:序号,序号] ...                 组合不同方案的改动
-  glowui fit <案例> <运行> --size 768x1024,1280x800 [--dark] [--fix]
-         初稿或微调方案换尺寸再核对，不调用模型。--fix 仅用于微调，撤掉越界的改动，存成新版本
-         原页面在该尺寸下布局就不完整时显示“无法判断”，退出码 3
+  glowui reading <案例> [运行编号] [--size 390x844] [--dark] [--json]
+         分别检查字号放大到 200% 和加大文字间距。省略运行编号时检查原页面，不用 AI。需人工确认时退出码为 3
+  glowui fit <案例> [运行编号] [--size 768x1024,1280x800] [--dark] [--breakpoints] [--json | --fix]
+         --breakpoints 加查 320px 窄屏和 CSS 布局切换前后（@media、@container），最多额外检查 9 个尺寸
+         省略运行编号直接检查网页文件或网址，不调用模型。--fix 仅用于微调，撤掉越界的改动，存成新版本
+         不通过退出码 2，无法判断退出码 3。原页面单独检查时，只有提醒也返回 3
+  glowui fit <当前案例> --against <对照案例> [--json]
+         按对照案例最近一批原页面尺寸和配色复查。可以填同一个案例。对照截图会保存在当前记录中
+  glowui report <案例> [运行编号] [--images] [--changes]     保存离线检查报告，可选截图和逐条样式对照
   glowui export <案例> <运行>                              导出截图、CSS 和改动清单
   glowui list <案例>
 
-  glowui check <改动前> <改动后> [--allow 选择器或 testTag]...
+  glowui check <改动前> <改动后> [--allow 选择器或 testTag]... [--tabs 步数] [--visual 对照.html [--show-fields]] [--json]
+         --against 上次.json 复查上次实测的全部 HTML 尺寸，可加 --breakpoints 补查新切换点
+         HTML 可用 --size 390x844,1280x800 比较多个尺寸，--breakpoints 合并两份页面的布局切换点
+         --visual 把所有尺寸的完整截图和检查结果另存为一份离线对照，不覆盖已有文件
+         HTML 对照图默认遮盖表单内容，--show-fields 显示原文，密码框始终遮盖
+         比较 HTML 时也核对新增无障碍问题，--json 输出元素路径和位置
          独立检查，不需要案例。支持 .html、Roborazzi 的 .uitree.json（同名 .png）、.png
          退出码：0 通过，2 不通过，3 需人工确认
 
@@ -69,10 +87,10 @@ const { values: v, positionals: [cmd, caseId, ...rest] } = parseArgs({
   allowPositionals: true,
   options: {
     html: { type: 'string' }, url: { type: 'string' }, image: { type: 'string' }, brief: { type: 'string' },
-    size: { type: 'string' }, page: { type: 'string', multiple: true, default: [] }, want: { type: 'string' }, command: { type: 'string' }, scale: { type: 'string', default: '2' }, platform: { type: 'string', default: 'web' },
-    title: { type: 'string' }, lock: { type: 'string', multiple: true, default: [] }, hide: { type: 'string', multiple: true }, private: { type: 'boolean' }, dark: { type: 'boolean' }, freeze: { type: 'boolean' }, fetch: { type: 'boolean', default: false }, fix: { type: 'boolean' }, screen: { type: 'string' }, 'wait-for': { type: 'string' }, origin: { type: 'string', default: 'device' },
+    visual: { type: 'string' }, 'show-fields': { type: 'boolean' }, against: { type: 'string' }, tabs: { type: 'string' }, size: { type: 'string' }, page: { type: 'string', multiple: true, default: [] }, want: { type: 'string' }, command: { type: 'string' }, scale: { type: 'string', default: '2' }, platform: { type: 'string', default: 'web' },
+    title: { type: 'string' }, lock: { type: 'string', multiple: true, default: [] }, hide: { type: 'string', multiple: true }, private: { type: 'boolean' }, dark: { type: 'boolean' }, freeze: { type: 'boolean' }, fetch: { type: 'boolean', default: false }, fix: { type: 'boolean' }, breakpoints: { type: 'boolean' }, screen: { type: 'string' }, 'wait-for': { type: 'string' }, origin: { type: 'string', default: 'device' },
     dir: { type: 'string', default: 'type' }, agent: { type: 'string' }, mode: { type: 'string', default: 'patch' }, model: { type: 'string' },
-    notes: { type: 'string' }, from: { type: 'string' }, scope: { type: 'string' }, concept: { type: 'string', multiple: true }, via: { type: 'string', default: 'direct' }, allow: { type: 'string', multiple: true, default: [] }, json: { type: 'boolean' }, timeout: { type: 'string', default: '600' },
+    notes: { type: 'string' }, from: { type: 'string' }, scope: { type: 'string' }, concept: { type: 'string', multiple: true }, via: { type: 'string', default: 'direct' }, allow: { type: 'string', multiple: true, default: [] }, images: { type: 'boolean' }, changes: { type: 'boolean' }, json: { type: 'boolean' }, timeout: { type: 'string', default: '600' },
     port: { type: 'string', default: '4310' }, probe: { type: 'boolean' }, background: { type: 'boolean' }, help: { type: 'boolean', short: 'h' },
   },
 })
@@ -84,7 +102,7 @@ function show(r: Run) {
   const tag = { candidate: '可评审', rejected: '淘汰', failed: '失败' }[r.status]
   console.log(`${r.id}  ${tag}  ${r.kind}${r.direction ? ' ' + r.direction : ''}${r.screen ? ` 第${r.screen}屏` : ''}${r.mode === 'html' ? ` html/${r.generator}` : ''}${r.changes.length ? `  ${r.changes.length} 处改动` : ''}${r.agent ? `  ${Math.round(r.agent.durationMs / 1000)}s ${r.agent.model ?? r.agent.id + ' 模型未确认'}` : ''}`)
   if (r.error) console.log(`  [${r.error.kind}] ${r.error.message}`)
-  for (const f of r.findings) console.log(`  ${f.level === 'fail' ? '✗' : '?'} ${f.message}`)
+  for (const f of r.findings) console.log(`  ${f.level === 'fail' ? '✗' : '?'} ${findingText(f)}`)
   if (r.rejectedChanges?.length) console.log(`  已挡下 ${r.rejectedChanges.length} 条越界或无效的改动`)
 }
 
@@ -130,10 +148,49 @@ async function main() {
   if (cmd === 'doctor') return doctor()
   if (cmd === 'save-script') return console.log(saveScript)
   if (cmd === 'check') {
-    const r = await compareFiles(resolve(need(caseId, '改动前的文件')), resolve(need(rest[0], '改动后的文件')), v.allow!, v.size ?? '375x812')
-    if (v.json) console.log(JSON.stringify(r, null, 2))
-    else { console.log({ pass: '通过', fail: '不通过', manual: '需人工确认' }[r.verdict]); for (const f of r.findings) console.log(`  ${f.level === 'fail' ? '✗' : '?'} ${f.message}`) }
-    process.exitCode = { pass: 0, fail: 2, manual: 3 }[r.verdict]
+    const a=resolve(need(caseId,'改动前的文件')), b=resolve(need(rest[0],'改动后的文件'))
+    const against=v.against===undefined?undefined:loadComparisonRecord(v.against)
+    const options={against,tabs:v.tabs===undefined?undefined:Number(v.tabs),visual:v.visual!==undefined,showFields:v['show-fields'],breakpoints:v.breakpoints}
+    const sizes=against===undefined || v.size!==undefined ? (v.size ?? '375x812').split(',') : []
+    const group=against!==undefined || sizes.length>1 || v.breakpoints
+    const result=group ? await compareSizes(a,b,v.allow!,sizes,options) : await compareFiles(a,b,v.allow!,sizes[0]!,options)
+    const path=options.visual?saveVisualReport(result,v.visual!):undefined
+    const describe=({visual,...r}:Report)=>({...r,visual:visual && {
+      pixels:visual.pixels,covered:visual.covered,total:visual.total,regions:visual.regions,
+      ...(!group && path ? {path} : {}),
+    }})
+    const label={pass:'通过',fail:'不通过',manual:'需人工确认'}
+    const print=(r:Report)=>{
+      if (r.keyboard) {
+        const { rows, beforeComplete, afterComplete } = r.keyboard
+        const count = (n: number, complete: boolean) => n + ' 处' + (complete ? '' : '（仅部分路径）')
+        console.log('  Tab 焦点路径  改前 ' + count(rows.filter(s => s.before).length, beforeComplete) + ' → 改后 ' + count(rows.filter(s => s.after).length, afterComplete))
+      }
+      for (const f of r.findings) console.log(`  ${f.level === 'fail' ? '✗' : '?'} ${findingText(f)}`)
+    }
+    const groups='results' in result ? groupFindings(result.results) : []
+    if (v.json) console.log(JSON.stringify('results' in result ? {
+      verdict:result.verdict, note:result.note, groups, recheck:result.recheck, delta:result.delta, results:result.results.map(describe),visual:path?{path}:undefined,
+    } : describe(result),null,2))
+    else {
+      console.log(label[result.verdict])
+      if (path) console.log('  带图对照  '+path)
+      if ('results' in result) {
+        if (result.delta) {
+          const {title,rows,extra}=deltaView(result.delta)
+          console.log(title+'（每个尺寸按检查项计数）')
+          for (const row of rows) console.log('  '+row.label+' '+row.count+'  '+row.items.map(i=>i.size+' '+i.text).join(' · '))
+          if (extra.length) console.log('  新补查的尺寸单独列出  '+extra.join('、'))
+        }
+        if (result.note) console.log(result.note)
+        if (groups.length && result.results.length>1) {
+          console.log('按问题查看（实测尺寸）')
+          for (const group of groups) console.log('  '+group.label+'  '+group.matches.map(m=>(m.level==='fail'?'✗ ':'? ')+m.size).join('、'))
+        }
+        for(const r of result.results) {console.log(r.size+'  '+label[r.verdict]);print(r)}
+      } else print(result)
+    }
+    process.exitCode={pass:0,fail:2,manual:3}[result.verdict]
     return
   }
   if (!(Number(v.timeout) > 0)) throw new Error('--timeout 需为正数（秒）')
@@ -148,18 +205,53 @@ async function main() {
     case 'design': { const a = agent(); return done(await Promise.all((v.concept ?? [undefined]).map((concept) => design(id, { ...common, agent: a, concept })))) }
     case 'accept': return console.log(`基线已更新：${accept(id, need(rest[0], '运行编号'))}`)
     case 'merge': return done([await merge(id, rest.map((p) => { const [run, idx] = p.split(':'); return { run: run!, ...(idx ? { indexes: idx.split(',').map(Number) } : {}) } }))])
-    case 'fit': {
-      const sizes = (v.size ?? '375x812').split(',').map((x) => { const m = x.match(/^(\d+)x(\d+)$/); if (!m) throw new Error('--size 格式为 768x1024,1280x800'); return { width: +m[1]!, height: +m[2]! } })
-      if (v.fix) { const r = await fitFix(id, need(rest[0], '运行编号'), sizes, v.dark ? 'dark' : undefined); if (r.status !== 'candidate') process.exitCode = 2; return done([r]) }
-      for (const r of await fit(id, need(rest[0], '运行编号'), sizes, v.dark ? 'dark' : undefined)) {
-        const unsure = r.findings.some((f) => f.rule === 'too-wide'), bad = !unsure && r.findings.some((f) => f.level === 'fail')
-        console.log(`${r.size}  ${unsure ? '无法判断' : bad ? '不通过' : '通过'}  ${r.dir}`)
-        for (const f of r.findings) console.log(`  ${f.level === 'fail' ? '✗' : '?'} ${f.message}`)
-        if (bad) process.exitCode = 2
-        else if (unsure) process.exitCode ??= 3
+    case 'reading': {
+      const m = v.size?.match(/^(\d+)x(\d+)$/)
+      if (v.size !== undefined && !m) throw new Error('--size 格式为 390x844')
+      const report = await reading(id, rest[0], { size: m ? { width: +m[1]!, height: +m[2]! } : undefined, dark: v.dark })
+      if (v.json) console.log(JSON.stringify(report, null, 2))
+      else {
+        console.log(`阅读检查  ${report.width}×${report.height}  ${readingDir(id, rest[0])}`)
+        for (const test of report.tests) {
+          console.log(`${test.mode === 'large' ? '字号 200%' : '加大间距'}  ${test.findings.length ? '需人工确认' : '未发现新增问题'}`)
+          for (const f of test.findings) console.log('  ? ' + findingText(f))
+        }
       }
+      if (report.tests.some(t => t.findings.length)) process.exitCode = 3
       return
     }
+    case 'fit': {
+      const run = rest[0], scheme = v.dark ? 'dark' : undefined
+      if (v.against !== undefined && (run !== undefined || v.fix || v.dark || v.size !== undefined || v.breakpoints)) throw new Error('--against 直接使用原页面上次的尺寸和配色，请去掉运行编号、--size、--dark、--breakpoints 和 --fix')
+      if (v.fix && !run) throw new Error('--fix 需要指定微调方案的运行编号')
+      if (v.fix && v.json) throw new Error('--fix 与 --json 不能一起使用')
+      const requested = [...new Set((v.size ?? '375x812').split(','))].map(x => {
+        const m = x.match(/^([1-9]\d*)x([1-9]\d*)$/)
+        if (!m) throw new Error('--size 格式为 768x1024,1280x800')
+        return { width: +m[1]!, height: +m[2]! }
+      })
+      const { sizes, note } = await planFit(id, run, requested, Boolean(v.breakpoints), scheme)
+      if (note && !v.json) console.log(note)
+      if (v.fix) { const r = await fitFix(id, need(run, '运行编号'), sizes, scheme); if (r.status !== 'candidate') process.exitCode = 2; return done([r]) }
+      const checks = v.against === undefined ? await fit(id, run, sizes, scheme, undefined, note) : await repeatFit(id, need(v.against,'对照案例'))
+      const results = checks.map(({ size, dir, findings, delta }) => {
+        const verdict = fitVerdict(findings, run === undefined)
+        if (verdict === '不通过') process.exitCode = 2
+        else if (verdict !== '通过' || delta?.reason) process.exitCode ??= 3
+        if (!v.json) {
+          console.log(`${size}  ${verdict}  ${dir}`)
+          if (delta) {
+            console.log('  ' + comparisonText(delta))
+            for (const text of comparisonExamples(delta)) console.log('    ' + text)
+          }
+          for (const f of findings) console.log(`  ${f.level === 'fail' ? '✗' : '?'} ${findingText(f)}`)
+        }
+        return { size, verdict, findings, delta }
+      })
+      if (v.json) console.log(JSON.stringify({ note, results }, null, 2))
+      return
+    }
+    case 'report': return console.log(saveReport(loadCase(id), rest[0] === undefined ? undefined : loadRun(id, rest[0]), Boolean(v.images), { changes: v.changes }))
     case 'export': return console.log(exportRun(id, need(rest[0], '运行编号')))
     case 'list': { loadCase(id); const all = listRuns(id); all.forEach(show); if (!all.length) console.log('还没有运行记录'); return }
     case 'review': { const s = await serve(id, Number(v.port)); return console.log(`评审页：${s.url}\n按 Ctrl+C 结束`) }

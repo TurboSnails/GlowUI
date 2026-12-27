@@ -147,17 +147,37 @@ export function toCss(changes: ResolvedChange[], boost = false): string {
   return [...by].map(([s, lines]) => `${s} {\n${lines.join('\n')}\n}`).join('\n')
 }
 
-/** 按顺序叠加多组改动：同一元素同一属性以后者为准，原值取最早一次。被后者完全盖住的改动会消失，部分盖住的只保留剩余元素。 */
+// 一组元素拆开后，第一项可能已经不在组里。沿用能对应的原标签，避免继续显示旧数量。
+function subset(c: ResolvedChange, selectors: string[], previous?: ResolvedChange): ResolvedChange {
+  if (selectors.length === c.selectors.length) return c
+  let label = c.label
+  if (selectors[0] !== c.selectors[0] && !c.is) {
+    label = previous && previous.selectors[0] === selectors[0] && !previous.col && !previous.is && !c.col
+      ? previous.label : c.col ? `第 ${c.col} 列` : c.kind?.split('>').at(-1)?.split('.')[0] || '元素'
+  }
+  label = label.replace(/ 等 \d+ 处同类$/, '') + (selectors.length > 1 ? ` 等 ${selectors.length} 处同类` : '')
+  return { ...c, selectors, label }
+}
+
+/** 同一元素同一属性以后者为准。后续微调可能把原值不同的元素并成一组，必须逐个保留最早原值。 */
 export function mergeChanges(...groups: ResolvedChange[][]): ResolvedChange[] {
   let out: ResolvedChange[] = []
   for (const c of groups.flat()) {
-    const mine = new Set(c.selectors), origin = out.find((x) => x.property === c.property && x.selectors.some((s) => mine.has(s)))
-    out = out.flatMap((x) => {
-      if (x.property !== c.property || !x.selectors.some((s) => mine.has(s))) return [x]
-      const left = x.selectors.filter((s) => !mine.has(s))
-      return left.length ? [{ ...x, selectors: left }] : []
+    const mine = new Set(c.selectors), origins = new Map<string, ResolvedChange>()
+    out = out.flatMap(x => {
+      if (x.property !== c.property || !x.selectors.some(s => mine.has(s))) return [x]
+      for (const s of x.selectors) if (mine.has(s)) origins.set(s, x)
+      const left = x.selectors.filter(s => !mine.has(s))
+      return left.length ? [subset(x, left)] : []
     })
-    out.push(origin ? { ...c, from: origin.from } : c)
+    if (!origins.size) { out.push(c); continue }
+    const byFrom = new Map<string, string[]>()
+    for (const s of c.selectors) {
+      const from = origins.get(s)?.from ?? c.from
+      if (!byFrom.has(from)) byFrom.set(from, [])
+      byFrom.get(from)!.push(s)
+    }
+    for (const [from, selectors] of byFrom) out.push({ ...subset(c, selectors, origins.get(selectors[0]!)), from })
   }
   return out
 }

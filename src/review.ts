@@ -1,9 +1,11 @@
 // 本地盲评：评分提交前，接口不返回方向之外的任何来源信息。
+import { positions } from './positions.ts'
 import { randomInt } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { findDirection, merge } from './pipeline.ts'
+import { inspectionPage } from './serve.ts'
 import { listRuns, loadCase, runDir, runsDir, writeJson, type Run } from './store.ts'
 
 export type Score = { readability: number; hierarchy: number; brand: number; finish: number; verdict: 'adopt' | 'partial' | 'reject'; note: string; at: string }
@@ -64,7 +66,7 @@ async function body(req: IncomingMessage): Promise<any> {
 
 export function serve(id: string, port: number): Promise<{ url: string; close: () => void }> {
   loadCase(id)
-  const page = readFileSync(new URL('./review.html', import.meta.url))
+  const page = inspectionPage('review')
   const json = (res: ServerResponse, code: number, v: unknown) => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(v)) }
   const server = createServer(async (req, res) => {
     res.setHeader('connection', 'close') // 电脑睡眠再醒来时，浏览器可能复用已被服务端关掉的长连接而报错；本机请求不需要长连接。
@@ -76,6 +78,13 @@ export function serve(id: string, port: number): Promise<{ url: string; close: (
       const url = new URL(req.url!, `http://${host}`)
       if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'" }); return res.end(page) }
       if (req.method === 'GET' && url.pathname === '/api/data') return json(res, 200, reviewData(id))
+      if (req.method === 'GET' && url.pathname === '/api/positions') {
+        if (url.searchParams.has('size')) throw new Error('盲评只显示主画面')
+        const rid = runOf(id, url.searchParams.get('key') ?? '')
+        const r = listRuns(id).find(y => y.id === rid && y.case === id)
+        if (!r) throw new Error('没有这个方案')
+        return json(res, 200, positions(r, url.searchParams.get('change')))
+      }
       if (req.method === 'GET' && url.pathname === '/img') {
         const kind = url.searchParams.get('kind') ?? ''
         if (!['before', 'after', 'diff'].includes(kind)) return json(res, 404, { error: '没有这张图' })

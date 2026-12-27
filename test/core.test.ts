@@ -53,7 +53,8 @@ test('硬性检查能抓到各类破坏，原版对自身零告警', async () =>
   assert.ok(rules(got.order!).includes('text-order'))
   assert.ok(rules(got.image!).includes('image-changed'))
   assert.ok(rules(got.shift!).includes('layout-shift'))
-  assert.ok(rules(got.clipped!).includes('text-clipped'))
+  assert.ok(got.clipped!.find(f => f.rule === 'text-clipped')?.locations?.[0]?.box)
+  assert.ok(got.shift!.find(f => f.rule === 'layout-shift')?.locations?.[0]?.path)
   assert.ok(rules(got.hidden!).includes('text-missing'))
   assert.ok(rules(got.overflow!).includes('overflow-x'))
   assert.ok(rules(got.dim!).some((x) => x.startsWith('contrast')))
@@ -277,4 +278,40 @@ test('正文从固定弹窗下面经过不算重叠；顶部固定栏压住开�
     assert.deepEqual(rules(base, under), [])
     assert.match(rules(base, await at(0)).join(), /顶栏文字.*第一段文字|第一段文字.*顶栏文字/)
   })
+})
+
+test('两轮微调把不同字号合成一组再改回其中一个原值，只剔除真正恢复的元素，交付 CSS 与预览一致', async () => {
+  const html = '<style>button{font:16px/24px system-ui}#paid{font-size:20px}</style><button id="pending">待付款</button><button id="paid">已付款</button>'
+  const view = async (css = '') => (await measureAll([html + '<style>' + css + '</style>']))[0]!.m
+  const plan = (m: Awaited<ReturnType<typeof view>>, value: string) => resolveChanges(m, DIRECTIONS.find(d => d.id === 'overall')!,
+    m.nodes.filter(n => n.tag === 'button').map(n => ({ref:n.ref, property:'font-size', value, reason:'统一字号'})), () => false).accepted
+  const base = await view(), first = plan(base,'18px')
+  const second = plan(await view(toCss(first)), '16px')
+  assert.equal(first.length, 2)
+  assert.equal(second.length, 1)
+  const merged = mergeChanges(first, second)
+  const preview = await view(toCss(merged))
+  const {live, dead} = splitEffective(preview, merged)
+  assert.deepEqual(dead.map(c => c.selectors), [['#pending']])
+  assert.deepEqual(live.map(c => [c.selectors, c.from, c.value, c.label]), [[['#paid'], '20px', '16px', '已付款']])
+  const delivered = await view(toCss(live))
+  assert.deepEqual(delivered.nodes.map(n => n.style),preview.nodes.map(n => n.style))
+  assert.equal(second[0].selectors.length, 2)
+})
+
+test('跨轮组合保留未覆盖项，首次参与的新元素使用自己的原值，同属性同原值仍合组', () => {
+  const patch = (selectors:string[], from:string, value:string, property='font-size') => ({
+    ref:'e1', selectors, from, value, property, kind:'main>button', region:'main', reason:'', label:'订单 等 ' + selectors.length + ' 处同类'
+  })
+  const before = [patch(['a','b','c'],'14px','18px'),patch(['a','d'],'1px','2px','margin-top')]
+  const merged = mergeChanges(before,[patch(['a','b','d'],'18px','19px')])
+  assert.deepEqual(merged.map(c => [c.selectors,c.property,c.from,c.value]), [
+    [['c'],'font-size','14px','18px'],
+    [['a','d'],'margin-top','1px','2px'],
+    [['a','b'],'font-size','14px','19px'],
+    [['d'],'font-size','18px','19px'],
+  ])
+  assert.doesNotMatch(merged[0].label,/订单|3 处同类/)
+  assert.match(merged[2].label,/2 处同类/)
+  assert.equal(before[0].selectors.length,3)
 })

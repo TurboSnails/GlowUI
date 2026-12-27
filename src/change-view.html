@@ -1,0 +1,149 @@
+<style>
+button.change-view{font-size:13px;min-height:32px;padding:3px 10px;color:var(--accent);white-space:nowrap}
+#changeDialog{width:1020px;max-width:95vw;max-height:94dvh;background:var(--panel);color:var(--text);padding:16px 20px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
+#changeDialog::backdrop{background:#10141bc4}
+#changeDialog [hidden]{display:none!important}
+#changeDialog .change-bar{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#changeDialog h2{font-size:17px;flex:1;margin:0}
+#changeDialog p{margin:4px 0 0;font-size:13px;color:var(--muted)}
+#changeDialog .change-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start;gap:16px;margin:16px 0}
+#changeDialog figure{margin:0;padding:0;min-width:0}
+#changeDialog figcaption{height:auto;display:flex;align-items:baseline;flex-wrap:wrap;gap:8px;margin:0 0 8px;padding:0;color:var(--text)}
+#changeDialog code{font:13px/1.45 ui-monospace,Menlo,monospace;white-space:normal;overflow-wrap:anywhere}
+#changeDialog .change-window{position:relative;overflow:hidden;margin:auto;width:100%;max-width:calc(55dvh * var(--ratio));aspect-ratio:var(--ratio);background:var(--bg);outline:1px solid var(--line);border-radius:4px}
+#changeDialog .change-sheet{position:absolute}
+#changeDialog img{display:block;margin:0;border:0;width:100%;height:100%;max-width:none;max-height:none}
+#changeDialog i{position:absolute;outline:2px solid #dd4719;outline-offset:2px;box-shadow:0 0 0 2px #fff,0 0 0 5px #fff,0 0 0 120vmax #10141b36;pointer-events:none}
+#changeDialog select{background:var(--panel);color:var(--text);font:inherit;max-width:100%;padding:4px 8px;min-height:36px;border-radius:6px;border:1px solid var(--line)}
+#changeDialog .change-size{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:10px}
+#changeDialog .change-count{flex:1;min-width:min(190px,100%);font-size:13px}
+@media(max-width:680px){
+  #changeDialog{padding:12px}
+  #changeDialog .change-pair{grid-template-columns:minmax(0,1fr);gap:12px;margin:12px 0}
+  #changeDialog .change-window{max-width:calc(27dvh * var(--ratio))}
+  #changeDialog .change-count{flex-basis:100%}
+  #changeDialog .change-tools{gap:6px}
+  #changeDialog .change-tools button{font-size:13px;min-height:38px;flex:auto;padding:4px 6px}
+}
+@media(forced-colors:active){#changeDialog i{outline:3px dashed Highlight}}
+</style>
+<dialog id="changeDialog" aria-labelledby="changeHeading" aria-describedby="changeDesc"></dialog>
+<script>
+/* changeCrop */
+const changeName = (()=>{
+  const names = {color:'文字颜色','background-color':'背景色','font-weight':'字重','font-size':'字号','line-height':'行高','letter-spacing':'字距',
+    'border-color':'边框颜色','border-radius':'圆角','box-shadow':'阴影','text-align':'文字对齐','row-gap':'行间距','column-gap':'列间距',
+    'min-height':'最小高度','max-width':'最大宽度','align-items':'交叉轴对齐','justify-content':'主轴对齐','font-variant-numeric':'数字样式'}
+  for (const [edge, side] of Object.entries({top:'上',right:'右',bottom:'下',left:'左'})) {
+    names['padding-'+edge] = side+'内边距'
+    names['margin-'+edge] = side+'外边距'
+    names['border-'+edge+'-color'] = side+'边框颜色'
+    names['border-'+edge+'-width'] = side+'边框宽度'
+  }
+  return c => c.label+' · '+(names[c.property] || c.property)
+})()
+
+function viewChange(c, index, source, run, name = changeName(c)) {
+  const open = async () => {
+    const dlg = $('changeDialog'), after = source('after'), before = source('before')
+    const close = el('button',{type:'button',autofocus:true,onclick:()=>dlg.close()},'关闭')
+    const description = el('p',{id:'changeDesc'},c.reason || '对照两张截图，检查外观和位置。')
+    const viewer = el('div',{})
+    const sizes = run?.fit?.filter(s=>s.shot).map(s=>s.size) ?? run?.fits?.filter(s=>s.shots).map(s=>s.key) ?? []
+    const choice = el('select',{'aria-label':'对照尺寸'},el('option',{value:''},'主画面'))
+    for (const size of sizes) choice.append(el('option',{value:size},size.replace('x','×').replace('-dark',' 深色')))
+    const controls = el('label',{className:'change-size',hidden:!sizes.length},'对照尺寸',choice)
+    dlg.replaceChildren(el('div',{className:'change-bar'},el('h2',{id:'changeHeading',title:c.property},name),close),description,controls,viewer)
+    dlg.showModal()
+    dlg.scrollTo(0,0)
+    let order, zoom = true, marked = true
+    const load = async () => {
+      const status = el('div',{className:'change-count',role:'status'},'正在读取截图…')
+      const bar = el('div',{className:'change-bar change-tools'},status)
+      const pair = el('div',{className:'change-pair',hidden:true})
+      viewer.replaceChildren(pair,bar)
+      const suffix = choice.value ? '&size='+encodeURIComponent(choice.value) : ''
+      const query = new URL(after+suffix,location.href)
+      query.pathname = '/api/positions'
+      query.searchParams.set('change',index)
+      let data
+      try {
+        const response = await fetch(query)
+        data = await response.json()
+        if (!response.ok) throw new Error()
+      } catch {
+        status.textContent = '无法读取改动位置，请刷新后重试。'
+        return
+      }
+      if (!dlg.open || !status.isConnected) return
+      const {pairs,total,old} = data
+      if (!pairs.length) {
+        status.textContent = !old ? '这条改动涉及 '+total+' 处元素，本屏截图中没有可标出的位置。'
+          : choice.value ? '上次没有记录这个尺寸的位置，请重新检查该尺寸。' : '这份旧稿没有保存可用的位置。'
+        return
+      }
+      const panes = ['before','after'].map(side=>{
+        const original = side==='before', title = original?'改前':'改后'
+        const image = el('img',{src:(original?before:after)+suffix,alt:title+'截图'})
+        const marker = el('i',{'aria-hidden':'true'})
+        const sheet = el('div',{className:'change-sheet'},image,marker)
+        const frame = el('div',{className:'change-window'},sheet)
+        const value = el('code',{})
+        const caption = el('figcaption',{},el('b',{},title),value)
+        const note = el('p',{})
+        pair.append(el('figure',{},caption,frame,note))
+        return {side,title,image,marker,frame,sheet,note,value}
+      })
+      await Promise.all(panes.map(p=>p.image.decode().catch(()=>{})))
+      if (!dlg.open || !status.isConnected) return
+      const sample = panes.find(p=>p.image.naturalWidth)?.image
+      if (!sample) { status.textContent = '两张截图都不可用，请重新生成方案。'; return }
+      const ratio = sample.naturalWidth/sample.naturalHeight
+      let i = Math.max(0,pairs.findIndex(item=>item.order===order))
+      const hint = el('p',{role:'status'})
+      viewer.append(hint)
+      const control = (label,onclick)=>el('button',{type:'button',onclick},label)
+      const scale = control('看整屏',()=>{zoom=!zoom;draw()})
+      const toggle = control('隐藏标记',()=>{marked=!marked;draw()})
+      const move = step=>{i=(i+step+pairs.length)%pairs.length;order=pairs[i].order;draw()}
+      if (pairs.length>1) bar.append(control('上一处',()=>move(-1)),control('下一处',()=>move(1)))
+      bar.append(scale,toggle)
+      const draw = () => {
+        const item = pairs[i]
+        const missing = order!=null && item.order!==order
+        order = item.order
+        hint.textContent = missing ? '上一个元素在此尺寸下不可见，已切换到可见的同类元素。' :
+          item.from && item.from===item.value ? '这个元素在两张截图中的属性值相同。' : ''
+        hint.hidden = !hint.textContent
+        const local = changeCrop([item.before,item.after].filter(Boolean),ratio)
+        scale.hidden = local.w===100 && local.h===100
+        const crop = zoom ? local : {x:0,y:0,w:100,h:100}
+        scale.textContent = zoom ? '看整屏' : '看局部'
+        toggle.textContent = marked ? '隐藏标记' : '显示标记'
+        status.textContent = '画面内第 '+(i+1)+' / '+pairs.length+' 处'+(total>pairs.length?'，另有 '+(total-pairs.length)+' 处未显示':'')
+        for (const {side,title,image,marker,frame,sheet,note,value} of panes) {
+          const box = item[side]
+          value.textContent = old ? (side==='before'?c.from:c.value) : (side==='before'?item.from:item.value) || ''
+          frame.hidden = !image.naturalWidth
+          note.textContent = frame.hidden ? '截图不可用' : old && side==='before' ? '旧稿只记录了改后位置' : !box ? '这张截图中看不到该元素' : ''
+          note.hidden = !note.textContent
+          frame.style.setProperty('--ratio',String(ratio*crop.w/crop.h))
+          Object.assign(sheet.style,{width:10000/crop.w+'%',height:10000/crop.h+'%',left:-100*crop.x/crop.w+'%',top:-100*crop.y/crop.h+'%'})
+          marker.hidden = !box || !marked
+          image.alt = title+'截图'
+          if (box) {
+            const col = Math.min(2,Math.floor((box.x+box.w/2)*.03)), row = Math.min(2,Math.floor((box.y+box.h/2)*.03))
+            image.alt += '，元素位于整屏'+['左上方','上方','右上方','左侧','中央','右侧','左下方','下方','右下方'][3*row+col]
+            Object.assign(marker.style,{left:box.x+'%',top:box.y+'%',width:box.w+'%',height:box.h+'%'})
+          }
+        }
+      }
+      pair.hidden = false
+      draw()
+    }
+    choice.onchange = load
+    await load()
+  }
+  return el('button',{type:'button',className:'change-view','aria-haspopup':'dialog','aria-label':'看对照，'+name+'，第 '+(index+1)+' 条',onclick:open},'看对照')
+}
+</script>

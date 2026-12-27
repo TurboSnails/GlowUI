@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>待发货订单 · 北仓</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; font: 15px/1.6 "PingFang SC", sans-serif; color: #1e313b; display: grid; grid-template-columns: 120px minmax(0, 1fr) }
+  aside { background: #123844; color: white; min-height: 100vh; padding: 27px 20px }
+  aside b { display: block; font-size: 20px; margin-bottom: 36px }
+  aside span { display: block; padding: 10px 0; color: #d7e9ea }
+  aside strong { display: block; margin: 0 -20px; padding: 10px 20px; background: #b7f0cf; color: #103c34 }
+  main { container: orders / inline-size }
+  h1 { font-size: 25px; margin: 20px 18px 0 }
+  p { margin: 0 18px 18px; color: #46606b }
+  article { border-top: 1px solid #bcced1; padding: 12px 0; align-items: center }
+  article div { padding: 6px 18px }
+  article b { display: block; font-size: 17px }
+  small { font-size: 14px; color: #46606b }
+  .compact, .wide { display: none; flex: none; width: 182px }
+  .wide { margin-left: auto; color: #115545; font-weight: 600 }
+  @media (min-width: 740px) { h1 { font-size: 30px } }
+
+  /* 故意保留的回归样例。两套发货信息在容器刚好 519px 时同时显示。 */
+  @container orders (max-width: 519px) {
+    .compact { display: block }
+  }
+  @container orders (min-width: 519px) {
+    article { display: flex }
+    .product { flex: none; width: 216px }
+    .wide { display: block }
+  }
+</style>
+<aside><b>北仓</b><strong>待发货</strong><span>已出库</span><span>退换货</span></aside>
+<main>
+  <h1>待发货订单</h1>
+  <p>今日 16:00 前交接</p>
+  <article>
+    <div class="product"><b>帆布托特包</b><small>米白 · 1 件</small></div>
+    <div class="compact">A12 · 杭州</div><div class="wide">货位 A12　送往杭州</div>
+  </article>
+  <article>
+    <div class="product"><b>手工装订笔记本</b><small>松绿 · 2 件</small></div>
+    <div class="compact">B08 · 苏州</div><div class="wide">货位 B08　送往苏州</div>
+  </article>
+</main>
+</html>

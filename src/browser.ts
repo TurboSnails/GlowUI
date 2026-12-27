@@ -161,6 +161,9 @@ export async function openUrl(browser: Browser, url: string, size: Size, scale =
   // 404 页也可能是要设计的界面，放行；拒绝访问和服务器错误时，看到的不是用户要调的页面。
   if ([401, 403, 407, 429].includes(status) || status >= 500) {
     await page.context().close()
+    if (status >= 500) throw new Error(`网站返回 ${status}，服务器暂时无法处理请求。请检查项目是否正常运行，恢复后重试`)
+    if (status === 429) throw new Error('网站返回 429，请求过多。请稍后重试')
+    if (status === 407) throw new Error('网站返回 407，请检查网络代理的认证设置后重试')
     throw new Error(`网站返回 ${status}，打开的是登录、验证或错误页，不是目标页面。${SAVE}`)
   }
   await page.waitForLoadState('load', { timeout: 20_000 }).catch(() => {})
@@ -202,6 +205,15 @@ async function settleFonts(page: Page, sheets: { url: string; text: string }[]):
       .map((r) => patient(r).replace(/url\(\s*["']?(?!data:)([^"')]+)["']?\s*\)/gi, (m, u) => { try { return `url("${new URL(u, url).href}")` } catch { return m } })))
   if (rules.length) await page.addStyleTag({ content: rules.join('\n') })
   await settle(page)
+}
+
+// 仅供测量前暂停过渡。严格 CSP 下保留原样，不能因此跳过真正的样式补丁或隐藏要求。
+export async function pauseTransitions(page: Page, instantScroll = false) {
+  try {
+    await page.addStyleTag({ content: '*,*::before,*::after{transition:none!important}' + (instantScroll ? '*{scroll-behavior:auto!important}' : '') })
+  } catch (e) {
+    if (!/Content Security Policy/i.test(String(e))) throw e
+  }
 }
 
 /** 隐藏弹窗、Cookie 提示等挡住界面的元素。选择器写错时直接报错，不静默忽略。 */

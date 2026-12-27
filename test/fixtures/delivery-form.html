@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>北仓 · 预约送货</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin:0; color:#173c34; background:#eff4f2; font:16px/1.6 "PingFang SC",sans-serif }
+  main { max-width:540px; margin:auto; padding:28px 20px }
+  header { border-bottom:3px solid; padding-bottom:10px; font-weight:600 }
+  h1 { margin:20px 0 4px; font-size:26px }
+  p { margin:0 0 22px; color:#3d625a; font-size:14px }
+  label { display:block; margin:16px 0 6px; font-weight:500 }
+  input,select,textarea,button { font:inherit; width:100%; padding:10px 14px; border:1px solid #68857f; border-radius:5px; color:inherit; background:white }
+  textarea { resize:none; display:block }
+  button { background:#11634d; color:white; border:none; font-weight:600; margin:24px 0 }
+</style>
+<form id="booking" method="post"></form>
+<main>
+  <header>北仓　/　配送台</header>
+  <h1>预约送货</h1>
+  <p>演示订单　·　2 件　·　常温配送</p>
+  <label for="name">收件人</label>
+  <input id="name" value="演示客户甲" name="recipient" form="booking">
+  <label for="time">送货时段</label>
+  <select id="time" name="slot" form="booking"><option value="am" selected>上午 9–12 时</option><option value="pm">下午 2–5 时</option></select>
+  <label for="note">配送备注</label>
+  <textarea id="note" rows="2" name="instructions" form="booking">到达前请先联系</textarea>
+  <button type="submit" form="booking">确认预约</button>
+</main>
+</html>

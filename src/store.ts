@@ -1,9 +1,13 @@
 // 案例与运行记录都是普通文件夹。案例是输入，runs/ 是证据，互不覆盖。
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { join, resolve, sep } from 'node:path'
 import type { AgentId, AgentResult } from './agents.ts'
+import type { Recheck } from './recheck.ts'
+import type { ChangePosition } from './positions.ts'
 import type { Finding } from './check.ts'
+import type { Control } from './controls.ts'
+import type { FitComparison, Issue } from './fit-comparison.ts'
 import type { Mode } from './generate.ts'
 import type { Direction, ResolvedChange } from './patch.ts'
 
@@ -40,6 +44,8 @@ export type Run = {
   direction?: string; mode?: Mode; notes?: string; scope?: string; parent?: string
   /** 这版项目设计稿的思路，供看稿时对照。 */
   concept?: string
+  /** 项目页明确勾选的来源。被剔除的无效改动另记在 rejectedChanges。 */
+  combination?: { run: string; indexes: number[] }[]
   /** 整页模式下的生成路径；同一 pairId 的两次运行输入一致，可直接对比。 */
   generator?: 'direct' | 'openui'; pairId?: string
   agent?: { id: AgentId; version: string; model: string | null; usage: unknown; durationMs: number; exitCode: number | null }
@@ -53,10 +59,33 @@ export type Run = {
   changes: ResolvedChange[]
   rejectedChanges?: { ref: string; property: string; value: string; why: string }[]
   blockedRequests?: string[]
+  recheck?: Recheck
+  fitNote?: string
   fit?: { size: string; findings: Finding[]; shot: boolean }[]
 }
 
 export const ROOT = resolve(process.env.GLOWUI_HOME ?? process.cwd())
+export const storedPath = (path: string) => {
+  if (!path || path.includes('\0') || resolve(path) !== path || !path.startsWith(ROOT + sep)) throw new Error('文件位置不正确，请重新选择')
+  for (let p = path; p !== ROOT; p = resolve(p, '..')) {
+    const stat = lstatSync(p, { throwIfNoEntry: false })
+    if (stat?.isSymbolicLink()) throw new Error('文件夹或文件指向了别处，请检查记录')
+  }
+  return path
+}
+
+export type FitRecord = {
+  findings: Finding[]; screen: number; checkedAt: number; shot: boolean; positions?: ChangePosition[][]
+  issues?: Issue[]; controls?: Control[]; settings?: string; delta?: FitComparison
+}
+/** 早期单页工具只保存了问题列表。 */
+export function savedFit(dir: string, data: <T>(path: string) => T | undefined) {
+  const result = data<FitRecord>(join(dir, 'result.json'))
+  if (result) return result
+  const findings = data<Finding[]>(join(dir, 'lab.json'))
+  return findings && { findings, screen: undefined, checkedAt: undefined, shot: !findings.some(f => f.rule === 'unstable_page') }
+}
+
 const ID = /^[a-z0-9][a-z0-9_-]{0,63}$/i
 const safe = (id: string) => { if (!ID.test(id)) throw new Error(`编号只能用字母、数字、- 和 _：${id}`); return id }
 const readJson = (p: string) => JSON.parse(readFileSync(p, 'utf8'))
@@ -69,6 +98,8 @@ export const caseDir = (id: string) => {
 }
 export const runsDir = (id: string) => join(ROOT, 'runs', safe(id))
 export const runDir = (caseId: string, runId: string) => join(runsDir(caseId), safe(runId))
+/** 原网页的检查不创建方案，也不占用任何合法的运行编号。 */
+export const fitDir = (id: string, run?: string) => run === undefined ? join(runsDir(id), '.fit') : join(runDir(id, run), 'fit')
 
 export function loadCase(id: string): Case {
   const p = join(caseDir(id), 'case.json')

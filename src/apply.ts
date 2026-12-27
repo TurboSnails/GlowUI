@@ -3,14 +3,20 @@
 import { execFile, spawnSync } from 'node:child_process'
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { dirname, join, relative } from 'node:path'
+import { basename, dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { runAgent } from './agents.ts'
 import { freePort, startDev, type Running } from './devserver.ts'
 import { applyPrompt } from './generate.ts'
+import { semanticFindings } from './controls.ts'
+import { pointerFindings } from './pointer.ts'
+import { auditFindings } from './audit.ts'
+import { linkFindings } from './link-comparison.ts'
+import { fieldFindings } from './form-comparison.ts'
 import { damaged } from './check.ts'
-import { compareWith, diffPng, glance, neighbours, target } from './pipeline.ts'
-import { designFile, designText, projectDir, saveProject, stale, type Applied, type Project } from './project.ts'
+import { loadReading } from './reading.ts'
+import { appliedReading, compareWith, diffPng, glance, neighbours, target } from './pipeline.ts'
+import { designFile, designText, evidenceDir, projectDir, projectSizes, saveProject, stale, type Applied, type AppliedPage, type AppliedSize, type Project } from './project.ts'
 import { loadRun } from './store.ts'
 
 const run = promisify(execFile)
@@ -82,11 +88,19 @@ export async function mergeApplied(p: Project): Promise<void> {
 }
 
 export async function apply(p: Project, o: { designMd?: boolean; say?: (s: string) => void } = {}): Promise<Applied> {
-  const say = o.say ?? (() => {}), pages = p.pages.map((x) => { if (!x.approved) throw new Error(`${x.path} 还没有通过`); return { ...x, approved: x.approved, changes: loadRun(x.case, x.approved).changes } })
+  const say = o.say ?? (() => {}), { checkedSize } = projectSizes(p)
+  const pages = p.pages.map(x => {
+    if (!x.approved) throw new Error(`${x.path} 还没有通过`)
+    const { changes, fit } = loadRun(x.case, x.approved)
+    return { ...x, approved: x.approved, changes, fit, reading: loadReading(x.case, x.approved) }
+  })
   const { top, dirty } = await gitState(p), holder = realpathSync(mkdtempSync(join(tmpdir(), 'glowui-work-'))), tree = join(holder, 'work'), sub = relative(realpathSync(top), p.root!)
   const root = join(tree, sub)
+  const previous = p.applied?.evidence ? evidenceDir(p) : null
+  const evidence = mkdtempSync(join(projectDir(p.id), 'applied-'))
+  let published = false
   // 中途退出也要把副本收掉，不在用户的仓库里留下登记。
-  const sweep = () => { rmSync(holder, { recursive: true, force: true }); spawnSync('git', ['worktree', 'prune'], { cwd: top }) }
+  const sweep = () => { if (!published) rmSync(evidence, { recursive: true, force: true }); rmSync(holder, { recursive: true, force: true }); spawnSync('git', ['worktree', 'prune'], { cwd: top }) }
   process.once('exit', sweep)
   // 用户起的开发服务器还占着原端口时，这里会换一个。
   let server: Running | null = null
@@ -113,24 +127,56 @@ export async function apply(p: Project, o: { designMd?: boolean; say?: (s: strin
 
     say('正在核对副本和设计稿的起点是否一致')
     let url = await start()
-    const goals = []
+    type Goal = Awaited<ReturnType<typeof target>>
+    const goals: { main: Goal; sizes: { info: AppliedSize; want?: Goal }[] }[] = []
     for (const x of pages) {
       const g = await target(x.case, url + x.path, x.changes)
       if (g.dead.length > x.changes.length * 0.1) throw new Error(`${x.path} 和出设计稿时不一样，${x.changes.length} 处改动里有 ${g.dead.length} 处对不上（例如 ${g.dead[0]}）。${dirty.length ? `项目有 ${dirty.length} 个文件没提交，副本里只有已提交的内容，请先提交再试` : '可能是代码或数据变了，请重新出一次设计稿'}`)
-      goals.push(g)
+      // 换尺寸后原本就可能使用另一套样式。和同尺寸的方案比，不套用主尺寸的原值。
+      const sizes: (typeof goals)[number]['sizes'] = []
+      for (const saved of x.fit ?? []) {
+        const size = checkedSize(saved.size)
+        const info: AppliedSize = { size: saved.size, preview: saved.findings, pixels: 0, diffs: [], accessibility: [] }
+        if (!size || !saved.shot || saved.findings.some(f => f.rule === 'unstable_page' || f.rule === 'too-wide')) {
+          sizes.push({ info: { ...info, skipped: '上次未能可靠检查这个尺寸，请重新检查设计稿' } })
+          continue
+        }
+        say(`正在还原 ${x.path} 的 ${saved.size} 设计稿`)
+        const want = await target(x.case, url + x.path, x.changes, size)
+        if (want.misfit) {
+          sizes.push({ info: { ...info, skipped: '改动前的页面在这个尺寸下布局已不完整' } })
+          continue
+        }
+        writeFileSync(join(evidence, `${x.case}.${saved.size}.expected.png`), want.png)
+        sizes.push({ info, want })
+      }
+      goals.push({ main: g, sizes })
     }
     // 公共组件会带动其他页面。从导航里找几个没列出的，改之前先留个底。
     const listed = new Set(p.pages.map((x) => x.path)), more = (await neighbours(pages[0]!.case, url + pages[0]!.path).catch(() => [])).filter((x) => !listed.has(x)).slice(0, 6)
     const others = (await Promise.all(more.map(async (path) => ({ path, before: await glance(pages[0]!.case, url + path) })))).filter((x) => x.before && !listed.has(x.before.at.replace(/^https?:\/\/[^/]+/, '')))
     await stop()
 
-    let result: { path: string; broken: string[]; diffs: string[]; pixels: number }[] = [], note = '', files: string[] = [], best = Infinity
+    type Compared = AppliedPage & { broken: string[]; repair: string[] }
+    let result: Compared[] = [], note = '', files: string[] = [], best = Infinity, bestBroken = Infinity, selected = 0
+    const restore = async (before: string) => {
+      if (!before) throw new Error('无法恢复上一轮修改，已停止提交')
+      await git(tree, 'reset', '--hard', '-q', 'HEAD')
+      await git(tree, 'clean', '-fdq', '-e', 'node_modules')
+      await git(tree, 'stash', 'apply', '--index', '-q', before)
+      files = lines(await git(tree, 'diff', '--cached', '--name-only'))
+    }
     for (let round = 1; round <= 3; round++) {
       const before = await git(tree, 'stash', 'create').catch(() => '')
       say(round === 1 ? '正在改源码' : `正在修正和设计稿不一致的地方（第 ${round} 轮）`)
-      const res = await runAgent({ agent: p.agent, model: p.model, editIn: tree, timeoutMs: 1_200_000, ...applyPrompt({ pages: pages.map((x) => ({ name: x.path, changes: x.changes })), design: designText(p), ...(round > 1 ? { diffs: result.flatMap((r) => [...r.broken, ...r.diffs].map((d) => `${r.path}：${d}`)).slice(0, 60) } : {}) }) })
+      const res = await runAgent({ agent: p.agent, model: p.model, editIn: tree, timeoutMs: 1_200_000, ...applyPrompt({ pages: pages.map((x) => ({ name: x.path, changes: x.changes })), design: designText(p), ...(round > 1 ? { diffs: result.flatMap((r) => [...r.broken, ...r.repair].map((d) => `${r.path}：${d}`)).slice(0, 60) } : {}) }) })
       writeFileSync(join(projectDir(p.id), `apply.${round}.log`), [`${Math.round(res.durationMs / 1000)} 秒，模型 ${res.model ?? '未确认'}`, res.stdout, res.stderr].join('\n---\n'))
-      if (!res.ok) { if (round > 1 && res.failure !== 'stopped') break; throw new Error(`[${res.failure}] ${res.error}`) }
+      if (!res.ok) {
+        if (!selected || res.failure === 'stopped') throw new Error(`[${res.failure}] ${res.error}`)
+        // 失败前可能已经改过文件。最终复查也要跑在已选中的那一版上。
+        await restore(before)
+        break
+      }
       await git(tree, 'add', '-A', '--', '.', ':(exclude,glob)**/node_modules/**')
       files = lines(await git(tree, 'diff', '--cached', '--name-only'))
       const wrong = [...files.filter((f) => PROTECTED.test(f)), ...lines(await git(tree, 'diff', '--cached', '--name-only', '--diff-filter=D'))]
@@ -144,39 +190,78 @@ export async function apply(p: Project, o: { designMd?: boolean; say?: (s: strin
       try {
         url = await start()
         for (const [i, x] of pages.entries()) {
-          const c = await compareWith(x.case, url + x.path, goals[i]!)
-          writeFileSync(join(projectDir(p.id), `${x.case}.applied.${round}.png`), c.png)
-          now.push({ path: x.path, broken: c.broken, diffs: c.diffs, pixels: c.pixels })
+          const goal = goals[i]!, path = url + x.path
+          const c = await compareWith(x.case, path, goal.main)
+          writeFileSync(join(holder, `${x.case}.${round}.png`), c.png)
+          const broken = [...c.broken], repair = [...c.diffs], sizes: AppliedSize[] = []
+          for (const { info, want } of goal.sizes) {
+            if (!want) { sizes.push(info); continue }
+            say(`正在核对 ${x.path} 的 ${info.size} 实际画面`)
+            const shot = await compareWith(x.case, path, want).catch(e => { throw new Error(`${info.size}：${e.message}`) })
+            writeFileSync(join(holder, `${x.case}.${info.size}.${round}.png`), shot.png)
+            sizes.push({ ...info, pixels: shot.pixels, diffs: shot.diffs, accessibility: shot.accessibility })
+            broken.push(...shot.broken.map(d => `${info.size}：${d}`))
+            repair.push(...shot.diffs.map(d => `${info.size}：${d}`))
+          }
+          now.push({ path: x.path, broken, repair, diffs: c.diffs, pixels: c.pixels, accessibility: c.accessibility, sizes })
         }
-      } catch (e) { now.length = 0; now.push(...pages.map((x) => ({ path: x.path, broken: [`改完后页面打不开：${(e as Error).message.split('\n').slice(0, 6).join(' ')}`], diffs: [], pixels: 1 }))) }
-      await stop()
-      const cost = now.reduce((n, r) => n + r.broken.length * 1000 + r.diffs.length, 0)
-      // 越修越差就退回上一轮。
-      if (cost >= best) { if (before) { await git(tree, 'reset', '--hard', '-q', 'HEAD'); await git(tree, 'stash', 'apply', '--index', '-q', before) } files = lines(await git(tree, 'diff', '--cached', '--name-only')); break }
-      best = cost; result = now; note = res.text.trim().slice(0, 2000)
-      for (const x of pages) { const f = join(projectDir(p.id), `${x.case}.applied.${round}.png`); if (existsSync(f)) copyFileSync(f, join(projectDir(p.id), `${x.case}.applied.png`)) }
-      if (cost === 0) break
-    }
-
-    // 其他页面用最终的代码再看一遍。
-    const touched: NonNullable<Applied['others']> = []
-    if (others.length && !result.some((r) => r.broken.length)) try {
-      say('正在查看没列出的页面有没有受影响')
-      url = await start()
-      for (const x of others) {
-        const now = await glance(pages[0]!.case, url + x.path), d = now && diffPng(x.before!.png, now.png)
-        if (!now || !d || d.ratio < 0.001) continue
-        const n = touched.push({ path: x.path, broken: damaged(x.before!.m, now.m), pixels: d.ratio }) - 1
-        writeFileSync(join(projectDir(p.id), `other-${n}.before.png`), x.before!.png); writeFileSync(join(projectDir(p.id), `other-${n}.after.png`), now.png)
+      } catch (e) {
+        // 页面没打开不能拿更少的差异条数赢过已核对的版本。
+        say('正在确认核对结果')
+        now.length = 0
+        now.push(...pages.map(x => ({ path: x.path, broken: [`改完后页面打不开：${(e as Error).message.split('\n').slice(0, 6).join(' ')}`], diffs: [], repair: [], pixels: 1 })))
       }
-    } finally { await stop() }
+      await stop()
+      const failures = now.some(r => !r.sizes) ? Infinity : now.reduce((n, r) => n + r.broken.length, 0)
+      const cost = now.reduce((n, r) => n + r.repair.length, 0)
+      // 先保证内容和布局完整，再比较外观差异。截图也跟随最终选中的轮次。
+      if (selected && (failures > bestBroken || (failures === bestBroken && cost >= best))) {
+        await restore(before)
+        break
+      }
+      selected = round; bestBroken = failures; best = cost; result = now; note = res.text.trim().slice(0, 2000)
+      if (!failures && !cost) break
+    }
 
     const patch = join(projectDir(p.id), 'applied.patch')
     writeFileSync(patch, await git(tree, 'diff', '--cached', '--binary') + '\n')
     const broken = result.flatMap((r) => r.broken.map((b) => `${r.path}：${b}`))
-    const far = result.filter((r) => r.pixels > 0.1 && r.diffs.length)
+    const far = result.flatMap(r => [r, ...(r.sizes ?? []).map(s => ({ ...s, path: r.path + ' ' + s.size }))]).filter(r => r.pixels > 0.1 && r.diffs.length)
     if (!broken.length && far.length) throw new Error(`改完的页面和设计稿差得太多，没有提交：${far.map((r) => `${r.path} 有 ${Math.round(r.pixels * 100)}% 的画面不同，例如 ${r.diffs[0]}`).join('；')}。改动留在 ${patch}，可以自己看看，或者再试一次`)
     if (broken.length) throw new Error(`改完后页面有问题，没有提交：${broken.slice(0, 4).join('；')}。改动留在 ${patch}，可以自己看看`)
+
+    for (const [i, x] of pages.entries()) {
+      copyFileSync(join(holder, `${x.case}.${selected}.png`), join(evidence, `${x.case}.applied.png`))
+      for (const item of result[i]!.sizes ?? []) if (!item.skipped) {
+        copyFileSync(join(holder, `${x.case}.${item.size}.${selected}.png`), join(evidence, `${x.case}.${item.size}.actual.png`))
+      }
+    }
+    // 阅读设置和导航里的其他页面只核对最终版本，不因人工确认项追加模型调用。
+    const touched: NonNullable<Applied['others']> = []
+    if (others.length || pages.some(x => x.reading)) try {
+      say('正在复查最终版本')
+      url = await start()
+      for (const [i, x] of pages.entries()) if (x.reading) {
+        const progress = (label: string) => say(`${x.path} · ${label}`)
+        try {
+          result[i]!.reading = await appliedReading(x.case, url + x.path, x.reading, join(evidence, x.case + '.reading'), progress)
+        } catch (e) {
+          progress('正在确认阅读检查结果')
+          result[i]!.readingError = (e as Error).message.split('\n')[0] || '页面未能稳定显示'
+        }
+      }
+      if (others.length) say('正在查看没列出的页面有没有受影响')
+      for (const x of others) {
+        const now = await glance(pages[0]!.case, url + x.path), d = now && diffPng(x.before!.png, now.png)
+        if (!now || !d) continue
+        // 选项变化、丢失无障碍名称都可能不改变像素。只提示人工核对，不因警告追加模型调用。
+        const behavior = [...fieldFindings(x.before!, now, 'project'), ...linkFindings(x.before!,now)].map(f => ({ ...f, level: 'warn' as const }))
+        const accessibility = [...behavior, ...auditFindings(now.audit, x.before!.audit), ...pointerFindings(now.pointer,x.before!.pointer), ...semanticFindings(x.before!.controls,now.controls)]
+        if (d.ratio < 0.001 && !accessibility.length) continue
+        const n = touched.push({ path: x.path, broken: damaged(x.before!.m, now.m), pixels: d.ratio, accessibility }) - 1
+        writeFileSync(join(evidence, `other-${n}.before.png`), x.before!.png); writeFileSync(join(evidence, `other-${n}.after.png`), now.png)
+      }
+    } finally { await stop() }
 
     if (o.designMd && !existsSync(join(root, 'DESIGN.md'))) { copyFileSync(designFile(p), join(root, 'DESIGN.md')); await git(tree, 'add', '--', join(sub, 'DESIGN.md')); files.push(join(sub, 'DESIGN.md')) }
     say('正在提交到新分支')
@@ -189,8 +274,10 @@ export async function apply(p: Project, o: { designMd?: boolean; say?: (s: strin
       // 不绕过项目自己的提交检查。
       throw new Error(`代码已改好并核对过，但没能提交（多半是项目的提交检查没通过）：${String((e as { stderr?: string }).stderr || (e as Error).message).trim().slice(-600)}\n改动保存在 ${patch}，可以在项目里用 git apply 取用`)
     }
-    p.applied = { branch, commit: await git(tree, 'rev-parse', 'HEAD'), approvals: Object.fromEntries(pages.map((x) => [x.case, x.approved])), at: new Date().toISOString(), files, note, pages: result.map(({ path, diffs, pixels }) => ({ path, diffs, pixels })), others: touched, shared: sub ? files.filter((f) => !f.startsWith(sub + '/')) : [] }
+    p.applied = { branch, evidence: basename(evidence), commit: await git(tree, 'rev-parse', 'HEAD'), approvals: Object.fromEntries(pages.map((x) => [x.case, x.approved])), at: new Date().toISOString(), files, note, pages: result.map(({ broken, repair, ...page }) => page), others: touched, shared: sub ? files.filter((f) => !f.startsWith(sub + '/')) : [] }
     saveProject(p)
+    published = true
+    if (previous) { try { rmSync(previous, { recursive: true, force: true }) } catch { /* 不影响已保存的新结果。 */ } }
     return p.applied
   } finally {
     await stop().catch(() => {})

@@ -1,0 +1,135 @@
+<style>
+.locate{display:block;margin:4px 0 8px;min-height:32px;font-size:13px;color:var(--text)}
+#issueDialog{width:fit-content;min-width:min(360px,94vw);max-width:94vw;max-height:94dvh;padding:14px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
+#issueDialog::backdrop{background:#10141bcc}
+#issueDialog div.issueBar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:8px}
+#issueDialog h2{margin:0 auto 0 0;font-size:16px}
+#issueDialog p{max-width:70ch}
+#issueDialog [hidden]{display:none!important}
+#issueDialog code{display:block;color:var(--muted);font-size:13px;max-width:70ch;margin:4px 0 12px;white-space:normal}
+#issueFrame{position:relative;margin:auto;width:fit-content;max-width:100%;overflow:hidden;border-radius:4px}
+#issueFrame img{transform-origin:0 0;display:block;margin:0;width:auto;height:auto;max-width:100%;max-height:60dvh;border:0}
+#issueDialog.with-description{width:min(94vw,550px)}
+#issueFrame.detail{width:min(100%,calc(58dvh * var(--ratio)));aspect-ratio:var(--ratio)}
+#issueFrame.detail img{position:absolute;inset:0 auto auto 0;width:var(--width);max-width:none;max-height:none}
+#issueFrame i{position:absolute;outline:3px solid #e0360d;outline-offset:1px;box-shadow:0 0 0 6px white,0 0 0 100vmax #10141b66;border:1px solid white;pointer-events:none}
+#issueRoute{display:grid}
+#issueRoute code{grid-area:1/1;min-width:0}
+#issueReserve{visibility:hidden}
+#issuePair{display:flex;gap:6px;margin-top:10px}
+#issuePair button{font:inherit;min-height:36px;flex:1;min-width:0;border-radius:6px;padding:4px 6px;background:transparent;color:var(--text);border:1px solid var(--line)}
+#issuePair .extent{display:block;font-size:17px;line-height:1.35;font-weight:600;font-variant-numeric:tabular-nums}
+#issuePair button[aria-pressed=true]{background:var(--text);color:var(--panel);border-color:transparent;box-shadow:none}
+#issueFrame i:is([data-pointer=hint],[data-pointer=blocker],[data-pointer=ancestor],[data-pointer=hit]){outline-color:#1268be;outline-style:dashed}
+#issueFrame i[data-pointer=hit]{border:0;outline:2px dashed #1268be;outline-offset:3px}
+@media(forced-colors:active){#issuePair button[aria-pressed=true]{border-color:Highlight}#issueFrame i{outline:4px dashed Highlight}}
+</style>
+<dialog id="issueDialog" aria-labelledby="issueTitle" aria-describedby="issueMessage">
+  <div class="issueBar"><h2 id="issueTitle">问题位置</h2><button type="button" id="issueZoom" aria-controls="issueFrame">查看局部</button><button type="button" id="issueNext">下一处</button><button type="button" id="issueClose" autofocus>关闭</button></div>
+  <p id="issueMessage"></p>
+  <div id="issuePair" role="group" aria-label="选择查看对象" hidden>
+    <button type="button">被挡控件</button><button type="button">拦截元素</button>
+  </div>
+  <div id="issueRoute"><code id="issuePath" role="status"></code><code id="issueReserve" aria-hidden="true"></code></div>
+  <div id="issueFrame"><img alt="标有问题位置的方案截图"><i aria-hidden="true"></i></div>
+  <code id="issueOther" hidden></code>
+</dialog>
+<script>
+// 三个页面共用同一个定位窗口。只使用当前方案的截图，不重新打开被检查的网站。
+function locateIssue(finding, source) {
+  const places = finding.locations?.filter(p => p.box)
+  const names = /* locationLabels */
+  const kind = p => p.annotation || p.pointer
+  const caption = p => kind(p) ? names[kind(p)] + '　' : ''
+  if (!places?.length || !source) {
+    const paths = finding.locations?.filter(p => p.path).map(p => caption(p) + p.path)
+    return paths?.length ? el('code', {style:'display:block;font-size:13px;white-space:normal'}, paths.join('、')) : null
+  }
+  const original = places[0].source === 'normal', previous = places[0].source === 'previous'
+  const neighbor = places[0].neighbor ? parseInt(places[0].neighbor,10) + 'px' : ''
+  const ignored = places[0].pointer === 'ignored'
+  const narrow = places[0].pointer === 'surface' && places[1]?.pointer === 'hit'
+  const description = places[0].annotation === 'described' && places[1]?.annotation==='hint'
+  const pair = (description && places.length===2) || narrow || (ignored ? places[1]?.pointer === 'ancestor' : places[0].pointer === 'target' && places[1]?.pointer === 'blocker')
+  const label = description ? '查看原说明' : narrow ? '查看点击范围' : ignored ? '查看控件位置' : pair ? '查看拦截位置' : neighbor ? '查看 ' + neighbor + ' 位置' : previous ? '查看对照位置' : original ? '查看原位置' : '查看位置'
+  const open = () => {
+    const dialog = $('issueDialog'), image = dialog.querySelector('img'), marker = dialog.querySelector('i')
+    const next = $('issueNext'), group = $('issuePair')
+    const zoom = $('issueZoom')
+    const frame=$('issueFrame')
+    dialog.classList.toggle('with-description',description)
+    frame.classList.remove('detail')
+    let local = description, crop
+    group.hidden = !pair
+    const size = narrow && finding.hitArea
+    if (pair) Array.from(group.children).forEach((button,k) => {
+      button.textContent = names[kind(places[k])]
+      if (size) {
+        const d=k===0?size.target:size.hit
+        const extent=document.createElement('span')
+        extent.className='extent'
+        extent.textContent=(k===0?'':'约 ')+d.width+'×'+d.height
+        button.append(extent)
+      }
+    })
+    const showAt = i => {
+      const { path, box } = places[i]
+      marker.dataset.pointer = kind(places[i]) || ''
+      if (pair) Array.from(group.children).forEach((button,k) => {
+        button.setAttribute('aria-pressed', String(k === i))
+        button.onclick = () => showAt(k)
+      })
+      // 另一条路径也参与排版，切换对象时保持截图和按钮的位置。
+      const alternate = pair ? places[1-i] : description ? places.reduce((a,b)=>a.path.length>b.path.length?a:b) : null
+      $('issueReserve').textContent = alternate ? caption(alternate) + alternate.path : ''
+      const col = Math.floor((box.x + box.w / 2) * 0.03), row = Math.floor((box.y + box.h / 2) * 0.03)
+      image.alt = (caption(places[i]).trim() || '问题') + '位于截图' + ['左上方','上方','右上方','左侧','中央','右侧','左下方','下方','右下方'][3 * row + col]
+      const number = description && !pair && i ? i+'/'+(places.length-1)+'　' : ''
+      $('issuePath').textContent = (kind(places[i]) ? caption(places[i])+number : places.length > 1 ? '示例 ' + (i + 1) + '/' + places.length + '　' : '') + path
+      // 图片和标记采用同一百分比坐标。仅缩放图像，保留标记线条粗细与弹窗位置。
+      // 核对同一控件的外观和命中位置时固定画面，避免小图标周围的文字被裁掉。
+      const focus = narrow && Math.max(places[0].box.w,places[0].box.h)<65 ? places[0].box : box
+      const span = Math.min(100,Math.max(30,focus.w+10,focus.h+10))
+      zoom.disabled=crop ? crop.w===100 && crop.h===100 : span===100
+      if (zoom.disabled && (!description || crop)) local=false
+      zoom.textContent=local?'返回全图':'查看局部'
+      zoom.onclick=()=>{ local=!local; showAt(i) }
+      // 说明通常紧邻宽输入框。两者共用一块取景区域，保留上下文并充分利用手机宽度。
+      const detail=local && crop
+      frame.classList.toggle('detail',!!detail)
+      const start=center=>Math.max(0,Math.min(100-span,center-span/2))
+      const {x,y,w,h}=detail || (local ? {x:start(focus.x+focus.w/2),y:start(focus.y+focus.h/2),w:span,h:span} : {x:0,y:0,w:100,h:100})
+      if (detail) {
+        frame.style.setProperty('--ratio',String(w*image.naturalWidth/(h*image.naturalHeight)))
+        frame.style.setProperty('--width',10000/w+'%')
+      }
+      image.style.transform=local?`scale(${detail?1:100/w}) translate(${-x}%,${-y}%)`:''
+      Object.assign(marker.style,{left:(box.x-x)*100/w+'%',top:(box.y-y)*100/h+'%',width:box.w*100/w+'%',height:box.h*100/h+'%'})
+      next.onclick = () => showAt((i + 1) % places.length)
+    }
+    const controlTitle = { 'control-description':'核对读屏说明', 'control-description-variable':'读屏说明不稳定', 'control-description-unavailable':'未能读取说明', 'control-name':'无障碍名称变化', 'control-role':'控件角色变化', 'control-variable':'控件信息不稳定' }[finding.rule]
+    $('issueTitle').textContent = controlTitle || (narrow ? '可点击区域偏小' : ignored ? '控件未接收点击' : pair ? '点击被拦截' : neighbor ? neighbor + ' 截图中的位置' : previous ? '对照截图中的位置' : original ? '原字号时的位置' : '问题位置')
+    $('issueMessage').textContent = size
+      ? (size.center?'中心能命中。':'中心未命中。')+(size.kind==='edge'?'请检查遮住控件的浮层。':'请检查控件和子元素的 pointer-events。')+'尺寸以 CSS 像素计。'
+      : finding.message
+    const other = finding.locations.filter(p => !p.box && p.path)
+    $('issueOther').hidden = !other.length
+    $('issueOther').textContent = '截图中无法标出的位置　' + other.map(p => caption(p) + p.path).join('、')
+    $('issueClose').onclick = () => dialog.close()
+    next.hidden = pair || places.length < 2
+    marker.hidden = true
+    image.onload = () => {
+      if (description) {
+        crop=changeCrop(places.map(p=>p.box),image.naturalWidth/image.naturalHeight,1.17)
+        showAt(0)
+      }
+      marker.hidden = false
+    }
+    image.onerror = () => { zoom.disabled=true; image.alt = '截图不可用，请按上方路径检查' }
+    image.src = source()
+    showAt(0)
+    dialog.showModal()
+  }
+  return el('button', { type:'button', className:'locate', onclick:open, 'aria-haspopup':'dialog', 'aria-label':label + '，' + finding.message }, label)
+}
+</script>

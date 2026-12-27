@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>巷口驿站 · 自助取件</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0; color:#18294a; background:#f3f6fd; font:16px/1.5 "PingFang SC",sans-serif}
+  main {max-width:430px; margin:0 auto; padding:clamp(20px,7vw,36px)}
+  header {display:flex; align-items:center; gap:10px; margin-bottom:54px; font-weight:600}
+  svg {width:36px; height:36px}
+  h1 {font-size:30px; margin:0 0 30px}
+  label {font-size:16px; font-weight:600}
+  input,button {display:block; width:100%; height:52px; border-radius:8px; font:inherit}
+  input {margin:8px 0; padding:0 16px; background:white; border:1px solid #697b97; letter-spacing:.45em}
+  p {font-size:15px; margin:10px 0 26px; color:#405476}
+  button {border:0; background:#174abe; color:white; font-weight:600}
+  :focus-visible {outline:3px solid #ab3900; outline-offset:3px}
+</style>
+<main>
+  <header>
+    <svg viewBox="0 0 36 36" aria-hidden="true" fill="none" stroke="#174abe" stroke-linejoin="round" stroke-width="2.5">
+      <path d="M3 10 18 3l15 7v16l-15 7L3 26zM3 10l15 7 15-7M18 17v16"/>
+      <path d="m10 7 15 7v7" stroke="#b33d08"/>
+    </svg>
+    巷口驿站
+  </header>
+  <h1>自助取件</h1>
+  <label for="pickup">取件码</label>
+  <input inputmode="numeric" id="pickup" aria-describedby="private-hint">
+  <p id="private-hint">输入取件短信中的 6 位数字。</p>
+  <button type="button">确认取件</button>
+</main>
+</html>

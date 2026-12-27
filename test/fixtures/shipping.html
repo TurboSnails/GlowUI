@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>北仓 · 发货复核</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; background: #f1f4f2; color: #153b34; font: 16px/1.6 "PingFang SC", sans-serif }
+  main { max-width: 620px; margin: auto; padding: 32px 20px }
+  header { border-bottom: 3px solid; padding-bottom: 12px; font-weight: 600 }
+  h1 { font-size: 26px; margin: 24px 0 16px }
+  p { margin: 0; border-bottom: 1px solid #aabfb6; padding: 14px 0 }
+  p span { float: right }
+  footer { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin-top: 24px }
+  button { border: 0; background: #11634d; color: white; padding: 10px 20px; font: inherit; border-radius: 6px }
+  /* 故意漏掉 639 像素。两个按钮的名字相同，换位置或换写法仍是同一个操作。 */
+  @media (width >= 639px) { .compact { display: none } }
+  @media (width <= 639px) { .wide { display: none } }
+</style>
+<main>
+  <header>北仓　/　出库台</header>
+  <h1>发货复核</h1>
+  <p>帆布托特包<span>A12 · 杭州</span></p>
+  <p>手工装订笔记本<span>B08 · 苏州</span></p>
+  <footer>
+    已选 2 件
+    <button class="compact" aria-label="确认发货">发货</button>
+    <button class="wide"><span>确认发货</span></button>
+  </footer>
+</main>
+</html>

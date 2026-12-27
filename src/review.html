@@ -50,7 +50,8 @@ h2{font-size:14px;font-weight:600;margin-bottom:8px}
 .finding b{font-weight:600;margin-right:6px}
 .fail b{color:var(--bad)}.warn b{color:var(--accent)}.pass b{color:var(--ok)}
 .region{color:var(--muted);font-size:12px;margin:10px 0 2px}
-.change{display:grid;grid-template-columns:20px 1fr;gap:2px 8px;padding:6px;border-radius:6px;cursor:pointer}
+.change-row{display:flex;gap:4px;align-items:flex-start}
+.change{flex:1;min-width:0;display:grid;grid-template-columns:20px minmax(0,1fr);gap:2px 8px;padding:6px;border-radius:6px;cursor:pointer}
 .change:hover{background:var(--hover)}
 .change input{margin:4px 0 0;accent-color:var(--accent)}
 .change code{font:12px/1.5 ui-monospace,Menlo,monospace;overflow-wrap:anywhere}
@@ -84,6 +85,7 @@ textarea{width:100%;min-height:64px;padding:8px;border:1px solid var(--line);bor
 </header>
 <main class="work"><div class="tabs" id="tabs" role="tablist" aria-label="方案"></div><div class="stage" id="stage" tabindex="0" role="region" aria-label="画面对比"></div></main>
 <aside id="side" aria-label="检查与评分"></aside>
+<!-- inspection tools -->
 <script>
 const VIEWS = [['side', '并排'], ['flip', '原位切换'], ['wipe', '滑动'], ['diff', '差异']]
 const ZOOMS = [[.75, '75%'], [1, '100%'], [1.5, '150%'], [2, '200%']]
@@ -128,15 +130,15 @@ function side() {
   if (!c) return box.replaceChildren(el('p', { className: 'note' }, '生成方案后，这里显示检查结果、改动和评分。'))
   const out = [], fails = c.findings.filter((f) => f.level === 'fail')
   out.push(el('section', {}, el('h2', {}, fails.length ? '已淘汰，不能采用' : '通过硬性检查'),
-    ...c.findings.map((f) => el('p', { className: `finding ${f.level}` }, el('b', {}, f.level === 'fail' ? '不通过' : '待确认'), f.message)),
+    ...c.findings.map((f) => el('p', { className: `finding ${f.level}` }, el('b', {}, f.level === 'fail' ? '不通过' : '待确认'), f.message, locateIssue(f, () => src(f.locations?.[0]?.source==='previous' ? 'before' : 'after')))),
     !c.findings.length && el('p', { className: 'finding pass' }, el('b', {}, '✓'), '文字、图片和顺序与原版一致，没有新增裁切或重叠，位移在允许范围内')))
   if (c.changes.length) {
     const picked = (S.picks[c.key] ??= new Set()), list = el('section', {}, el('h2', {}, `${c.changes.length} 处改动`), el('p', { className: 'note' }, '勾选喜欢的改动，可跨方案组合成新版本。'))
     let region = null
     for (const x of c.changes) {
       if (x.region !== region) list.append(el('p', { className: 'region' }, region = x.region))
-      list.append(el('label', { className: 'change' }, el('input', { type: 'checkbox', checked: picked.has(x.index), onchange: (e) => { e.target.checked ? picked.add(x.index) : picked.delete(x.index); mergeBar() } }),
-        el('span', { className: 'name', title: x.label }, x.label), el('p', {}, el('code', {}, `${x.property}: `, swatch(x.from), x.from, ' → ', swatch(x.value), x.value)), x.reason && el('p', {}, x.reason)))
+      list.append(el('div',{className:'change-row'},el('label', { className: 'change' }, el('input', { type: 'checkbox', checked: picked.has(x.index), onchange: (e) => { e.target.checked ? picked.add(x.index) : picked.delete(x.index); mergeBar() } }),
+        el('span', { className: 'name', title: x.label }, x.label), el('p', {}, el('code', {}, `${x.property}: `, swatch(x.from), x.from, ' → ', swatch(x.value), x.value)), x.reason && el('p', {}, x.reason)), viewChange(x,x.index,src)))
     }
     out.push(list, el('section', { id: 'merge' }))
   }
@@ -180,6 +182,7 @@ function chrome() {
 }
 function render(all = true) { chrome(); stage(); if (all) side() }
 addEventListener('keydown', (e) => {
+  if (document.querySelector('dialog[open]')) return
   if (/^(INPUT|TEXTAREA|BUTTON)$/.test(e.target.tagName) && !(e.key === ' ' && e.target.tagName === 'BUTTON' && S.view === 'flip' && e.target.closest('.seg'))) return
   if (e.key === ' ') { e.preventDefault(); if (S.view !== 'flip') S.view = 'flip'; else S.original = !S.original; render(false) }
   if (e.target.id === 'stage') return // 方向键留给预览区滚动

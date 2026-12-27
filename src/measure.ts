@@ -1,5 +1,10 @@
 // 从真实渲染结果取数：可见文字、图片、几何和样式。检查与提示词都基于这份数据，不做 HTML 关键词统计。
+import type { ComparedLink, Destination } from './link-comparison.ts'
+import { ariaOptions } from './aria-options.ts'
+import type { Binding, Submission } from './form-submission.ts'
+import type { Choice } from './select-options.ts'
 import type { Page } from 'playwright-core'
+import { pauseTransitions } from './browser.ts'
 
 export const STYLE_PROPS = [
   'font-size', 'font-weight', 'line-height', 'letter-spacing', 'color', 'opacity',
@@ -17,6 +22,11 @@ export type Node = {
   /** 渲染顺序编号，仅在同一份测量里有效。 */
   ref: string
   selector: string
+  /** 阅读检查使用不含 ID 的结构路径，用于把标注对应到当前元素。 */
+  structure?: string
+  control?: boolean
+  /** 仅记录结构路径。空数组也可能有 aria-description 或 title 提供的说明。 */
+  descriptionTargets?: string[]
   tag: string
   /** 最近的语义区域，仅用于分组展示。 */
   region: string
@@ -29,6 +39,8 @@ export type Node = {
   /** SVG 用到 currentColor，文字颜色会改变图标外观。 */
   usesColor: boolean
   rect: Rect
+  /** 只有元素被滚动区或祖先容器部分裁切时才记录可见部分。 */
+  shownRect?: Rect
   /** 没有被滚动区或裁切容器完全挡住。 */
   seen: boolean
   /** 固定或吸附在屏幕上，不随内容滚动。 */
@@ -39,6 +51,8 @@ export type Node = {
   shownText: Rect | null
   /** 文字被自身或祖先裁切的像素数，取最大方向。 */
   clipped: number
+  /** 阅读检查中，同一元素连续两行的文字框明显互相侵入。 */
+  tightLines?: boolean
   /** 文字下方最近的不透明纯色；遇到图片或渐变时为 null，不猜。 */
   backdrop: string | null
   style: Record<string, string>
@@ -82,24 +96,44 @@ export async function scrollPage(page: Page, y: number): Promise<number> {
   }, [y, MAIN] as const)
 }
 
-export async function measure(page: Page): Promise<Measurement> {
+// 只在文件对照或改源码核对期间持有。原文不进入比较用的 Measurement 或检查提示。
+export type ComparedField = {
+  index:number; type:string; value:string; checked?:boolean; extra?:Rect[]
+  options?:Choice[]; selection?:string; incomplete?:'missing'|'loading'|'empty'|'partial'
+  disabled?:boolean; writable?:boolean; required?:boolean; multiple?:boolean
+}
+
+export async function measure(page: Page, forReading = false, withPaths = false): Promise<Measurement> {
+  return (await measurePage(page,forReading,withPaths)).m
+}
+
+export function measureComparison(page:Page) {
+  return measurePage(page,false,true,'file')
+}
+
+export type ComparedPage = {m:Measurement; fields:ComparedField[]; submission:Submission; links:ComparedLink[]}
+export async function measurePage(page:Page,forReading:boolean,withPaths:boolean,mode?:'file'|'project'|'links'):Promise<ComparedPage> {
   // 过渡动画没走完时读到的是旧值，会把生效的改动误判为没生效。
-  await page.addStyleTag({ content: '*,*::before,*::after{transition:none!important}' })
+  await pauseTransitions(page)
   await markScroller(page)
   // 淡入动画的第一帧是全透明的，这时测量会以为内容不见了。与截图的处理一致：有终点的走到终点，无限循环的回到静止状态。
   await page.evaluate(() => {
     for (const a of document.getAnimations()) if (a.timeline instanceof DocumentTimeline) try { if (a.effect!.getComputedTiming().endTime === Infinity) a.cancel(); else a.finish() } catch { /* 倒放或停住的动画不能直接结束 */ }
   })
-  return page.evaluate(([props, mainAttr]: readonly [readonly string[], string]) => {
+  const widgets=mode && mode!=='links' ? await page.evaluateHandle(ariaOptions) : null
+  return page.evaluate(([props, mainAttr, reading, paths, capture, aria]: readonly [readonly string[], string, boolean, boolean, 'file'|'project'|'links'|undefined, ReturnType<typeof ariaOptions>|null]) => {
+    const comparing = capture==='links' ? undefined : capture
     const main = document.querySelector(`[${mainAttr}]`), down = scrollY + (main?.scrollTop ?? 0)
     const round = (n: number) => Math.round(n * 10) / 10
-    const box = (r: DOMRect) => ({ x: round(r.x + scrollX), y: round(r.y + down), w: round(r.width), h: round(r.height) })
+    // 文件对照的遮盖和定位以截图左沿为零点，冻结网页可能恢复了横向滚动位置。
+    const leftOffset = comparing==='file' ? 0 : scrollX
+    const box = (r: DOMRect) => ({ x: round(r.x + leftOffset), y: round(r.y + down), w: round(r.width), h: round(r.height) })
     // 框架自动生成的 id（如 React 的 _r_p_、rc-tabs-3）每次加载都会变，只用纯单词的 id。
     const stableId = (id: string) => /^[a-z]+([-_][a-z]+)*$/i.test(id) && id.length > 1
-    const selectorOf = (el: Element): string => {
+    const selectorOf = (el: Element, structural = reading): string => {
       const parts: string[] = []
       for (let e: Element | null = el; e && e !== document.documentElement; e = e.parentElement) {
-        if (stableId(e.id) && document.querySelectorAll('#' + CSS.escape(e.id)).length === 1) { parts.unshift('#' + CSS.escape(e.id)); break }
+        if (!structural && stableId(e.id) && document.querySelectorAll('#' + CSS.escape(e.id)).length === 1) { parts.unshift('#' + CSS.escape(e.id)); break }
         const tag = e.tagName.toLowerCase()
         const same = e.parentElement ? [...e.parentElement.children].filter((c) => c.tagName === e!.tagName) : [e]
         parts.unshift(same.length > 1 ? `${tag}:nth-of-type(${same.indexOf(e) + 1})` : tag)
@@ -178,18 +212,148 @@ export async function measure(page: Page): Promise<Measurement> {
       known.set(c, out)
       return out
     })
-    const nodes: any[] = []
+    const nodes: any[] = [], fields:ComparedField[] = []
+    const owners = new Map((comparing ? [...document.querySelectorAll('form')] : []).map((form,i)=>[form,i]))
+    // 表单可能有名为 id、method 的字段。读取原生属性避免被同名控件覆盖。
+    const attr = (form:HTMLFormElement,key:string) => Element.prototype.getAttribute.call(form,key)
+    const submission:Submission = { forms:[...owners.keys()].map(form=>attr(form,'id') ?? ''), bindings:[] }
+    const sequence = new Map<number,{fields:number;buttons:number}>()
+    function recordBinding(el:Element,index:number) {
+      if (!(el instanceof HTMLInputElement || el instanceof HTMLSelectElement || el instanceof HTMLTextAreaElement || el instanceof HTMLButtonElement)) return
+      const form=el.form, owner=form && owners.get(form)
+      if (!form || owner==null || el.type==='button') return
+      const kind=el.type==='submit' || el.type==='image' || el.type==='reset' ? el.type : 'field'
+      const counts=sequence.get(owner) ?? {fields:0,buttons:0}
+      const ordinal=kind==='field' ? ++counts.fields : ++counts.buttons
+      sequence.set(owner,counts)
+      const entry:Binding={index,owner,ordinal,kind,name:kind==='reset'?'':el.name,disabled:el.matches(':disabled')}
+      // 只读 DOM。new FormData(form) 会运行应用的 formdata 监听器。
+      if ((kind==='submit' || kind==='image') && (el instanceof HTMLInputElement || el instanceof HTMLButtonElement)) {
+        if (kind==='submit' && el.name) entry.value=el.value
+        const method=(el.getAttribute('formmethod') ?? attr(form,'method'))?.toLowerCase()
+        entry.method=method==='post'?'POST':method==='dialog'?'DIALOG':'GET'
+        entry.skipValidation=el.formNoValidate || attr(form,'novalidate')!==null
+      }
+      submission.bindings.push(entry)
+    }
+    const links:ComparedLink[]=[]
+    let ordinal=0, base=document.baseURI
+    // 静态页面的 CSP 禁止 base 改写素材请求。只在内存中解析作者为链接指定的基准地址。
+    if (capture && capture!=='project') {
+      const declared=document.querySelector('base[href]')?.getAttribute('href')
+      if (declared) try {
+        const url=new URL(declared,location.href)
+        if (!['javascript:','data:'].includes(url.protocol)) base=url.href
+      } catch { /* 无效基准按页面地址解析 */ }
+    }
+    const defaultTarget=capture && document.querySelector('base[target]')?.getAttribute('target')
+    function destination(el:HTMLAnchorElement):Destination|null {
+      const raw=el.getAttribute('href')
+      if (raw===null) return null
+      const target=el.getAttribute('target') ?? defaultTarget ?? ''
+      const open=/^_(self|blank|parent|top)$/i.test(target)?target.toLowerCase():target || '_self'
+      const download=el.getAttribute('download')
+      try {
+        const url=new URL(raw,base)
+        // 各轮开发服务器端口可能不同，站内链接只需比较相对本站的目标。
+        const origin=url.origin===location.origin?'':url.origin==='null'?url.protocol:url.origin
+        const site=JSON.stringify([origin,url.username,url.password])
+        // URL.hash 和 URL.search 会丢掉空的分隔符。href="#" 和 href="" 的导航行为不同。
+        const pageURL=url.href.split('#',1)[0]!, hash=url.href.slice(pageURL.length)
+        const query=pageURL.includes('?') ? pageURL.slice(pageURL.indexOf('?')) : ''
+        let anchored=false
+        if (hash && pageURL===location.href.split('#',1)[0]) {
+          let id=hash.slice(1).split(':~:')[0]!
+          try { id=decodeURIComponent(id) } catch { /* 保留字面值 */ }
+          anchored=!!id && (id.toLowerCase()==='top' || !!document.getElementById(id) || [...document.getElementsByName(id)].some(n=>n instanceof HTMLAnchorElement))
+        }
+        return {site,path:url.pathname,query,hash,target:open,download,anchored}
+      } catch { return {site:'invalid',path:raw,query:'',hash:'',target:open,download,anchored:false} }
+    }
+    const editors = new Set<HTMLElement>()
     for (const el of document.body.querySelectorAll('*')) {
+      if (aria && el.parentElement && aria.protectedRoots.has(el.parentElement)) aria.protectedRoots.add(el)
       if (['SCRIPT', 'STYLE', 'LINK', 'META', 'TITLE', 'TEMPLATE', 'NOSCRIPT'].includes(el.tagName)) continue
       if (el instanceof SVGElement && el.ownerSVGElement) continue
       const r = el.getBoundingClientRect()
       if (!r.width || !r.height || !el.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue
       const s = getComputedStyle(el)
       let own = el instanceof HTMLTextAreaElement ? [] : [...el.childNodes].filter((n) => n.nodeType === 3 && n.textContent!.trim())
-      const field = el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value || el.placeholder : ''
+      if (capture && el instanceof HTMLAnchorElement) {
+        const to=destination(el)
+        links.push({index:nodes.length,ordinal:to?++ordinal:0,to})
+      }
+      const input = el instanceof HTMLInputElement
+      const password = input && el.type==='password'
+      const field = input || el instanceof HTMLTextAreaElement ? el.value || el.placeholder : ''
+      let protectedText = password ? (el.value ? '密码框' : el.placeholder) : undefined
+      if (comparing) {
+        const index = nodes.length
+        recordBinding(el,index)
+        const widget=aria?.fields.get(el)
+        if (widget) {
+          const {areas,...data}=widget
+          fields.push({index,...data,extra:areas.map(box)})
+          protectedText='自定义选择框'
+        } else if (aria?.protectedRoots.has(el)) {
+          protectedText=''
+        } else if (input && !['button','reset','submit','image'].includes(el.type)) {
+          const toggle = el.type==='radio' || el.type==='checkbox'
+          fields.push({index,type:el.type,value:JSON.stringify([el.value,el.value ? '' : el.placeholder]),...(toggle ? {checked:el.checked} : {})})
+          protectedText = toggle ? '选项' : password ? '密码框' : '输入框'
+        } else if (el instanceof HTMLTextAreaElement) {
+          fields.push({index,type:'textarea',value:JSON.stringify([el.value,el.value ? '' : el.placeholder])})
+          protectedText = '多行输入框'
+        } else if (el instanceof HTMLSelectElement) {
+          // 原生下拉框未展开时，选项通常没有布局框。读取浏览器实际解析的列表和分组。
+          const options=[...el.options].map(o=>{
+            const group=o.closest('optgroup')
+            return {
+              value:o.value, label:o.label || o.text, group:group?.label ?? null,
+              disabled:o.matches(':disabled'),
+              hidden:getComputedStyle(o).display==='none' || (!!group && getComputedStyle(group).display==='none'),
+            }
+          })
+          fields.push({index,type:'select',options,value:JSON.stringify([...el.selectedOptions].map(o=>[o.value,o.label]))})
+          protectedText = '选择框'
+        } else if (el.closest('select')) {
+          protectedText = '选项'
+        } else if (el.closest('[contenteditable]:not([contenteditable="false" i])')) {
+          let root = el instanceof HTMLElement ? el : el.parentElement!
+          while (root.parentElement?.isContentEditable) root = root.parentElement
+          if (!editors.has(root)) {
+            editors.add(root)
+            // 子节点可能溢出编辑框，或在 display:contents 下自己排版。
+            const range = document.createRange()
+            range.selectNodeContents(root)
+            const extra = [...range.getClientRects()].map(box)
+            fields.push({index,type:'editable',value:root.innerText,extra})
+          }
+          protectedText = '编辑区'
+        }
+        const current = fields.at(-1)
+        if (!widget && current?.index===index && (input || el instanceof HTMLTextAreaElement || el instanceof HTMLSelectElement)) {
+          // 浏览器决定 readonly、required 和禁用的实际效果，包括来自 fieldset 的禁用。
+          current.disabled = el.matches(':disabled')
+          current.writable = el.matches(':read-write')
+          current.required = el.willValidate && el.matches(':required')
+          current.multiple = (el instanceof HTMLSelectElement || (input && ['file','email'].includes(el.type))) && el.multiple
+        }
+      }
       const clips = clipsOf(el)
       const seen = clips.every(({ o, b }) => (o.overflowX === 'visible' || (r.right > b.left + 1 && r.left < b.right - 1)) && (o.overflowY === 'visible' || (r.bottom > b.top + 1 && r.top < b.bottom - 1)))
+      let shownRect
+      if (seen && clips.length) {
+        let {left,top,right,bottom} = r
+        for (const {o,b} of clips) {
+          if (o.overflowX !== 'visible') { left = Math.max(left,b.left); right = Math.min(right,b.right) }
+          if (o.overflowY !== 'visible') { top = Math.max(top,b.top); bottom = Math.min(bottom,b.bottom) }
+        }
+        if (left !== r.left || top !== r.top || right !== r.right || bottom !== r.bottom)
+          shownRect = box(new DOMRect(left,top,Math.max(0,right-left),Math.max(0,bottom-top)))
+      }
       let textRect: DOMRect | null = null, shownText: DOMRect | null = null, clipped = 0
+      let tightLines = false
       if (own.length && el.shadowRoot) { const r = document.createRange(); r.setStartBefore(own[0]!); r.setEndAfter(own.at(-1)!); if (!r.getBoundingClientRect().width) own = [] }
       if (own.length) {
         const range = document.createRange()
@@ -204,26 +368,50 @@ export async function measure(page: Page): Promise<Measurement> {
           if (/hidden|clip/.test(o.overflowX)) clipped = Math.max(clipped, textRect.right - b.right, b.left - textRect.left)
           if (/hidden|clip/.test(o.overflowY)) clipped = Math.max(clipped, textRect.bottom - b.bottom, b.top - textRect.top)
         }
+        // 只比较文字自身的行框，忽略同一行中并排的片段和嵌入元素。
+        if (reading && s.writingMode === 'horizontal-tb') {
+          let prev: DOMRect | undefined
+          for (const part of own) {
+            range.selectNodeContents(part)
+            for (const line of range.getClientRects()) {
+              if (!line.width || !line.height) continue
+              const dy = prev ? line.top - prev.top : 0
+              if (prev && dy > 1 && dy < Math.min(prev.height, line.height) * 0.7 &&
+                  Math.min(prev.right, line.right) - Math.max(prev.left, line.left) > 1) tightLines = true
+              prev = line
+            }
+          }
+        }
         if (x1 > x0 && y1 > y0) shownText = new DOMRect(x0, y0, x1 - x0, y1 - y0)
       }
       const before = pseudo(el, '::before'), after = pseudo(el, '::after')
       const isImg = el instanceof HTMLImageElement
-      const about = [el, el.parentElement, el.parentElement?.parentElement].map((e) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim()).find(Boolean)
+      const about = comparing ? undefined : [el, el.parentElement, el.parentElement?.parentElement].map((e) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim()).find(Boolean)
       const bg = s.backgroundImage.match(/url\("?([^")]+)/)?.[1] ?? null
+      // 项目核对仍用原选择器匹配已通过的 CSS，提示里的控件路径另取 structure。
+      const selector = selectorOf(el,reading || (comparing==='file' && protectedText!==undefined))
+      const control = paths && el.matches('button,a[href],input,select,textarea,[role]')
+      const descriptionTargets = control && el.matches('[aria-describedby],[aria-description],[title]')
+        ? [...new Set((el.getAttribute('aria-describedby') ?? '').split(/\s+/).filter(Boolean))]
+          .map(id=>document.getElementById(id)).filter(e=>!!e && e!==el && document.body.contains(e)).map(e=>selectorOf(e!,true))
+        : undefined
       nodes.push({
-        ref: 'e' + nodes.length, selector: selectorOf(el), tag: el.tagName.toLowerCase(),
+        ...(paths && selector.startsWith('#') ? { structure: selectorOf(el, true) } : {}),
+        ...(control ? {control:true, descriptionTargets} : {}),
+        ref: 'e' + nodes.length, selector, tag: el.tagName.toLowerCase(),
         region: regionOf(el), kind: kindOf(el),
-        text: (before.text + ' ' + (own.map((n) => n.textContent).join(' ') || field) + ' ' + (el.shadowRoot ? shadowText(el.shadowRoot) : '') + ' ' + after.text).replace(/\s+/g, ' ').trim(),
+        text: protectedText ?? (before.text + ' ' + (own.map((n) => n.textContent).join(' ') || field) + ' ' + (el.shadowRoot ? shadowText(el.shadowRoot) : '') + ' ' + after.text).replace(/\s+/g, ' ').trim(),
         image: isImg ? el.currentSrc || el.src : el.tagName.toLowerCase() === 'svg' ? 'svg:' + digest(shapeOf(el)) : bg ?? before.image ?? after.image,
         usesColor: el.tagName.toLowerCase() === 'svg' && /currentcolor/i.test(el.outerHTML),
         imageBroken: isImg && el.naturalWidth === 0,
-        rect: box(r), seen, pinned: pinned(el), textRect: textRect && box(textRect), shownText: shownText && box(shownText), clipped: round(Math.max(0, clipped)),
-        backdrop: own.length ? backdropOf(el) : null, state: stateOf(el), veil: veilOf(el), ...(el instanceof HTMLTableCellElement ? { col: el.cellIndex + 1 } : {}), ...(about && about.length <= 24 ? { about } : {}),
+        rect: box(r), ...(shownRect ? { shownRect } : {}), seen, pinned: pinned(el), textRect: textRect && box(textRect), shownText: shownText && box(shownText), clipped: round(Math.max(0, clipped)),
+        ...(tightLines ? { tightLines } : {}),
+        backdrop: own.length ? backdropOf(el) : null, state: aria?.protectedRoots.has(el) && !aria.fields.has(el) ? '' : stateOf(el), veil: veilOf(el), ...(el instanceof HTMLTableCellElement ? { col: el.cellIndex + 1 } : {}), ...(about && about.length <= 24 ? { about } : {}),
         // margin: auto 会被报成实际占的像素，甚至是 0，看不出元素其实是被推过去的。
         style: Object.fromEntries(props.map((p) => [p, /^margin-(left|right)$/.test(p) && String(el.computedStyleMap().get(p)) === 'auto' ? 'auto' : rgb(s.getPropertyValue(p))])),
       })
     }
     const d = document.documentElement
-    return { width: innerWidth, height: innerHeight, top: round(down), step: main?.clientHeight ?? innerHeight, lead: main ? round(main.getBoundingClientRect().top) : 0, scrollWidth: d.scrollWidth, scrollHeight: d.scrollHeight + (main ? main.scrollHeight - main.clientHeight : 0), nodes }
-  }, [STYLE_PROPS, MAIN] as const)
+    return { fields, submission, links, m:{ width: innerWidth, height: innerHeight, top: round(down), step: main?.clientHeight ?? innerHeight, lead: main ? round(main.getBoundingClientRect().top) : 0, scrollWidth: d.scrollWidth, scrollHeight: d.scrollHeight + (main ? main.scrollHeight - main.clientHeight : 0), nodes } }
+  }, [STYLE_PROPS, MAIN, forReading, withPaths || !!mode, mode, widgets] as const).finally(()=>widgets?.dispose())
 }

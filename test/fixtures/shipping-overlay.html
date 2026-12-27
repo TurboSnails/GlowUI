@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>北仓 · 打印面单</title>
+<style>
+  * { box-sizing: border-box }
+  body { margin: 0; color: #173c34; background: #eff4f2; font: 16px/1.6 "PingFang SC",sans-serif }
+  main { max-width: 580px; margin: auto; padding: 32px 22px }
+  header { border-bottom: 3px solid; padding-bottom: 12px; font-weight: 600 }
+  h1 { font-size: 26px; margin: 24px 0 16px }
+  p { margin: 0; border-bottom: 1px solid #aabfb6; padding: 14px 0 }
+  p b { float: right }
+  footer { position: relative; display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 18px 0 }
+  button { border: 0; background: #11634d; color: white; padding: 10px 20px; font: inherit; border-radius: 6px }
+  /* 停止加载后，进度层变透明了，却仍然挡住按钮。 */
+  @media (width < 480px) {
+    footer::after { content: ""; position: absolute; inset: 0; background: white; opacity: 0; pointer-events: auto }
+  }
+</style>
+<main>
+  <header>北仓　/　出库台</header>
+  <h1>打印面单</h1>
+  <p>杭州　·　A12 <b>1 件</b></p>
+  <p>苏州　·　B08 <b>1 件</b></p>
+  <footer>已选 2 件 <button type="button"><span>确认打印</span></button></footer>
+</main>
+</html>
