@@ -1,7 +1,7 @@
 // 把通过的设计稿改进用户项目的源码。全程在一份独立副本（git worktree）里进行，
 // 核对一致后提交到新分支；用户自己的工作目录和当前分支不会被碰到。
 import { execFile, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
@@ -28,6 +28,25 @@ function modules(root: string, depth = 4): string[] {
 }
 /** macOS 和支持的 Linux 文件系统上是写时复制，几乎不占空间。 */
 const clone = (from: string, to: string) => run('cp', process.platform === 'darwin' ? ['-Rc', from, to] : ['-R', '--reflink=auto', from, to])
+
+/** 原来就符合项目 Prettier 排版的文件，改完后照样整理。原来不符合的不动，免得混进无关改动。 */
+async function format(tree: string, root: string, files: string[]): Promise<void> {
+  let at = root
+  while (at !== tree && !existsSync(join(at, 'node_modules/.bin/prettier'))) at = dirname(at)
+  const mine = files.filter((f) => existsSync(join(tree, f)))
+  const bin = join(at, 'node_modules/.bin/prettier')
+  if (!existsSync(bin) || !mine.length) return
+  const now = new Map(mine.map((f) => [f, readFileSync(join(tree, f))]))
+  const messy = new Set<string>()
+  try {
+    await git(tree, 'checkout', '-q', 'HEAD', '--', ...mine)
+    // 有不符合的文件时退出码是 1，清单在标准输出里；不认识的文件类型跳过。
+    const out = await run(bin, ['--ignore-unknown', '--list-different', ...mine], { cwd: tree }).then((r) => r.stdout, (e) => { if (e.code !== 1) throw e; return String(e.stdout) })
+    for (const f of lines(out)) messy.add(f)
+  } catch { return } finally { for (const [f, text] of now) writeFileSync(join(tree, f), text) }
+  const tidy = mine.filter((f) => !messy.has(f))
+  if (tidy.length) await run(bin, ['--ignore-unknown', '--log-level=silent', '--write', ...tidy], { cwd: tree }).catch(() => {})
+}
 
 export async function gitState(p: Project): Promise<{ top: string; dirty: string[] }> {
   if (!p.root) throw new Error('只给了网址，没有源码可改。请用本地项目文件夹重新开始')
@@ -91,6 +110,8 @@ export async function apply(p: Project, o: { designMd?: boolean; say?: (s: strin
       const wrong = [...files.filter((f) => PROTECTED.test(f)), ...lines(await git(tree, 'diff', '--cached', '--name-only', '--diff-filter=D'))]
       if (wrong.length) throw new Error(`改动越界，已放弃：动了 ${wrong.slice(0, 5).join('、')}`)
       if (!files.length) throw new Error('模型没有改动任何文件')
+      await format(tree, root, lines(await git(tree, 'diff', '--cached', '--name-only', '--diff-filter=M')))
+      await git(tree, 'add', '-u')
 
       say('正在打开改完的页面，和设计稿逐个元素比对')
       const now: typeof result = []

@@ -48,6 +48,8 @@ export type Node = {
   veil: string
   /** 表格单元格在第几列，从 1 起。 */
   col?: number
+  /** 它表示的内容：自身文字；图标、圆点和外框则取里面或紧挨着的短文字。用来只改“已取消”这样的某一种。 */
+  about?: string
 }
 /** top：当前滚动到的位置。节点坐标是整页坐标。step：翻一屏滚动多少。lead：滚动区上方固定不动的高度。 */
 export type Measurement = { width: number; height: number; top: number; step?: number; lead?: number; scrollWidth: number; scrollHeight: number; nodes: Node[] }
@@ -206,6 +208,7 @@ export async function measure(page: Page): Promise<Measurement> {
       }
       const before = pseudo(el, '::before'), after = pseudo(el, '::after')
       const isImg = el instanceof HTMLImageElement
+      const about = [el, el.parentElement, el.parentElement?.parentElement].map((e) => (e?.textContent ?? '').replace(/\s+/g, ' ').trim()).find(Boolean)
       const bg = s.backgroundImage.match(/url\("?([^")]+)/)?.[1] ?? null
       nodes.push({
         ref: 'e' + nodes.length, selector: selectorOf(el), tag: el.tagName.toLowerCase(),
@@ -215,8 +218,9 @@ export async function measure(page: Page): Promise<Measurement> {
         usesColor: el.tagName.toLowerCase() === 'svg' && /currentcolor/i.test(el.outerHTML),
         imageBroken: isImg && el.naturalWidth === 0,
         rect: box(r), seen, pinned: pinned(el), textRect: textRect && box(textRect), shownText: shownText && box(shownText), clipped: round(Math.max(0, clipped)),
-        backdrop: own.length ? backdropOf(el) : null, state: stateOf(el), veil: veilOf(el), ...(el instanceof HTMLTableCellElement ? { col: el.cellIndex + 1 } : {}),
-        style: Object.fromEntries(props.map((p) => [p, rgb(s.getPropertyValue(p))])),
+        backdrop: own.length ? backdropOf(el) : null, state: stateOf(el), veil: veilOf(el), ...(el instanceof HTMLTableCellElement ? { col: el.cellIndex + 1 } : {}), ...(about && about.length <= 24 ? { about } : {}),
+        // margin: auto 会被报成实际占的像素，甚至是 0，看不出元素其实是被推过去的。
+        style: Object.fromEntries(props.map((p) => [p, /^margin-(left|right)$/.test(p) && String(el.computedStyleMap().get(p)) === 'auto' ? 'auto' : rgb(s.getPropertyValue(p))])),
       })
     }
     const d = document.documentElement

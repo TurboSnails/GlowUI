@@ -5,7 +5,7 @@ export type Change = { ref: string; property: string; value: string; reason: str
 /** selectors 是这条改动覆盖的全部同类元素。 */
 /** strong：页面自带更强的 !important，导出时也要抬高优先级才会生效。 */
 /** kind、state：元素自身与上层的标签和类名、选中等状态，用来在源码和其他页面里找到同一个组件。 */
-export type ResolvedChange = Change & { selectors: string[]; from: string; label: string; region: string; strong?: boolean; kind?: string; state?: string; col?: number }
+export type ResolvedChange = Change & { selectors: string[]; from: string; label: string; region: string; strong?: boolean; kind?: string; state?: string; col?: number; /** 只改内容是它的那几个。 */ is?: string }
 
 /** 同类元素：结构路径、样式、状态和锁定情况都相同。列表里的每一行只需要改一次，首屏外的行也会一起变。 */
 export function groupNodes(m: Measurement, locked: (selector: string) => boolean): Node[][] {
@@ -102,23 +102,26 @@ export function resolveChanges(base: Measurement, direction: Direction, changes:
   const rejected: (Change & { why: string })[] = []
   const seen = new Set<string>()
   const groups = groupNodes(base, locked)
-  // 先处理改全部同类的，再处理只改某一列的，后者覆盖前者。
-  for (const c of [...changes].sort((a, b) => +a.ref.endsWith('@col') - +b.ref.endsWith('@col'))) {
+  // 先处理改全部同类的，再处理只改某一列的，最后是只改某种内容的，后者覆盖前者。
+  const narrow = (c: Change) => (c.ref.includes('=') ? 2 : c.ref.endsWith('@col') ? 1 : 0)
+  for (const c of [...changes].sort((a, b) => narrow(a) - narrow(b))) {
     const reject = (why: string) => rejected.push({ ...c, why })
-    const column = c.ref.endsWith('@col'), ref = c.ref.replace(/@col$/, ''), node = base.nodes.find((n) => n.ref === ref)
+    const [, ref = '', at, said] = c.ref.match(/^(\w+)(@col)?(?:=([\s\S]+))?$/) ?? [], column = Boolean(at), is = said?.replace(/\s+/g, ' ').trim(), node = base.nodes.find((n) => n.ref === ref)
     if (!node) { reject('元素不存在'); continue }
     if (locked(node.selector)) { reject('元素已锁定'); continue }
     if (!direction.properties.includes(c.property)) { reject(`方向“${direction.title}”不允许改 ${c.property}`); continue }
     if (!VALUE.find(([p]) => p.test(c.property))![1].test(c.value)) { reject(`值不合法：${c.value}`); continue }
     if (column && !node.col) { reject('不是表格单元格，不能按列改'); continue }
     if (c.value === 'auto' && !direction.bold) { reject(`值不合法：${c.value}`); continue }
-    const group = groups.find((g) => g.includes(node))!.filter((n) => !column || n.col === node.col)
-    const key = `${group[0]!.ref}${column ? `@${node.col}` : ''}|${c.property}`
+    const group = groups.find((g) => g.includes(node))!.filter((n) => (!column || n.col === node.col) && (!is || n.about === is))
+    if (!group.length) { reject(`同类里没有内容是“${is}”的`); continue }
+    const key = `${group[0]!.ref}${column ? `@${node.col}` : ''}${is ? `=${is}` : ''}|${c.property}`
     if (seen.has(key)) { reject('同一属性重复修改'); continue }
     const from = currentValue(node.style, c.property)
     let value = c.value
     if (c.property === 'border-color' && borderColors(node.style).length !== 1) { reject(from ? '各边颜色不同，不能整体改' : '元素没有边框'); continue }
     if (c.property === 'border-radius' && from.includes('%')) { reject('百分比圆角不能按像素改'); continue }
+    if (from === 'auto' && !direction.bold) { reject('自动外边距决定了元素的位置，小步微调不动它'); continue }
     const max = direction.maxDelta[c.property]
     if (max !== undefined) {
       // line-height: normal 没有像素值，按字号的 1.2 倍估算；其余 normal 等价于 0。
@@ -130,7 +133,7 @@ export function resolveChanges(base: Measurement, direction: Direction, changes:
     if (c.property === 'border-radius' && from.includes(' ')) value = corners(node.style).map((x) => (Number.parseFloat(x) ? c.value : '0px')).join(' ')
     if (from === value) { reject('与原值相同'); continue }
     seen.add(key)
-    accepted.push({ ...c, ref, value, selectors: group.map((n) => n.selector), from, label: (node.text || node.tag) + (column ? ` 所在的第 ${node.col} 列` : '') + (group.length > 1 ? ` 等 ${group.length} 处同类` : ''), region: node.region, kind: node.kind, ...(node.state ? { state: node.state } : {}), ...(column ? { col: node.col! } : {}) })
+    accepted.push({ ...c, ref, value, selectors: group.map((n) => n.selector), from, label: (is ? `内容是“${is}”的 ${group[0]!.tag}` : node.text || node.tag) + (column ? ` 所在的第 ${node.col} 列` : '') + (group.length > 1 ? ` 等 ${group.length} 处同类` : ''), region: node.region, kind: node.kind, ...(node.state ? { state: node.state } : {}), ...(column ? { col: node.col! } : {}), ...(is ? { is } : {}) })
   }
   return { accepted, rejected }
 }

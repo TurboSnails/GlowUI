@@ -142,7 +142,11 @@ export function check(base: Measurement, next: Measurement, opt: CheckOptions = 
   })
   const broken = ni.filter((n) => n.imageBroken).length
   if (broken > bi.filter((n) => n.imageBroken).length) add('image-broken', 'fail', `${broken} 张图片无法显示`)
-  if (base.nodes.length !== next.nodes.length) add('structure', 'warn', `元素数量变化：${base.nodes.length} → ${next.nodes.length}，请确认没有多余或缺失的装饰`)
+  if (base.nodes.length !== next.nodes.length) {
+    const [less, more] = base.nodes.length < next.nodes.length ? [base, next] : [next, base], count = Map.groupBy(less.nodes, (n) => n.kind + n.text)
+    const odd = more.nodes.find((n) => !count.get(n.kind + n.text)?.pop())
+    add('structure', 'warn', `元素数量变化：${base.nodes.length} → ${next.nodes.length}${odd ? `（${more === next ? '多了' : '少了'} ${odd.text ? `“${odd.text.slice(0, 20)}”` : odd.kind.split('>').at(-1)}）` : ''}，请确认没有多余或缺失的装饰`)
+  }
   if (next.scrollWidth > Math.max(base.scrollWidth, next.width)) add('overflow-x', 'fail', `出现横向溢出：${next.scrollWidth}px`)
   const dh = next.scrollHeight - base.scrollHeight
   if (Math.abs(dh) > opt.maxHeightChange) add('height', 'warn', `页面高度变化 ${dh > 0 ? '+' : ''}${dh}px`)
@@ -199,7 +203,10 @@ export const damaged = (before: Measurement, after: Measurement) => condense(che
 /** 源码改完后的页面和设计稿差在哪里。broken：内容变了或布局坏了；diffs：外观还没对上，按元素列出目标值和现值。 */
 export function mismatches(want: Measurement, got: Measurement): { broken: string[]; diffs: string[] } {
   const broken = check(want, got, { maxShift: Infinity, maxHeightChange: Infinity }).filter((f) => f.level === 'fail').map((f) => f.message)
-  const near = (a: string, b: string) => {
+  // 越透明，色值的差别越看不出来，按透明度折算后再比。
+  const seen = (v: string) => v.replace(/rgba\(([\d.]+), ?([\d.]+), ?([\d.]+), ?([\d.]+)\)/g, (_, r, g, b, o) => `rgba(${r * o}, ${g * o}, ${b * o}, ${o})`)
+  const near = (a0: string, b0: string) => {
+    const a = seen(a0), b = seen(b0)
     const x = a.match(/-?[\d.]+/g) ?? [], y = b.match(/-?[\d.]+/g) ?? []
     // 字号、圆角差半个像素，颜色差 2 级，肉眼分不出。
     return a.replace(/-?[\d.]+/g, '') === b.replace(/-?[\d.]+/g, '') && x.length === y.length && x.every((v, i) => Math.abs(+v - +y[i]!) <= (/rgb/.test(a) ? (i === 3 ? 0.03 : 2) : 0.5))

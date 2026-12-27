@@ -9,7 +9,7 @@ import { allowAgents, stopAgents } from './agents.ts'
 import type { Login } from './browser.ts'
 import type { Running } from './devserver.ts'
 import { answer, approve, connect, describe, designFile, designIssues, designText, draft, interview, loadProject, loginFile, look, pageRuns, pointTo, projectDir, saveProject, shotFile, type PageState, type Project } from './project.ts'
-import { loadRun, runDir } from './store.ts'
+import { loadRun, runDir, type Run } from './store.ts'
 
 const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'
 async function body(req: IncomingMessage): Promise<any> {
@@ -59,9 +59,12 @@ export async function studio(id: string, port: number): Promise<{ url: string; c
     if (await interview(p, last)) return
     await first()
   }
-  const first = async () => { const x = p.pages.find((y) => !y.approved); if (x && !pageRuns(x).some((r) => r.status !== 'failed' && r.kind === 'tune')) { say(`正在为 ${x.path} 出设计稿，通常要两三分钟`); await draft(p, x) } }
+  const drafting = (x: PageState) => `正在为 ${x.path} 出设计稿，出完会对照要求再检查一遍，通常要三五分钟`
+  const first = async () => { const x = p.pages.find((y) => !y.approved); if (x && !pageRuns(x).some((r) => r.status !== 'failed' && r.kind === 'tune')) { say(drafting(x)); await draft(p, x) } }
   const at = (i: unknown): PageState => { const x = p.pages[Number(i)]; if (!x) throw new Error('没有这个页面'); return x }
 
+  /** 在哪一版上改的，跳过没有展示的中间版本。 */
+  const origin = (all: Run[], r: Run) => { let y = all.find((z) => z.id === r.parent); while (y?.replaced) y = all.find((z) => z.id === y!.parent); return y?.id }
   const view = async () => {
     const source = p.root ? await gitState(p).then((g) => ({ ok: true, dirty: g.dirty.length }), (e) => ({ ok: false, why: (e as Error).message })) : { ok: false, why: '只给了网址，没有源码可改。用本地项目文件夹重新开始，通过后就能直接改到项目里' }
     return {
@@ -71,10 +74,10 @@ export async function studio(id: string, port: number): Promise<{ url: string; c
       design: existsSync(designFile(p)) ? { text: designText(p), issues: designIssues(p) } : null,
       pages: p.pages.map((x) => {
         // 自动沿用其他页面的中间结果只有在它是唯一结果时才显示。
-        const all = pageRuns(x), tuned = all.filter((r) => r.kind === 'tune' && r.status !== 'failed'), runs = tuned.length ? tuned : all.filter((r) => r.status !== 'failed')
+        const all = pageRuns(x), tuned = all.filter((r) => r.kind === 'tune' && r.status !== 'failed' && !r.replaced), runs = tuned.length ? tuned : all.filter((r) => r.status !== 'failed')
         return {
           path: x.path, hints: x.hints, ready: Boolean(x.ready), approved: x.approved ?? null,
-          runs: runs.map((r, i) => ({ id: r.id, name: `方案 ${LETTERS[i] ?? i + 1}`, from: runs.findIndex((y) => y.id === r.parent), status: r.status, findings: r.findings, changes: r.changes.map(({ label, region, property, from, value, reason }) => ({ label, region, property, from, value, reason })) })),
+          runs: runs.map((r, i) => ({ id: r.id, name: `方案 ${LETTERS[i] ?? i + 1}`, from: runs.findIndex((y) => y.id === origin(all, r)), status: r.status, findings: r.findings, changes: r.changes.map(({ label, region, property, from, value, reason }) => ({ label, region, property, from, value, reason })) })),
         }
       }),
       applied: p.applied ?? null,
@@ -95,7 +98,8 @@ export async function studio(id: string, port: number): Promise<{ url: string; c
     draft(b) {
       const x = at(b.page), notes = String(b.notes ?? '').slice(0, 5000).trim()
       if (b.from && !notes) throw new Error('请写一下哪里不满意')
-      work(b.from ? '正在按你的意见修改' : `正在为 ${x.path} 出设计稿，通常要两三分钟`, async () => { if (!site) await prepare(); await draft(p, x, { notes, from: b.from ? String(b.from) : undefined }) })
+      const doing = b.from ? '正在按你的意见修改' : drafting(x)
+      work(doing, async () => { if (!site) await prepare(); say(doing); await draft(p, x, { notes, from: b.from ? String(b.from) : undefined }) })
     },
     approve(b) { const x = at(b.page); work('正在记录', async () => { if (!site) await prepare(); await approve(p, x, String(b.run)); await first() }) },
     reopen(b) { if (busy) throw new Error('请稍等'); delete at(b.page).approved; saveProject(p) },

@@ -8,7 +8,7 @@ import { interviewPrompt, parseInterview, type Answer, type Question } from './g
 import type { Measurement } from './measure.ts'
 import { mergeChanges, type ResolvedChange } from './patch.ts'
 import { carry, rendered, snapshot, tune } from './pipeline.ts'
-import { listRuns, loadRun, ROOT, saveCase, writeJson, type Case, type Run } from './store.ts'
+import { listRuns, loadRun, ROOT, saveCase, saveRun, writeJson, type Case, type Run } from './store.ts'
 
 export type PageState = { path: string; case: string; hints: string[]; approved?: string; ready?: boolean }
 export type Applied = { branch: string; commit: string; at: string; files: string[]; note: string; pages: { path: string; diffs: string[]; pixels: number }[]; /** 多包仓库里，改到了这个应用以外的共用文件。 */ shared?: string[]; /** 没列出、但被公共组件带动的页面。 */ others?: { path: string; broken: string[]; pixels: number }[] }
@@ -158,8 +158,15 @@ export const pageRuns = (x: PageState) => (existsSync(join(ROOT, 'private', x.ca
 export async function draft(p: Project, x: PageState, o: { notes?: string; from?: string } = {}): Promise<Run[]> {
   const design = designText(p), one = async (notes: string, parent?: string) => {
     const go = (extra = '') => tune(x.case, { direction: 'overall', agent: p.agent, model: p.model, design, parent, notes: notes + extra, timeoutMs: 600_000 })
-    const r = await go()
-    return r.status !== 'rejected' ? r : go(`\n上一次的方案被检查拦下，请避免：${r.findings.filter((f) => f.level === 'fail').map((f) => f.message).join('；')}`)
+    let r = await go()
+    if (r.status === 'rejected') r = await go(`\n上一次的方案被检查拦下，请避免：${r.findings.filter((f) => f.level === 'fail').map((f) => f.message).join('；')}`)
+    if (!ready(r)) return r
+    // 出稿时看不到改完的样子，说到却没做到的地方要看过实际画面才知道。
+    const lost = (r.rejectedChanges ?? []).map((c) => `- ${c.ref} 的 ${c.property}: ${c.value}（${c.why}）`), said = r.findings.filter((f) => f.rule === 'unmet').map((f) => `- ${f.message}`)
+    const seen = await tune(x.case, { direction: 'overall', agent: p.agent, model: p.model, design, parent: r.id, timeoutMs: 600_000, notes: `附件和清单是你刚出的这一版的实际效果。原来的要求：\n${notes}${lost.length ? `\n\n这些改动没有用上：\n${lost.join('\n')}` : ''}${said.length ? `\n\n你当时说明做不到或要留意的：\n${said.join('\n')}` : ''}\n\n逐条核对要求和规范里的效果有没有真的出现在画面里，再看有没有新毛病，例如没对齐、忽大忽小、该突出的没突出。只改这些地方，其余保持；没有要改的就返回空的 changes。unmet 按现在的画面重写。` })
+    if (!ready(seen)) { if (seen.status === 'rejected') saveRun({ ...seen, replaced: true }); return r }
+    saveRun({ ...r, replaced: true })
+    return seen
   }
   // 用项目自带的 DESIGN.md 时，问答内容不在里面，单独带上。
   const want = () => `对方对整个项目的要求：${p.want}${ownDesign(p) ? p.answers.map((a) => `\n${a.question} ${a.answer}`).join('') : ''}`
@@ -188,7 +195,7 @@ export async function approve(p: Project, x: PageState, runId: string): Promise<
   x.approved = runId
   // 看过设计稿后提的意见也是决定，写进规范，免得和最初的说法矛盾。
   const said: string[] = []
-  for (let y: Run | undefined = r; y; y = y.parent ? pageRuns(x).find((z) => z.id === y!.parent) : undefined) { const t = y.notes?.match(/对方看过之后说：([\s\S]*)\n只改和这条意见有关/)?.[1]; if (t) said.unshift(t) }
+  for (let y: Run | undefined = r; y; y = y.parent ? pageRuns(x).find((z) => z.id === y!.parent) : undefined) { const t = y.notes?.match(/对方看过之后说：([\s\S]*)\n只改和这条意见有关/)?.[1]; if (t && !said.includes(t)) said.unshift(t) }
   p.feedback = { ...p.feedback, [x.path]: said }
   saveProject(p)
   record(p, await Promise.all(p.pages.map((y) => (y.approved ? rendered(y.case, loadRun(y.case, y.approved).changes) : measured(p, y))).slice(0, 8)))

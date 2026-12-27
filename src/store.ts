@@ -44,6 +44,8 @@ export type Run = {
   baselineSha?: string
   /** 微调的是第几屏；没有就是第 1 屏。 */
   screen?: number
+  /** 模型看过实际画面后又补改了一次，两版里没用上的那一版，不展示。 */
+  replaced?: boolean
   findings: Finding[]
   /** 本次运行的全部生效改动（含父版本）。 */
   changes: ResolvedChange[]

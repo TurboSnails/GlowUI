@@ -21,6 +21,7 @@ let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
   if (process.env.SLOW && text.includes(process.env.SLOW)) return setTimeout(() => {}, 60000)
   let out = ''
   if (kind === 'ask') out = JSON.stringify({ overview: '像一本账本', dos: ['一'], donts: ['二'], outOfScope: [], questions: text.includes('不要再提问') || text.includes('已经问过的') ? [] : [{ question: '谁在用？', why: '因为', options: [{ label: '店员', effect: '松' }, { label: '老板', effect: '紧' }], recommended: 1 }] })
+  else if (kind === 'tune' && text.includes('实际效果') && process.env.BACK) out = process.env.BACK.replace(/<(\\w+)>/, (_, tag) => text.match(new RegExp('(e\\\\d+) <' + tag + '>'))[1])
   else if (kind === 'tune') out = JSON.stringify({ unmet: JSON.parse(process.env.UNMET ?? '[]'), changes: Object.entries(JSON.parse(process.env.PLAN)).flatMap(([tag, css]) => { const ref = text.match(new RegExp('(e\\\\d+) <' + tag + '>'))?.[1]; return ref ? Object.entries(css).map(([property, value]) => ({ ref, property, value, reason: '' })) : [] }) })
   else { const steps = JSON.parse(process.env.EDIT), n = fs.readFileSync(${JSON.stringify(log)}, 'utf8').split('"kind":"edit"').length - 2; for (const [f, a, b] of steps[Math.min(n, steps.length - 1)]) { if (b === null) fs.rmSync(f); else fs.writeFileSync(f, (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '').replace(a, b)) } out = '改好了' }
   console.log(JSON.stringify({ type: 'system', model: 'fake' })); console.log(JSON.stringify({ type: 'result', result: out, usage: {} }))
@@ -38,7 +39,8 @@ const { lintDesign, tokensOf, writeDesign } = await import('../src/designmd.ts')
 
 const calls = () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)) : [])
 const git = (cwd: string, ...a: string[]) => execFileSync('git', a, { cwd, encoding: 'utf8' }).trim()
-const NAV = '<nav><a href="/index.html">首页</a><a href="/more.html">更多</a><a href="/same.html">一样</a><a href="/logout.html">走了</a></nav>'
+// 故意不用 nav 标签：不少项目的导航只是普通 div。
+const NAV = '<div class="bar"><a href="/index.html">首页</a><a href="/more.html">更多</a><a href="/same.html">一样</a><a href="/logout.html">走了</a></div>'
 function site(name: string): string {
   const dir = join(home, name)
   mkdirSync(dir)
@@ -47,7 +49,7 @@ function site(name: string): string {
   writeFileSync(join(dir, 'set.html'), page('<h2>设置</h2><p>店铺名称</p>'))
   writeFileSync(join(dir, 'more.html'), page('<h1>更多内容</h1>'))
   writeFileSync(join(dir, 'same.html'), '<!doctype html><title>t</title><p>没用公共样式</p>')
-  writeFileSync(join(dir, 'a.css'), '*{margin:0}body{font:14px/20px sans-serif;color:#333}h1{font-size:16px;line-height:24px}p{color:#999}nav a{color:#06c}button{background:#1890ff;color:#fff;border:1px solid #1890ff;padding:4px}')
+  writeFileSync(join(dir, 'a.css'), '*{margin:0}body{font:14px/20px sans-serif;color:#333}h1{font-size:16px;line-height:24px}p{color:#999}.bar a{color:#06c}button{background:#1890ff;color:#fff;border:1px solid #1890ff;padding:4px}')
   writeFileSync(join(dir, '.gitignore'), '.env\n')
   writeFileSync(join(dir, '.env'), 'KEY=SECRET')
   git(dir, 'init', '-q'); git(dir, 'config', 'user.name', 't'); git(dir, 'config', 'user.email', 't@example.invalid'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'init')
@@ -136,14 +138,38 @@ test('越界、内容被改、起点不一致都不提交，仓库保持原样',
   assert.deepEqual([git(dir, 'branch', '--list', 'glowui/*'), git(dir, 'worktree', 'list').split('\n').length], ['', 1])
 })
 
+test('出稿后回看实际画面补漏：只展示补过的那一版，仍能追溯到原来那版', async () => {
+  const dir = site('back')
+  process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' }, p: { 'font-weight': '400' } }); process.env.UNMET = '["说明一"]'
+  process.env.BACK = JSON.stringify({ unmet: [], changes: [{ ref: '<p>', property: 'color', value: '#555555', reason: '' }] })
+  const s = await studio(make(dir).id, 0), get = async () => { for (;;) { const d = await (await fetch(s.url + 'api/state')).json() as any; if (!d.busy) return d; await new Promise((r) => setTimeout(r, 200)) } }
+  const post = async (n: string, b: object) => { await fetch(s.url + 'api/' + n, { method: 'POST', headers: { origin: s.url.slice(0, -1) }, body: JSON.stringify(b) }); return get() }
+  try {
+    await get()
+    let d = await post('answer', { last: true })
+    assert.deepEqual(d.pages[0].runs.map((r: any) => [r.name, r.changes.map((c: any) => c.property)]), [['方案 A', ['font-size', 'color']], ['方案 B', ['font-size', 'color']]])
+    assert.ok(!JSON.stringify(d.pages[0].runs[0].findings).includes('说明一'), '说明按补过之后的画面重写')
+    assert.match(calls().at(-1).text, /font-weight: 400（与原值相同）[\s\S]*没做到：说明一/, '没用上的改动和当时的说明都交代给它')
+    process.env.PLAN = JSON.stringify({ h1: { 'font-size': '28px' } }); process.env.BACK = '{"changes":[]}'
+    d = await post('draft', { page: 0, from: d.pages[0].runs[1].id, notes: '再大' })
+    assert.deepEqual([d.pages[0].runs.length, d.pages[0].runs[2].from], [3, 1])
+  } finally { delete process.env.BACK; await s.close() }
+})
+
 test('多包仓库：改到应用以外的共用文件时说明', async () => {
   const dir = site('mono')
   mkdirSync(join(dir, 'apps/a'), { recursive: true }); mkdirSync(join(dir, 'ui')); writeFileSync(join(dir, 'ui/x.css'), 'a{}')
   git(dir, 'mv', 'index.html', 'set.html', 'more.html', 'same.html', 'a.css', 'apps/a/'); git(dir, 'add', '-A'); git(dir, 'commit', '-qm', 'mono')
+  // 假的 Prettier：认为 ui/x.css 原来就没排版过；整理时在末尾留个记号。
+  mkdirSync(join(dir, 'node_modules/.bin'), { recursive: true })
+  writeFileSync(join(dir, 'node_modules/.bin/prettier'), `#!${process.execPath}\nconst fs = require('fs'), a = process.argv, f = a.filter((x) => x.endsWith('.css')); if (a.includes('--write')) f.forEach((x) => fs.appendFileSync(x, '/*整理过*/')); else if (f.includes('ui/x.css')) { console.log('ui/x.css'); process.exit(1) }`, { mode: 0o755 })
   process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } }); process.env.UNMET = '[]'
   process.env.EDIT = JSON.stringify([[['apps/a/a.css', 'h1{font-size:16px', 'h1{font-size:24px'], ['ui/x.css', 'a{}', 'a{top:0}']]])
   const p = await ready(join(dir, 'apps/a')), done = await apply(p)
   assert.deepEqual([done.files, done.shared, done.pages[0]!.diffs], [['apps/a/a.css', 'ui/x.css'], ['ui/x.css'], []])
+  const now = (f: string) => git(dir, 'show', `${done.branch}:${f}`)
+  assert.ok(now('apps/a/a.css').includes('24px') && now('apps/a/a.css').endsWith('/*整理过*/'), '照项目自己的排版整理')
+  assert.equal(now('ui/x.css'), 'a{top:0}', '原来没排版过的文件不混进无关改动')
 })
 
 test('等太久可以停：已经出来的那一版照常能用', async () => {
@@ -243,6 +269,40 @@ test('表格可以只改某一列；一行里的元素可以推到最右', async
     const n = await measure(page), at = (t: string) => n.nodes.find((x) => x.text === t)!
     assert.deepEqual([at('甲'), at('1'), at('22')].map((x) => [x.style['font-weight'], x.style['text-align']]), [['500', 'start'], ['600', 'right'], ['600', 'right']])
     assert.equal(at('右').rect.x + at('右').rect.w, 500)
+    assert.equal(at('右').style['margin-left'], 'auto', '如实报告自动外边距，而不是它占的像素')
+    await page.context().close()
+  })
+})
+
+test('比对颜色时按透明度折算：几乎透明的底色差几级不算不一致', async () => {
+  const { mismatches } = await import('../src/check.ts'), { openStatic } = await import('../src/browser.ts')
+  await withBrowser(async (b) => {
+    const at = async (bg: string) => { const { page } = await openStatic(b, `<!doctype html><p style="background:${bg}">字</p>`, { width: 300, height: 100 }), m = await measure(page); await page.context().close(); return m }
+    const want = await at('rgba(231,0,11,.06)')
+    assert.deepEqual(mismatches(want, await at('rgba(238,0,17,.06)')).diffs, [])
+    assert.equal(mismatches(want, await at('rgba(231,0,11,.2)')).diffs.length, 1)
+    assert.equal(mismatches(await at('rgb(231,0,11)'), await at('rgb(238,0,17)')).diffs.length, 1, '不透明时照样算')
+  })
+})
+
+test('长得一样的元素可以按内容分开改，图标跟着旁边的文字走', async () => {
+  const { resolveChanges, mergeChanges, toCss, DIRECTIONS } = await import('../src/patch.ts')
+  const { outline } = await import('../src/generate.ts')
+  const { openStatic } = await import('../src/browser.ts')
+  const icon = '<svg width="8" height="8"><circle r="4" fill="currentColor"/></svg>'
+  await withBrowser(async (b) => {
+    const { page } = await openStatic(b, `<!doctype html>${['完成', '取消', '完成', '取消', '排队'].map((t) => `<div class="s">${icon}<span>${t}</span></div>`).join('')}`, { width: 500, height: 300 })
+    const m = await measure(page), bold = DIRECTIONS.find((d) => d.bold)!, span = m.nodes.find((n) => n.tag === 'span')!.ref, svg = m.nodes.find((n) => n.tag === 'svg')!.ref
+    assert.match(outline(m, bold, () => false), new RegExp(`${svg} <svg>.*${svg}=完成（2 个），${svg}=取消（2 个），${svg}=排队（1 个）`))
+    const change = (ref: string, value: string) => ({ ref, property: 'color', value, reason: '' })
+    // 不论先后，只改一种的都盖过改全部的。
+    const { accepted, rejected } = resolveChanges(m, bold, [change(span + '=取消', '#888888'), change(span, '#111111'), change(svg + '=取消', '#999999'), change(span + '=没有', '#222222')])
+    assert.deepEqual(rejected.map((x) => x.why), ['同类里没有内容是“没有”的'])
+    assert.deepEqual(accepted.map((x) => [x.is, x.selectors.length]), [[undefined, 5], ['取消', 2], ['取消', 2]])
+    await page.addStyleTag({ content: toCss(mergeChanges(accepted), true) })
+    const n = await measure(page), colors = (tag: string) => n.nodes.filter((x) => x.tag === tag).map((x) => x.style['color'])
+    const [ink, grey, light, black] = ['rgb(17, 17, 17)', 'rgb(136, 136, 136)', 'rgb(153, 153, 153)', 'rgb(0, 0, 0)']
+    assert.deepEqual([colors('span'), colors('svg')], [[ink, grey, ink, grey, ink], [black, light, black, light, black]])
     await page.context().close()
   })
 })

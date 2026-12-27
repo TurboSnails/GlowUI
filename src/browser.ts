@@ -166,8 +166,17 @@ export async function openUrl(browser: Browser, url: string, size: Size, scale =
   // 指定了等待元素时以它为准；等不到，再看是不是被带到了登录页。
   if (waitFor) await page.waitForSelector(waitFor, { timeout: 20_000 }).catch(async (e) => { await refuseLogin(page, url); throw e })
   else await page.waitForLoadState('networkidle', { timeout: 5_000 }).catch(() => {})
+  // 开发服务器冷启动时网络会先静下来一阵，脚本还没画出任何东西。真的空白页等满时间后照常往下走。
+  if (!waitFor) await page.waitForFunction(() => document.body && (document.body.innerText.trim() || document.body.querySelector('img,svg,canvas,video,input')), undefined, { timeout: 8_000 }).catch(() => {})
   if (!waitFor) await refuseLogin(page, url)
   await settleFonts(page, (await Promise.all(sheets)).filter((x) => x !== null))
+  await page.evaluate(() => {
+    // 贴着屏幕顶边的细加载条（NProgress、react-top-loading-bar 等）只在加载时出现，收起的时机每次不同，不属于设计。
+    for (const e of document.querySelectorAll<HTMLElement>('body [style], #nprogress, #nprogress *')) {
+      const s = getComputedStyle(e), r = e.getBoundingClientRect()
+      if (e.id === 'nprogress' || (s.position === 'fixed' && r.top <= 0 && r.height <= 5 && !e.textContent!.trim() && /width|transform/.test(e.getAttribute('style') ?? ''))) e.style.setProperty('display', 'none', 'important')
+    }
+  })
   await holdClock(page, url)
   return page
 }

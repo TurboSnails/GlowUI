@@ -248,8 +248,8 @@ async function trim(b: Browser, c: Case, base: Shot, run: Run, locked: Set<strin
 /** 剔除没生效的改动并留下记录；一条都没生效才算失败。 */
 function prune(run: Run, next: Shot): Finding[] {
   const { live, dead } = splitEffective(next.m, run.changes)
-  const weak = new Set(next.plain ? splitEffective(next.plain, live).dead.map((d) => `${d.ref}|${d.property}`) : [])
-  for (const c of live) if (weak.has(`${c.ref}|${c.property}`)) c.strong = true
+  const weak = new Set(next.plain ? splitEffective(next.plain, live).dead.map((d) => `${d.selectors[0]}|${d.property}`) : [])
+  for (const c of live) if (weak.has(`${c.selectors[0]}|${c.property}`)) c.strong = true
   if (!dead.length) return []
   run.changes = live
   run.rejectedChanges = [...(run.rejectedChanges ?? []), ...dead.map((d) => ({ ref: d.ref, property: d.property, value: d.value, why: '没有生效' }))]
@@ -383,8 +383,8 @@ export async function carry(caseId: string, approved: ResolvedChange[]): Promise
   return stably(run, async (b) => {
     const base = await renderBase(b, c)
     const found = approved.flatMap((x) => {
-      const hit = base.m.nodes.filter((n) => n.kind === x.kind && (n.state || undefined) === x.state && (!x.col || n.col === x.col) && currentValue(n.style, x.property) === x.from)
-      return hit.length ? [{ ...x, selectors: hit.map((n) => n.selector), label: (hit[0]!.text || hit[0]!.tag) + (hit.length > 1 ? ` 等 ${hit.length} 处同类` : ''), region: hit[0]!.region }] : []
+      const hit = base.m.nodes.filter((n) => n.kind === x.kind && (n.state || undefined) === x.state && (!x.col || n.col === x.col) && (!x.is || n.about === x.is) && currentValue(n.style, x.property) === x.from)
+      return hit.length ? [{ ...x, selectors: hit.map((n) => n.selector), label: (x.is ? `内容是“${x.is}”的 ${hit[0]!.tag}` : hit[0]!.text || hit[0]!.tag) + (hit.length > 1 ? ` 等 ${hit.length} 处同类` : ''), region: hit[0]!.region }] : []
     })
     run.changes = mergeChanges(found)
     run.notes = '沿用已通过页面的改法'
@@ -418,7 +418,9 @@ export async function neighbours(caseId: string, url: string): Promise<string[]>
   const c: Case = { ...c0, source: { ...c0.source, url } }
   return withBrowser(async (b) => {
     const { page } = await open(b, c)
-    const found = await page.evaluate(() => [...document.querySelectorAll<HTMLAnchorElement>('nav a[href], aside a[href], header a[href], [role=navigation] a[href], [role=menu] a[href]')]
+    const found = await page.evaluate(() => [...document.querySelectorAll<HTMLAnchorElement>('nav a[href], aside a[href], header a[href], [role=navigation] a[href], [role=menu] a[href]'),
+      // 不少项目的侧栏和顶栏没有用语义标签，按位置认：贴着左边或顶边的一栏。
+      ...[...document.querySelectorAll<HTMLAnchorElement>('a[href]')].filter((a) => { const r = a.getBoundingClientRect(); return r.width > 0 && (r.right <= Math.min(340, innerWidth * 0.3) || r.bottom <= 90) })]
       .filter((a) => a.origin === location.origin && !a.hasAttribute('download') && a.target !== '_blank').map((a) => ({ path: a.pathname + a.search + (/^#!?\//.test(a.hash) ? a.hash : ''), text: a.textContent ?? '' })))
     await page.context().close()
     return [...new Set(found.filter((x) => !/log-?out|sign-?out|delete|remove|export|download|退出|注销|登出|删除|导出|下载/i.test(x.path + ' ' + x.text)).map((x) => x.path))]

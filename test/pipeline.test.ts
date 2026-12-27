@@ -29,6 +29,7 @@ const { caseDir, saveCase } = await import('../src/store.ts')
 const { freeze, importSaved, savedFolder, saveScript } = await import('../src/freeze.ts')
 const { openStatic, openUrl, withBrowser } = await import('../src/browser.ts')
 const { exportRun } = await import('../src/export.ts')
+const { measure } = await import('../src/measure.ts')
 
 // 没有文档类型、内容随机、自带轮播，样式由脚本注入到组件内部。
 const LIVE = `<title>t</title><link rel="stylesheet" href="/a.css"><meta name="csrf-token" content="SECRET1"><input type="hidden" value="SECRET2"><input type="password" value="SECRET3" style="display:none"><style>*{margin:0}body{font:16px/24px sans-serif}u{--w:3px;display:block;border:var(--w) solid;border-color:rgb(9,9,9)}i{display:block;width:20px;height:20px;background:url(/dot.svg)}</style><h1>标题</h1><p id="r"></p><img src="/dot.svg" alt=""><i></i><u>框</u><s>外部</s><picture><source srcset="/none.svg" media="(min-width:9999px)"><source srcset="/dot.svg?big 2x" media="(min-width:1px)"><img id="pic" src="/dot.svg" alt=""></picture><p id="nest">段落</p><img src="/missing" alt="缺图" width="9" height="9" style="position:absolute"><div id="sc" style="width:50px;height:24px;overflow:auto"><div style="width:300px;height:10px"></div></div><input value="旧"><x-a></x-a><div style="position:relative"><canvas width="30" height="30" style="display:block"></canvas><em style="position:absolute;inset:0;width:30px;background:red">盖</em></div><iframe srcdoc="<body style='margin:0;background:rgb(0,0,255)'>内嵌" width="60" height="40" style="border:0;display:block"></iframe><script>
@@ -72,6 +73,19 @@ test('页面偶尔换一种状态时重新加载；每次都变才判为不稳�
   const bad = await tune('flaky', { direction: 'type', agent: 'claude' })
   assert.equal(bad.error?.kind, 'unstable_page')
   assert.equal(bad.agent, undefined, '不稳定时不应调用模型')
+})
+
+test('页面顶部的加载进度条不算设计，收起得早晚都不影响；顶部的品牌色条保留', async () => {
+  extra = `<!doctype html><style>*{margin:0}.brand{position:fixed;top:0;height:4px;width:100%;background:red}</style><div class="brand"></div><div style="position:fixed;top:0;left:0;height:2px;width:100%"><div id="bar" style="height:100%;width:60%;background:blue"></div></div><h1>标题</h1><script>const n = new Uint8Array(1); crypto.getRandomValues(n); setTimeout(() => bar.style.width = '0%', n[0] * 12)</script>`
+  await withBrowser(async (b) => {
+    const seen = await Promise.all([1, 2, 3].map(async () => { const page = await openUrl(b, url + 'extra', { width: 400, height: 300 }); const m = await measure(page); await page.context().close(); return m.nodes.map((n) => n.tag + n.rect.h) }))
+    assert.deepEqual(seen, seen.map(() => ['div4', 'h1' + seen[0]![1]!.slice(2)]))
+  })
+})
+
+test('脚本过一会儿才画出内容时等它出来，不拿空白页当原样', async () => {
+  extra = '<!doctype html><div id="app"></div><script>setTimeout(() => { app.innerHTML = "<h1>来了</h1>" }, 2500)</script>'
+  await withBrowser(async (b) => { const page = await openUrl(b, url + 'extra', { width: 400, height: 300 }); assert.deepEqual((await measure(page)).nodes.flatMap((n) => n.text || []), ['来了']); await page.context().close() })
 })
 
 test('累计位移超限时只撤回必要的改动，其余保留', async () => {
