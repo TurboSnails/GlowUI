@@ -6,7 +6,7 @@ import { measure } from '../src/measure.ts'
 import { check, condense, guard, offDirection, splitEffective } from '../src/check.ts'
 import { DIRECTIONS, mergeChanges, parseChanges, resolveChanges, toCss } from '../src/patch.ts'
 import { classifyFailure, parseOutput, runAgent } from '../src/agents.ts'
-import { outline } from '../src/generate.ts'
+import { outline, parseInterview, rebuildPrompt } from '../src/generate.ts'
 import { gradeProbe } from '../src/probe.ts'
 import { diffPng, structuralFindings } from '../src/pipeline.ts'
 
@@ -18,6 +18,18 @@ const measureAll = (htmls: string[]) => withBrowser(async (b) => {
   return out
 })
 const rules = (f: { rule: string }[]) => f.map((x) => x.rule)
+
+test('思路必须成对且不同，旧回答和无效思路仍可使用；截图还原保持独立', () => {
+  const parse = (concepts?: unknown) => parseInterview(JSON.stringify({ overview: '店员发货', concepts }))
+  for (const invalid of [undefined, [], ['甲'], ['甲', ' 甲 '], ['甲', {}], ['甲', ' '], ['甲', '乙'.repeat(121)]]) {
+    assert.equal(parse(invalid).concepts, undefined)
+    assert.equal(parse(invalid).overview, '店员发货')
+  }
+  assert.deepEqual(parse([' 读订单 ', '找待发货']).concepts, ['读订单', '找待发货'])
+  const { prompt } = rebuildPrompt(size, [])
+  assert.match(prompt, /按原样还原/)
+  assert.doesNotMatch(prompt, /布局草图|视觉重心|基础色/)
+})
 
 test('硬性检查能抓到各类破坏，原版对自身零告警', async () => {
   const variants = {

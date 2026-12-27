@@ -171,7 +171,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         const all = pageRuns(x), runs = visibleRuns(all, x.approved)
         return {
           path: x.path, hints: x.hints.map((h) => message(h, p.agent)), ready: Boolean(x.ready), approved: x.approved ?? null,
-          runs: runs.map((r, i) => ({ id: r.id, recent: recent(r), name: `方案 ${LETTERS[i] ?? i + 1}`, from: runs.findIndex((y) => y.id === origin(all, r)), status: r.status, fit: r.fit, findings: r.findings.map((f) => ({ ...f, message: message(f.message, p.agent) })), changes: r.changes.map(({ label, region, property, from, value, reason }) => ({ label, region, property, from, value, reason })) })),
+          runs: runs.map((r, i) => ({ id: r.id, concept: r.concept, recent: recent(r), name: `方案 ${LETTERS[i] ?? i + 1}`, from: runs.findIndex((y) => y.id === origin(all, r)), status: r.status, fit: r.fit, findings: r.findings.map((f) => ({ ...f, message: message(f.message, p.agent) })), changes: r.changes.map(({ label, region, property, from, value, reason }) => ({ label, region, property, from, value, reason })) })),
         }
       }),
       applied: p.applied ? { ...p.applied, stale: stale(p) } : null,

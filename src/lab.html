@@ -122,6 +122,7 @@ input[type=range]{flex:1}
 <p class="note">页面有轮播或随机内容时勾选。之后每次微调都会用这次保存的画面。</p></div>
 <div id="image"><label class="field">界面截图<input type="file" id="shot" accept=".png,.jpg,.jpeg"></label></div>
 <div id="brief"><label class="field">页面需求<textarea id="want" maxlength="50000" placeholder="例如：给店员做一个订单列表，能快速找出待发货的订单"></textarea></label>
+<p class="note">写清谁会用、最常做什么、第一眼需要看到什么。有固定的品牌色或文案也可以一起写。</p>
 <label class="field">参考图（可选）<input type="file" id="ref" accept=".png,.jpg,.jpeg"></label></div>
 <div id="createSize"></div>
 <div class="row"><label>画面倍率 <input type="number" id="scale" value="2" min="0.1" max="4" step="0.1" required> 倍</label>
@@ -189,8 +190,8 @@ input[type=range]{flex:1}
 <section id="draft">
 <h2 id="draftTitle"></h2>
 <div id="ideas"><p class="note">最多写三个不同的想法，每个想法出一版。都留空就出一版。</p>
-<label class="field">想法一<input type="text" maxlength="1000" placeholder="例如：把今天最重要的事放在最上面"></label>
-<label class="field">想法二<input type="text" maxlength="1000"></label>
+<label class="field">想法一<input type="text" maxlength="1000" placeholder="例如：按发货时间排，先看快到期的订单"></label>
+<label class="field">想法二<input type="text" maxlength="1000" placeholder="例如：按状态分组，方便批量处理待发货订单"></label>
 <label class="field">想法三<input type="text" maxlength="1000"></label></div>
 <div class="row"><button class="primary" id="make"></button><span id="draftNote" class="note"></span></div>
 </section>
@@ -461,18 +462,20 @@ $('copyChanges').onclick = () => copyResult('changes')
 $('review').onclick = () => act('review', {}, data => {
   $('reviewLink').href = data.url; show('reviewLink',true); $('reviewLink').focus()
 })
-function checks(x) {
-  const verdict = x.verdict ?? (x.status === 'rejected' ? '不通过' : x.findings.length ? '通过，有几点要留意' : '通过')
-  return [el('h2', {className:'row'}, verdict), ...x.findings.map(f => el('p', {className:'finding ' + f.level}, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message))]
+function verdict(x) {
+  const result = x.verdict ?? (x.status === 'rejected' ? '不通过' : '通过')
+  return result === '通过' && x.findings.length ? '通过，有几点要留意' : result
 }
+const issues = x => x.findings.map(f => el('p', {className:'finding ' + f.level}, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message))
+const checks = x => [el('h2', {className:'row'}, verdict(x)), ...issues(x)]
 function shot(kind, size) {
   const q = new URLSearchParams({ id, kind, t:stamp })
   if (kind !== 'reference' && kind !== 'now') q.set('run', r.id)
   if (size) q.set('size', size)
-  return el('img', { src:'/img?' + q, alt:({ before:'改前', after:'改后', reference:'参考图', now:'页面现在的样子' })[kind], loading:size ? 'lazy' : 'eager' })
+  return el('img', { src:'/img?' + q, alt:({ before:'改前', after:r?.kind === 'design' ? '初稿' : '改后', reference:'参考图', now:'页面现在的样子' })[kind], loading:size ? 'lazy' : 'eager' })
 }
 // 截图按倍率拍，显示时回到网页里的真实宽度。
-const real = pic => { pic.style.maxWidth = 'min(100%, ' + c.viewport.width + 'px)'; return pic }
+const real = (pic, width = c.viewport.width) => { pic.style.maxWidth = 'min(100%, ' + width + 'px)'; return pic }
 const pair = size => el('div', {className:'two'}, ['before','after'].map(k => el('figure', {}, el('figcaption', {}, k === 'before' ? '改前' : '改后'), shot(k, size))))
 function options() {
   const local = !!r?.changes.length, whole = c.rewrite && Number($('screen').value) === 1
@@ -575,7 +578,7 @@ function results() {
     r = x; show('path',false); $('screen').value = r.screen
     results(); $('choices').querySelector('[aria-pressed=true]').focus()
   }, x === r)))
-  show('continue',r?.changes.length); show('fit',r?.changes.length)
+  show('continue',r?.changes.length); show('fit',r?.kind === 'design' || r?.changes.length)
   loadElements()
   options()
   if (!r) return
@@ -588,7 +591,8 @@ function results() {
   preview(); changes()
   const expanded = new Map([...$('fits').querySelectorAll('details')].map(d => [d.dataset.size,d.open]))
   $('fits').replaceChildren(...r.fits.map(x => el('details', { 'data-size':x.key, open:expanded.get(x.key) ?? true },
-    el('summary', {}, x.key.replace('x','×').replace('-dark',' 深色') + ' · ' + x.verdict), ...checks(x), x.shots ? pair(x.key) : null)))
+    el('summary', {}, x.key.replace('x','×').replace('-dark',' 深色') + '　' + verdict(x)), ...issues(x),
+    !x.shots ? null : r.kind === 'design' ? real(shot('after', x.key), parseInt(x.key, 10)) : pair(x.key))))
 }
 function workspace(data) {
   const first = !c

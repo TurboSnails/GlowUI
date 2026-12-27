@@ -20,7 +20,7 @@ let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ kind, text, images: content.length - 1, env: fs.existsSync('.env'), cwd: process.cwd() }) + '\\n')
   if (process.env.SLOW && text.includes(process.env.SLOW)) return setTimeout(() => {}, 60000)
   let out = ''
-  if (kind === 'ask') out = JSON.stringify({ overview: '像一本账本', dos: ['一'], donts: ['二'], outOfScope: [], questions: text.includes('不要再提问') || text.includes('已经问过的') ? [] : [{ question: '谁在用？', why: '因为', options: [{ label: '店员', effect: '松' }, { label: '老板', effect: '紧' }], recommended: 1 }] })
+  if (kind === 'ask') out = JSON.stringify({ overview: '像一本账本', dos: ['一'], donts: ['二'], concepts: JSON.parse(process.env.TEST_CONCEPTS ?? '[]'), outOfScope: [], questions: text.includes('不要再提问') || text.includes('已经问过的') ? [] : [{ question: '谁在用？', why: '因为', options: [{ label: '店员', effect: '松' }, { label: '老板', effect: '紧' }], recommended: 1 }] })
   else if (kind === 'tune' && text.includes('实际效果') && process.env.BACK) out = process.env.BACK.replace(/<(\\w+)>/, (_, tag) => text.match(new RegExp('(e\\\\d+) <' + tag + '>'))[1])
   else if (kind === 'tune') out = JSON.stringify({ unmet: JSON.parse(process.env.UNMET ?? '[]'), changes: Object.entries(JSON.parse(process.env.PLAN)).flatMap(([tag, css]) => { const ref = text.match(new RegExp('(e\\\\d+) <' + tag + '>'))?.[1]; return ref ? Object.entries(css).map(([property, value]) => ({ ref, property, value, reason: '' })) : [] }) })
   else { const steps = JSON.parse(process.env.EDIT), n = fs.readFileSync(${JSON.stringify(log)}, 'utf8').split('"kind":"edit"').length - 2; for (const [f, a, b] of steps[Math.min(n, steps.length - 1)]) { if (b === null) fs.rmSync(f); else fs.writeFileSync(f, (fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '').replace(a, b)) } out = '改好了' }
@@ -96,14 +96,17 @@ test('仅改页面保留通过和回答，改要求清除旧决定，历史设�
   const old = newRun(x.case, 'tune')
   old.createdAt = '2020-01-01T00:00:00.000Z'; old.status = 'candidate'; saveRun(old)
   x.approved = old.id
+  x.concepts = ['突出订单', '突出待发货']
   p.answers = [{ question: '谁在用？', answer: '店员' }]
   p.settled = true; p.feedback = { [x.path]: ['突出按钮'] }
   writeFileSync(P.designFile(p), '旧约定')
   P.describe(p, ' 太挤 ', [x.path, '/b'])
   assert.equal(p.pages[0]!.approved, old.id)
+  assert.equal(p.pages[1]!.concepts, undefined)
   assert.equal(p.answers.length, 1)
   P.describe(p, '颜色太浅', [x.path, '/b'])
   const saved = P.loadProject(p.id)
+  assert.equal(saved.pages[0]!.concepts, undefined)
   assert.ok(saved.wantAt! > old.createdAt)
   assert.deepEqual([saved.settled, saved.answers, saved.questions, saved.feedback, saved.pages[0]!.approved], [false, [], [], undefined, undefined])
   assert.equal(existsSync(P.designFile(p)), false)
@@ -197,6 +200,7 @@ test('一页走完全程：提问、出稿、按意见修改、通过，源码�
     assert.ok(readFileSync(join(dir, 'a.css'), 'utf8').endsWith('/*没提交*/'))
     writeFileSync(join(dir, 'a.css'), mine)
     d = await post('merge', {})
+    assert.equal(d.error, null)
     assert.match(readFileSync(join(dir, 'a.css'), 'utf8'), /font-size:24px/)
     assert.deepEqual([d.applied.merged.into, d.applied.merged.commit], [git(dir, 'branch', '--show-current'), git(dir, 'rev-parse', '--short', 'HEAD')])
     git(dir, 'revert', '-m', '1', '--no-edit', d.applied.merged.commit)
@@ -229,8 +233,12 @@ test('越界、内容被改、起点不一致都不提交，仓库保持原样',
   assert.deepEqual([git(dir, 'branch', '--list', 'glowui/*'), git(dir, 'worktree', 'list').split('\n').length], ['', 1])
 })
 
-test('出稿后回看实际画面补漏：只展示补过的那一版，仍能追溯到原来那版', async () => {
+test('两版分别按问答思路出稿，回看画面补漏后仍能追溯，修改意见不沿用旧思路', async (t) => {
   const dir = site('back')
+  const concepts = ['拉开导航和订单标题的间距，方便从上到下读。', '加重待发货的数量，先看到手头还有多少单。']
+  process.env.TEST_CONCEPTS = JSON.stringify(concepts)
+  t.after(() => { delete process.env.TEST_CONCEPTS })
+  const start = calls().length
   process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' }, p: { 'font-weight': '400' } }); process.env.UNMET = '["说明一"]'
   process.env.BACK = JSON.stringify({ unmet: [], changes: [{ ref: '<p>', property: 'color', value: '#555555', reason: '' }] })
   const s = await studio(make(dir).id, 0), get = async () => { for (;;) { const d = await (await fetch(s.url + 'api/state')).json() as any; if (!d.busy) return d; await new Promise((r) => setTimeout(r, 200)) } }
@@ -238,12 +246,21 @@ test('出稿后回看实际画面补漏：只展示补过的那一版，仍能�
   try {
     await get()
     let d = await post('answer', { round: 0, last: true })
+    assert.deepEqual(d.pages[0].runs.map((r: any) => r.concept).sort(), [...concepts].sort())
+    const prompts = calls().slice(start).filter((c) => c.kind === 'tune').map((c) => c.text)
+    assert.equal(prompts.length, 4)
+    for (const idea of concepts) {
+      assert.equal(prompts.filter((p) => p.includes(idea)).length, 2)
+      assert.ok(!d.design.text.includes(idea))
+    }
+    assert.ok(prompts.every((p) => concepts.filter((idea) => p.includes(idea)).length === 1))
     assert.deepEqual(d.pages[0].runs.map((r: any) => [r.name, r.changes.map((c: any) => c.property)]), [['方案 A', ['font-size', 'color']], ['方案 B', ['font-size', 'color']]])
     assert.ok(!JSON.stringify(d.pages[0].runs[0].findings).includes('说明一'), '说明按补过之后的画面重写')
     assert.match(calls().at(-1).text, /font-weight: 400（与原值相同）[\s\S]*没做到：说明一/, '没用上的改动和当时的说明都交代给它')
     process.env.PLAN = JSON.stringify({ h1: { 'font-size': '28px' } }); process.env.BACK = '{"changes":[]}'
     d = await post('draft', { page: 0, from: d.pages[0].runs[1].id, notes: '再大' })
     assert.deepEqual([d.pages[0].runs.length, d.pages[0].runs[2].from], [3, 1])
+    assert.equal(d.pages[0].runs[2].concept, undefined)
   } finally { delete process.env.BACK; await s.close() }
 })
 

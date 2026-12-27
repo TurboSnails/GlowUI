@@ -22,6 +22,12 @@ export function agentVersion(a: AgentId): string {
 type Shot = { m: Measurement; png: Buffer; blocked: string[]; lockedSelectors: string[]; audit: AuditItem[]; doubts: Finding[]; plain: Measurement | null; /** 最后停在哪个地址，可能被页面自己跳转过。 */ at: string }
 
 export type AuditItem = { id: string; help: string; count: number }
+const axeRules: Record<string, { help: string }> = createRequire(import.meta.url)('axe-core/locales/zh_CN.json').rules
+function auditHelp(item: AuditItem): string {
+  if (item.id === 'color-contrast') return '文字与背景对比度不足，请拉开两者的明暗差距'
+  if (item.id === 'button-name') return '请给按钮加上能说明操作的文字或无障碍名称'
+  return axeRules[item.id]?.help ?? item.help
+}
 const AXE = readFileSync(createRequire(import.meta.url).resolve('axe-core/axe.min.js'), 'utf8')
 async function axe(page: Page): Promise<AuditItem[]> {
   await page.evaluate(AXE)
@@ -209,7 +215,7 @@ function finish(run: Run, base: Shot, next: Shot, findings: Finding[]): Run {
   if (next.blocked.length > base.blocked.length) run.findings.push({ rule: 'external-request', level: 'fail', message: `候选请求了外部资源：${next.blocked.slice(0, 3).join('、')}` })
   for (const a of next.audit) {
     const before = base.audit.find((x) => x.id === a.id)?.count ?? 0
-    if (a.count > before) run.findings.push({ rule: `axe-${a.id}`, level: 'warn', message: `无障碍问题增加 ${before} → ${a.count}：${a.help}` })
+    if (a.count > before) run.findings.push({ rule: `axe-${a.id}`, level: 'warn', message: `无障碍问题增加 ${before} → ${a.count}：${auditHelp(a)}` })
   }
   if (d?.identical) run.findings.push({ rule: 'no-change', level: 'fail', message: '候选与原版像素完全相同' })
   // 实测 42 个可评审方案：肉眼看不出的两个是 0.009 和 0.055，其余最低 0.124。
@@ -278,7 +284,7 @@ async function ask(run: Run, agent: AgentId, req: { system: string; prompt: stri
   return res
 }
 
-export type TuneOptions = { direction: string; agent: AgentId; mode?: Mode; model?: string; notes?: string; parent?: string; scope?: string; timeoutMs?: number; via?: 'direct' | 'openui'; pairId?: string; screen?: number; /** DESIGN.md 全文，作为必须遵守的约束。 */ design?: string }
+export type TuneOptions = { direction: string; agent: AgentId; mode?: Mode; model?: string; notes?: string; parent?: string; scope?: string; timeoutMs?: number; via?: 'direct' | 'openui'; pairId?: string; concept?: string; screen?: number; /** DESIGN.md 全文，作为必须遵守的约束。 */ design?: string }
 
 /** 意见里指着元素说的，换成元素清单里的编号。清单里没有的只留文字。 */
 function pointed(notes: string, m: Measurement, locked: (s: string) => boolean): string {
@@ -300,7 +306,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
   const screen = o.screen ?? parent?.screen ?? c0.screen ?? 1, c: Case = { ...c0, screen }
   if (mode === 'html' && screen > 1) throw new Error('整页模式不分屏，请用 patch')
   const run = newRun(caseId, 'tune')
-  Object.assign(run, { direction: direction.id, mode, notes: o.notes, scope: o.scope, parent: o.parent, generator: via, pairId: o.pairId, ...(screen > 1 ? { screen } : {}) })
+  Object.assign(run, { direction: direction.id, mode, concept: o.concept, notes: o.notes, scope: o.scope, parent: o.parent, generator: via, pairId: o.pairId, ...(screen > 1 ? { screen } : {}) })
   return stably(run, async (b) => {
     const base = await renderBase(b, c)
     const from = parent ? await render(b, c, { css: toCss(parent.changes, true), locked: c.locked, ref: base.m }) : base
@@ -466,13 +472,30 @@ async function follow(b: Browser, c: Case, run: Run): Promise<Case> {
   return { ...c, screen: at ? Math.min(last, Math.max(0, Math.floor((at.rect.y - (m.lead ?? 0)) / (m.step ?? m.height))) + 1) : 1 }
 }
 
-/** 同一组改动换个尺寸或深浅色再核对一遍。不调用模型，也不改动原运行的结论。 */
+/** 初稿直接渲染当次生成的 HTML，不依赖用户后来确认的基线。 */
+async function renderDesign(b: Browser, c: Case, html: string) {
+  const next = await render(b, c, { html, audit: true })
+  const findings = structuralFindings(next.m, next.blocked)
+  for (const a of next.audit) {
+    findings.push({ rule: `axe-${a.id}`, level: 'warn', message: `${a.count} 处：${auditHelp(a)}` })
+  }
+  return { png: next.png, blocked: next.blocked, findings: condense(findings) }
+}
+
+/** 同一份初稿或一组改动换个尺寸或深浅色再核对。不调用模型，也不改动原运行的结论。 */
 export async function fit(caseId: string, runId: string, sizes: { width: number; height: number }[], colorScheme?: Case['colorScheme']): Promise<{ size: string; findings: Finding[]; dir: string }[]> {
   const run = loadRun(caseId, runId), c0 = loadCase(caseId)
-  if (!run.changes.length) throw new Error(`${runId} 没有属性补丁，不能换尺寸核对`)
+  const html = run.kind === 'design' && run.status !== 'failed' ? readFileSync(join(runDir(caseId, runId), 'candidate.html'), 'utf8') : undefined
+  if (!html && !run.changes.length) throw new Error(`${runId} 没有可核对的初稿或属性补丁`)
   return withBrowser((b) => Promise.all(sizes.map(async (s) => {
     const c = await follow(b, { ...c0, viewport: { ...s, scale: c0.viewport.scale }, colorScheme: colorScheme ?? c0.colorScheme }, run)
     const size = `${s.width}x${s.height}${c.colorScheme === 'dark' ? '-dark' : ''}`, dir = join(runDir(caseId, runId), 'fit', size)
+    if (html) {
+      const next = await renderDesign(b, c, html)
+      mkdirSync(dir, { recursive: true })
+      writeFileSync(join(dir, 'after.png'), next.png)
+      return { size, findings: next.findings, dir }
+    }
     try {
       const base = await renderBase(b, c), next = await render(b, c, { changes: run.changes, audit: true, ref: base.m })
       mkdirSync(dir, { recursive: true })
@@ -489,7 +512,7 @@ export async function fit(caseId: string, runId: string, sizes: { width: number;
 /** 找出在任一尺寸下越界的改动并撤掉，存成新版本；原运行不变。 */
 export async function fitFix(caseId: string, runId: string, sizes: { width: number; height: number }[], colorScheme?: Case['colorScheme']): Promise<Run> {
   const from = loadRun(caseId, runId), c0 = loadCase(caseId)
-  if (!from.changes.length) throw new Error(`${runId} 没有属性补丁，不能换尺寸核对`)
+  if (!from.changes.length) throw new Error(`${runId} 没有可撤回的属性补丁，请去掉 --fix`)
   const run = newRun(caseId, 'merge')
   run.changes = from.changes
   run.parent = runId
@@ -569,16 +592,16 @@ export async function design(caseId: string, o: { agent: AgentId; model?: string
   run.direction = o.concept
   run.notes = o.notes
   const designMd = join(dir, 'DESIGN.md')
-  const req = designPrompt({ size, brief: readFileSync(join(dir, src.path), 'utf8'), design: existsSync(designMd) ? readFileSync(designMd, 'utf8') : undefined, concept: o.concept, notes: o.notes, hasImage: Boolean(src.reference) })
+  const req = designPrompt({ size, brief: readFileSync(join(dir, src.path), 'utf8'), design: existsSync(designMd) ? readFileSync(designMd, 'utf8') : undefined, concept: o.concept, notes: o.notes, hasImage: Boolean(src.reference), dark: c.colorScheme === 'dark' })
   const res = await ask(run, o.agent, req, { ...(src.reference ? { image: join(dir, src.reference) } : {}), model: o.model, timeoutMs: o.timeoutMs })
   if (!res.ok) return failed(run, res.failure!, res.error!)
   return withBrowser(async (b) => {
     try {
-      const html = parseHtml(res.text), next = await render(b, c, { html })
+      const html = parseHtml(res.text), next = await renderDesign(b, c, html)
       writeFileSync(join(runDir(caseId, run.id), 'candidate.html'), html)
       writeFileSync(join(runDir(caseId, run.id), 'after.png'), next.png)
       run.blockedRequests = next.blocked
-      run.findings = structuralFindings(next.m, next.blocked)
+      run.findings = next.findings
       run.status = run.findings.some((f) => f.level === 'fail') ? 'rejected' : 'candidate'
     } catch (e) { return failed(run, 'parse_failed', (e as Error).message) }
     saveRun(run)

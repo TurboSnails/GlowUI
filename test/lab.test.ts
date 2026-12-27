@@ -21,6 +21,7 @@ process.stdin.on('data', d => input += d).on('end', () => {
   const title = text.match(/(e\\d+) <h1>/)?.[1]
   const result = text.includes('看不到图片的测试') ? 'IMAGE_UNAVAILABLE' : title
     ? JSON.stringify({ changes: [{ ref: title, property: 'font-size', value: text.includes('放大标题') ? '20px' : '18px', reason: '突出标题' }] })
+    : text.includes('固定宽度样例') ? '<!doctype html><html lang="zh"><title>订单</title><body style="width:680px"><h1>订单</h1><button></button></body></html>'
     : '<!doctype html><html><body><h1 style="font:16px/30px sans-serif">订单</h1></body></html>'
   console.log(JSON.stringify({ type:'result', result, usage:{} }))
 })
@@ -141,6 +142,36 @@ test('失败原因、重试和停止只用用户选的命令，忙时拒绝第�
   await task
   assert.equal(s.busy(), null)
   assert.equal((await state(id)).selected.runs.filter((x: any) => x.error === '已停止').length, 2)
+})
+
+test('确认前即可按初稿原文检查窄屏和无障碍，不改原结论，也不调用模型或提供撤回补丁', async () => {
+  const { id } = await post('create', { ...brief, size: '820x1180', dark: true })
+  const { made: [run] } = await post('design', { id, agent: 'claude', concepts: ['固定宽度样例'] })
+  const initial = loadRun(id, run), count = calls().length
+  assert.equal(initial.status, 'candidate')
+  assert.ok(initial.findings.some((f) => f.rule === 'axe-button-name' && f.level === 'warn'))
+  assert.match(calls().at(-1).text, /固定宽度样例[\s\S]*布局草图[\s\S]*深色模式[\s\S]*prefers-reduced-motion/)
+  await post('fit', { id, run, sizes: ['390x844', '820x1180'] })
+  const fits = (await state(id)).selected.runs[0].fits
+  assert.equal(fits.find((x: any) => x.key === '820x1180-dark').verdict, '通过')
+  const narrow = fits.find((x: any) => x.key === '390x844-dark')
+  assert.deepEqual([narrow.verdict, narrow.shots, narrow.fix], ['不通过', true, false])
+  assert.ok(narrow.findings.some((f: any) => f.message.includes('横向溢出')))
+  assert.equal((await fetch(s.url + 'img?' + new URLSearchParams({ id, run, kind: 'after', size: narrow.key }))).status, 200)
+  const { withBrowser } = await import('../src/browser.ts')
+  await withBrowser(async (browser) => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+    try {
+      await page.goto(s.url)
+      await page.locator(`#records [data-id="${id}"]`).click()
+      await page.locator('#fit summary').filter({ hasText: '390×844' }).waitFor()
+      assert.equal(await page.locator('#fits img[alt="初稿"]').count(), 2)
+      assert.equal(await page.locator('#repair').isVisible(), false)
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 390)
+    } finally { await page.context().close() }
+  })
+  assert.deepEqual(loadRun(id, run), initial)
+  assert.equal(calls().length, count)
 })
 
 test('初稿、确认、微调、接着改、换尺寸和导出', async () => {

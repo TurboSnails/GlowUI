@@ -38,6 +38,8 @@ export type Run = {
   status: 'candidate' | 'rejected' | 'failed'
   error?: { kind: string; message: string }
   direction?: string; mode?: Mode; notes?: string; scope?: string; parent?: string
+  /** 这版项目设计稿的思路，供看稿时对照。 */
+  concept?: string
   /** 整页模式下的生成路径；同一 pairId 的两次运行输入一致，可直接对比。 */
   generator?: 'direct' | 'openui'; pairId?: string
   agent?: { id: AgentId; version: string; model: string | null; usage: unknown; durationMs: number; exitCode: number | null }

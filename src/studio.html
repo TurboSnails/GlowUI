@@ -55,8 +55,7 @@ input.grow{flex:1;margin-top:0;min-width:220px}
 .seg button:last-child{border-radius:0 6px 6px 0}
 .seg [aria-pressed=true]{background:var(--text);color:var(--panel);border-color:var(--text)}
 .stage{flex:1;min-height:0;overflow:auto;padding:14px 20px 28px}
-.stage figure{margin:0}
-.stage figure+figure{margin-top:20px}
+.stage figure{width:100%;max-width:var(--page-width);min-width:0;margin:0 auto}
 figcaption{font-size:12px;color:var(--muted);padding-bottom:6px}
 figcaption button{min-height:26px;padding:1px 10px;margin-left:10px}
 .picture{position:relative}
@@ -78,8 +77,7 @@ dialog img{display:block;max-width:none}
 aside{overflow-wrap:anywhere}
 aside img{display:block;width:100%;margin-top:10px}
 .stage img{display:block;width:100%;height:auto;background:#fff;box-shadow:0 0 0 1px var(--line)}
-.two{display:grid;grid-template-columns:1fr 1fr;gap:16px}
-.two figure+figure{margin:0}
+.two{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
 aside{background:var(--panel);border-left:1px solid var(--line);overflow:auto;padding:18px}
 aside.wide{grid-column:1/-1;border:0;padding:32px 20px}
 aside.wide>*{max-width:860px;margin-inline:auto}
@@ -311,6 +309,7 @@ function side() {
       else {
         const bad = r.status === 'rejected', ok = p.approved === r.id
         out.push(el('section', {}, el('h2', {}, `${r.name}${ok ? '，已通过' : bad ? '，没通过检查' : ''}`),
+          r.concept && el('p', { className: 'note', style: 'margin-bottom:8px' }, r.concept),
           r.findings.map((f) => el('p', { className: `finding ${f.level}` }, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message)),
           !r.findings.length && el('p', { className: 'finding pass' }, el('b', {}, '✓'), '文字和图片都在，没有新增裁切或重叠'),
           el('div', { className: 'row' }, ok ? btn('撤回通过', () => post('reopen', { page: S.page })) : el('button', { className: 'primary', disabled: Boolean(d.busy) || bad, onclick: () => post('approve', { page: S.page, run: r.id }) }, '就用这一版'), !ok && d.pages.some((x) => x !== p && !x.approved && !x.runs.some((y) => y.recent)) && el('small', { className: 'note' }, '下一页出稿会用 AI 额度')), msg))
@@ -446,6 +445,7 @@ function annotate(pic, r) {
 function stage() {
   const d = S.d, at = step(), p = page()
   if (!p || at === 0) return
+  $('stage').style.setProperty('--page-width', d.viewport.width + 'px')
   const seg = (list, cur, set, label) => el('div', { className: 'seg', role: 'group', 'aria-label': label }, list.map(([v, name]) => el('button', { 'aria-pressed': String(v === cur), onclick: () => { set(v); render() } }, name)))
   const r = run(), applied = at === 3 && d.applied
   $('tools').replaceChildren(...[

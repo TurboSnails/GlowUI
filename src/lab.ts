@@ -261,8 +261,9 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     return existsSync(dir) ? readdirSync(dir).filter((k) => /^\d+x\d+(-dark)?$/.test(k)).flatMap((key) => {
       const f = db.data<Finding[]>(fitFile(r, key))
       if (!f) return []
-      const shots = ['before.png', 'after.png'].every((name) => existsSync(db.safe(join(dir, key, name))))
-      const fix = shots && f.some(trimmable) && !f.some((x) => x.rule === 'too-wide')
+      const names = r.kind === 'design' ? ['after.png'] : ['before.png', 'after.png']
+      const shots = names.every((name) => existsSync(db.safe(join(dir, key, name))))
+      const fix = shots && r.changes.length > 0 && f.some(trimmable) && !f.some((x) => x.rule === 'too-wide')
       return [{ key, ...checks(f), shots, fix }]
     }) : []
   }
@@ -377,7 +378,8 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     }),
     fit: (b: any) => work('正在检查尺寸', async () => {
       const c = db.get(b.id), r = db.run(c.id, b.run)
-      if (!r.changes.length || r.status === 'failed') return fail('请选择有改动的方案')
+      if (r.status === 'failed' || (!r.changes.length && r.kind !== 'design')) return fail('请选择初稿或有改动的方案')
+      if (r.kind === 'design') db.safe(join(runDir(c.id, r.id), 'candidate.html'))
       if (!Array.isArray(b.sizes) || !b.sizes.length || b.sizes.length > 4) return fail('请选一到四个尺寸')
       const sizes = [...new Set<unknown>(b.sizes)].map((s) => size(s, c.viewport.scale))
       const scheme = b.dark === true ? 'dark' : c.colorScheme

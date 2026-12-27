@@ -5,13 +5,13 @@ import { runAgent, type AgentId } from './agents.ts'
 import { hideOn, navLinks, openUrl, withBrowser } from './browser.ts'
 import { facts, lintDesign, tokensOf, writeDesign, type Voice } from './designmd.ts'
 import { freePort, startDev, type Running } from './devserver.ts'
-import { interviewPrompt, parseInterview, type Answer, type Question } from './generate.ts'
+import { interviewPrompt, parseInterview, type Answer, type Interview, type Question } from './generate.ts'
 import type { Measurement } from './measure.ts'
 import { mergeChanges, type ResolvedChange } from './patch.ts'
 import { carry, rendered, snapshot, tune } from './pipeline.ts'
 import { listRuns, loadRun, ROOT, runsDir, saveCase, saveRun, writeJson, type Case, type Run } from './store.ts'
 
-export type PageState = { path: string; case: string; hints: string[]; approved?: string; ready?: boolean }
+export type PageState = { path: string; case: string; hints: string[]; approved?: string; ready?: boolean; concepts?: Interview['concepts'] }
 export type Applied = { branch: string; approvals?: Record<string, string>; /** 已经合并到哪个分支。 */ merged?: { into: string; commit: string }; commit: string; at: string; files: string[]; note: string; pages: { path: string; diffs: string[]; pixels: number }[]; /** 多包仓库里，改到了这个应用以外的共用文件。 */ shared?: string[]; /** 没列出、但被公共组件带动的页面。 */ others?: { path: string; broken: string[]; pixels: number }[] }
 export type Project = {
   id: string
@@ -100,7 +100,7 @@ export function describe(p: Project, want: string, pages: string[]): void {
     p.wantAt = new Date().toISOString()
     p.answers = []; p.questions = []; p.outOfScope = []; p.settled = false
     delete p.voice; delete p.feedback
-    for (const x of p.pages) delete x.approved
+    for (const x of p.pages) { delete x.approved; delete x.concepts }
     rmSync(designFile(p), { force: true })
   }
   let n = p.pageNumber ?? Math.max(0, ...p.pages.map((x) => Number(x.case.match(/-(\d+)$/)?.[1] ?? 0)))
@@ -204,6 +204,8 @@ export async function interview(p: Project, last = false): Promise<boolean> {
   p.outOfScope = r.outOfScope
   p.questions = last ? [] : r.questions
   p.settled = !p.questions.length
+  // 备选思路只属于问答时的主页面，不把互斥的要求写进共用的 DESIGN.md。
+  if (p.settled && p.pages[0]) p.pages[0].concepts = r.concepts
   record(p, list)
   saveProject(p)
   return !p.settled
@@ -218,21 +220,24 @@ export function answer(p: Project, given: Record<string, string>): void {
   saveProject(p)
 }
 
-export const STYLES = ['稳妥：保留现在的气质，把主次、留白和对齐做扎实', '大胆：和“稳妥”那版一眼就能分出来。少用线和框，改用留白与浅底色分组；标题和关键数字明显更大，次要文字退得更后']
+export const STYLES = [
+  '稳妥：沿用当前阅读顺序，用已有的排版和间距规律理清相关内容，保留熟悉的位置和密度。',
+  '大胆：围绕最常做的操作或最需要辨认的内容重新分配视觉轻重，让人一眼找到它。根据页面选择对齐、分组或对比，避免只放大标题或换色。',
+]
 const ready = (r: Run) => r.status === 'candidate'
 export const pageRuns = (x: PageState) => (existsSync(join(ROOT, 'private', x.case, 'case.json')) ? listRuns(x.case) : [])
 
 /** 出设计稿。没有通过检查的自动带着原因重做一次。 */
 export async function draft(p: Project, x: PageState, o: { notes?: string; from?: string; stopped?: () => boolean } = {}): Promise<Run[]> {
   if (o.stopped?.()) throw new Error('已停止')
-  const design = designText(p), one = async (notes: string, parent?: string) => {
-    const go = (extra = '') => tune(x.case, { direction: 'overall', agent: p.agent, model: p.model, design, parent, notes: notes + extra, timeoutMs: 600_000 })
+  const design = designText(p), one = async (notes: string, parent?: string, concept?: string) => {
+    const go = (extra = '') => tune(x.case, { direction: 'overall', agent: p.agent, model: p.model, design, concept, parent, notes: notes + extra, timeoutMs: 600_000 })
     let r = await go()
     if (r.status === 'rejected' && !o.stopped?.()) r = await go(`\n上一次的方案被检查拦下，请避免：${r.findings.filter((f) => f.level === 'fail').map((f) => f.message).join('；')}`)
     if (!ready(r) || o.stopped?.()) return r
     // 出稿时看不到改完的样子，说到却没做到的地方要看过实际画面才知道。
     const lost = (r.rejectedChanges ?? []).map((c) => `- ${c.ref} 的 ${c.property}: ${c.value}（${c.why}）`), said = r.findings.filter((f) => f.rule === 'unmet').map((f) => `- ${f.message}`)
-    const seen = await tune(x.case, { direction: 'overall', agent: p.agent, model: p.model, design, parent: r.id, timeoutMs: 600_000, notes: `附件和清单是你刚出的这一版的实际效果。原来的要求：\n${notes}${lost.length ? `\n\n这些改动没有用上：\n${lost.join('\n')}` : ''}${said.length ? `\n\n你当时说明做不到或要留意的：\n${said.join('\n')}` : ''}\n\n逐条核对要求和规范里的效果有没有真的出现在画面里，再看有没有新毛病，例如没对齐、忽大忽小、该突出的没突出。只改这些地方，其余保持；没有要改的就返回空的 changes。unmet 按现在的画面重写。` })
+    const seen = await tune(x.case, { direction: 'overall', agent: p.agent, model: p.model, design, concept, parent: r.id, timeoutMs: 600_000, notes: `附件和清单是你刚出的这一版的实际效果。原来的要求：\n${notes}${lost.length ? `\n\n这些改动没有用上：\n${lost.join('\n')}` : ''}${said.length ? `\n\n你当时说明做不到或要留意的：\n${said.join('\n')}` : ''}\n\n逐条核对要求和规范里的效果有没有真的出现在画面里，按这一版的取向检查第一眼能否找到关键内容，分组是否清楚，有没有抢走注意力的装饰、没对齐或忽大忽小的地方。只改这些地方，其余保持；没有要改的就返回空的 changes。unmet 按现在的画面重写。` })
     if (!ready(seen)) { if (seen.status === 'rejected') saveRun({ ...seen, replaced: true }); return r }
     saveRun({ ...r, replaced: true })
     return seen
@@ -252,7 +257,14 @@ export async function draft(p: Project, x: PageState, o: { notes?: string; from?
       throw new Error('已停止')
     }
     if (approved.length) made = [await one(`${want()}${only}\n已经通过的其他页面是这样改的，这一页要看起来是同一套：\n${summary(approved)}${o.notes ? `\n补充：${o.notes}` : ''}`, base?.id)]
-    else made = await Promise.all(STYLES.map((s) => one(`${want()}${only}\n这一版的取向：${s}${o.notes ? `\n补充：${o.notes}` : ''}`)))
+    else {
+      // 重新出稿有新要求时，不再套用上次问答时的具体做法。
+      const concepts = o.notes ? undefined : x.concepts
+      made = await Promise.all(STYLES.map((style, i) => {
+        const concept = concepts?.[i]
+        return one(`${want()}${only}\n这一版的取向：${concept ?? style}${o.notes ? `\n补充：${o.notes}` : ''}`, undefined, concept)
+      }))
+    }
   }
   // 沿用过来的改法已经够用，模型没有要补充的，就用沿用的那一版。
   if (base && made.every((r) => r.error?.kind === 'no_valid_change')) return [base]
