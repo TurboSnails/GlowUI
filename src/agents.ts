@@ -1,4 +1,5 @@
 // 本机已登录 CLI 的适配层。只调用用户选定的那一个，失败不切换供应商。
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { spawn } from 'node:child_process'
 import { copyFileSync, existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -38,7 +39,7 @@ export type AgentResult = {
   stderr: string
 }
 
-const BIN: Record<AgentId, string> = { claude: 'claude', codex: 'codex', cursor: 'cursor-agent' }
+export const BIN: Record<AgentId, string> = { claude: 'claude', codex: 'codex', cursor: 'cursor-agent' }
 
 export function classifyFailure(output: string): FailureKind {
   if (/not logged in|please (log|sign) ?in|unauthorized|\b401\b|authentication/i.test(output)) return 'not_logged_in'
@@ -48,16 +49,16 @@ export function classifyFailure(output: string): FailureKind {
 }
 
 /** 中途按 Ctrl+C 时，独立进程组里的 CLI 不会自己停，要一起结束，免得继续耗额度。 */
-const running = new Set<number>()
-process.on('exit', () => { for (const pid of running) try { process.kill(-pid, 'SIGKILL') } catch { /* 已经退出 */ } })
+const running = new Map<number, object | undefined>(), owner = new AsyncLocalStorage<object>()
+process.on('exit', () => { for (const pid of running.keys()) try { process.kill(-pid, 'SIGKILL') } catch { /* 已经退出 */ } })
 
 const stopped = new Set<number>()
-let held = false
-/** 用户不想等了：结束正在进行的全部调用，已经拿到的结果不受影响。 */
-export function stopAgents(): void { held = true; for (const pid of running) { stopped.add(pid); try { process.kill(-pid, 'SIGKILL') } catch { /* 已经退出 */ } } }
+const held = new WeakSet<object>()
+/** 用户不想等了：结束这个项目正在进行的全部调用，已经拿到的结果和别的项目不受影响。还没启动的（例如正在截图准备）也拦住。 */
+export function stopAgents(who: object): void { held.add(who); for (const [pid, k] of running) if (k === who) { stopped.add(pid); try { process.kill(-pid, 'SIGKILL') } catch { /* 已经退出 */ } } }
 
-/** 停止也要拦住还没启动的调用（例如正在截图准备），开始下一件事时再放开。 */
-export function allowAgents(): void { held = false }
+/** 记下 fn 里发起的调用属于谁，供 stopAgents 使用。 */
+export function ownAgents<T>(who: object, fn: () => T): T { held.delete(who); return owner.run(who, fn) }
 
 type Raw = { code: number | null; stdout: string; stderr: string; timedOut: boolean; stopped?: boolean; spawnError?: NodeJS.ErrnoException }
 
@@ -66,7 +67,7 @@ function exec(bin: string, args: string[], stdin: string, cwd: string, timeoutMs
     // detached：超时时连同 CLI 派生的子进程一起结束。
     const child = spawn(bin, args, { cwd, detached: true })
     let stdout = '', stderr = '', timedOut = false
-    if (child.pid) running.add(child.pid)
+    if (child.pid) running.set(child.pid, owner.getStore())
     child.on('exit', () => running.delete(child.pid!))
     const timer = setTimeout(() => {
       timedOut = true
@@ -164,7 +165,7 @@ export async function runAgent(req: AgentRequest): Promise<AgentResult> {
       return to
     })
     const { args, stdin } = command(req, images, cwd)
-    const raw: Raw = held ? { code: null, stdout: '', stderr: '', timedOut: false, stopped: true } : await exec(BIN[req.agent], args, stdin, req.editIn ?? cwd, req.timeoutMs ?? 300_000)
+    const raw: Raw = held.has(owner.getStore() ?? req) ? { code: null, stdout: '', stderr: '', timedOut: false, stopped: true } : await exec(BIN[req.agent], args, stdin, req.editIn ?? cwd, req.timeoutMs ?? 300_000)
     const parsed = parseOutput(req.agent, raw.stdout)
     const base = {
       text: parsed.text, model: parsed.model ?? req.model ?? null, usage: parsed.usage, durationMs: Date.now() - started,

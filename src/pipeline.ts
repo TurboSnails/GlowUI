@@ -6,13 +6,13 @@ import type { Browser, Page } from 'playwright-core'
 import pixelmatch from 'pixelmatch'
 import { PNG } from 'pngjs'
 import { runAgent, type AgentId } from './agents.ts'
-import { coveredBy, hideOn, holdClock, openStatic, markRestless, openUrl, runClock, withBrowser } from './browser.ts'
+import { coveredBy, hideOn, holdClock, openStatic, markRestless, openUrl, runClock, withBrowser, navLinks } from './browser.ts'
 import { check, condense, cutOff, DEFAULT_CHECK, guard, offDirection, onScreen, splitEffective, trimmable, unexplained, type Finding, misfit, mismatches, offRight } from './check.ts'
 import { designPrompt, parseHtml, rebuildPrompt, tunePrompt, type Mode } from './generate.ts'
 import { viaOpenUI } from './openui.ts'
 import { markScroller, measure, screens, scrollPage, type Measurement } from './measure.ts'
 import { DIRECTIONS, groupNodes, mergeChanges, parseChanges, parseUnmet, resolveChanges, toCss, currentValue, type Direction, type ResolvedChange } from './patch.ts'
-import { baselineHtml, caseDir, loadCase, loadRun, newRun, runDir, saveExchange, saveRun, sha256, type Case, type Run } from './store.ts'
+import { baselineHtml, caseDir, loadCase, loadRun, newRun, runDir, saveExchange, saveRun, sha256, writeJson, type Case, type Run } from './store.ts'
 
 const BIN: Record<AgentId, string> = { claude: 'claude', codex: 'codex', cursor: 'cursor-agent' }
 export function agentVersion(a: AgentId): string {
@@ -197,6 +197,10 @@ function finish(run: Run, base: Shot, next: Shot, findings: Finding[]): Run {
   const dir = runDir(run.case, run.id)
   writeFileSync(join(dir, 'before.png'), base.png)
   writeFileSync(join(dir, 'after.png'), next.png)
+  // 测量用整页坐标，标注用截图像素。滚动后要减掉本屏的起点。
+  const m = next.m, sx = next.png.readUInt32BE(16) / m.width, sy = next.png.readUInt32BE(20) / m.height
+  writeJson(join(dir, 'elements.json'), m.nodes.filter((n) => onScreen(m, n)).map(({ selector, text, tag, rect: r }) =>
+    ({ selector, text, tag, x: r.x * sx, y: (r.y - m.top) * sy, w: r.w * sx, h: r.h * sy })))
   const d = diffPng(base.png, next.png)
   if (d) writeFileSync(join(dir, 'diff.png'), d.png)
   if (d && run.kind !== 'rebuild') findings.push(...unexplained(base.m, next.m, d.ratio))
@@ -276,6 +280,16 @@ async function ask(run: Run, agent: AgentId, req: { system: string; prompt: stri
 
 export type TuneOptions = { direction: string; agent: AgentId; mode?: Mode; model?: string; notes?: string; parent?: string; scope?: string; timeoutMs?: number; via?: 'direct' | 'openui'; pairId?: string; screen?: number; /** DESIGN.md 全文，作为必须遵守的约束。 */ design?: string }
 
+/** 意见里指着元素说的，换成元素清单里的编号。清单里没有的只留文字。 */
+function pointed(notes: string, m: Measurement, locked: (s: string) => boolean): string {
+  const groups = groupNodes(m, locked)
+  return notes.replace(/⟦(.*?)⟧ /g, (_, s) => {
+    const g = groups.find((x) => x.some((n) => n.selector === s)), n = g?.find((x) => x.selector === s)
+    if (!g || !n) return ''
+    return `${g[0]!.ref}${g.length > 1 ? `（这一行共 ${g.length} 个同类，点的是其中一个${n.about ? `，只改这种内容写 ${g[0]!.ref}=${n.about}` : ''}${n.col ? `，只改这一列写 ${n.ref}@col` : ''}）` : ''} `
+  })
+}
+
 export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
   const c0 = loadCase(caseId), direction = findDirection(c0, o.direction), mode = o.mode ?? 'patch'
   if (mode === 'html' && (c0.source.kind === 'url' || o.parent || o.scope)) throw new Error('整页模式只支持静态基线的首次生成；URL、局部迭代请用 patch')
@@ -304,7 +318,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
     const hidden = groupNodes(from.m, locked).filter((g) => !locked(g[0]!.selector) && !g.some((n) => onScreen(from.m, n))).flat().filter((n) => n.text).length
     const below: Finding[] = hidden ? [{ rule: 'below-fold', level: 'warn', message: `这一屏之外有 ${hidden} 段文字没有参与微调（整页约 ${screens(from.m)} 屏）。可用 --screen 指定第几屏` }] : []
     below.push(...base.doubts)
-    const req = tunePrompt({ mode, measurement: from.m, direction, locked, notes: o.notes, design: o.design, maxShift: c.check?.maxShift, ...(mode === 'html' ? { html: baselineHtml(c) } : {}) })
+    const req = tunePrompt({ mode, measurement: from.m, direction, locked, notes: o.notes && pointed(o.notes, from.m, locked), design: o.design, maxShift: c.check?.maxShift, ...(mode === 'html' ? { html: baselineHtml(c) } : {}) })
     const opt = { image, model: o.model, timeoutMs: o.timeoutMs }
     let upstream: string | null = null, res
     if (via === 'openui') {
@@ -418,12 +432,9 @@ export async function neighbours(caseId: string, url: string): Promise<string[]>
   const c: Case = { ...c0, source: { ...c0.source, url } }
   return withBrowser(async (b) => {
     const { page } = await open(b, c)
-    const found = await page.evaluate(() => [...document.querySelectorAll<HTMLAnchorElement>('nav a[href], aside a[href], header a[href], [role=navigation] a[href], [role=menu] a[href]'),
-      // 不少项目的侧栏和顶栏没有用语义标签，按位置认：贴着左边或顶边的一栏。
-      ...[...document.querySelectorAll<HTMLAnchorElement>('a[href]')].filter((a) => { const r = a.getBoundingClientRect(); return r.width > 0 && (r.right <= Math.min(340, innerWidth * 0.3) || r.bottom <= 90) })]
-      .filter((a) => a.origin === location.origin && !a.hasAttribute('download') && a.target !== '_blank').map((a) => ({ path: a.pathname + a.search + (/^#!?\//.test(a.hash) ? a.hash : ''), text: a.textContent ?? '' })))
+    const found = await navLinks(page)
     await page.context().close()
-    return [...new Set(found.filter((x) => !/log-?out|sign-?out|delete|remove|export|download|退出|注销|登出|删除|导出|下载/i.test(x.path + ' ' + x.text)).map((x) => x.path))]
+    return found.map((x) => x.path)
   })
 }
 

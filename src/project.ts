@@ -1,19 +1,21 @@
 // 优化一个现成的项目：问清楚 → 出设计稿 → 人工通过。改源码在 apply.ts。
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { runAgent, type AgentId } from './agents.ts'
+import { hideOn, navLinks, openUrl, withBrowser } from './browser.ts'
 import { facts, lintDesign, tokensOf, writeDesign, type Voice } from './designmd.ts'
 import { freePort, startDev, type Running } from './devserver.ts'
 import { interviewPrompt, parseInterview, type Answer, type Question } from './generate.ts'
 import type { Measurement } from './measure.ts'
 import { mergeChanges, type ResolvedChange } from './patch.ts'
 import { carry, rendered, snapshot, tune } from './pipeline.ts'
-import { listRuns, loadRun, ROOT, saveCase, saveRun, writeJson, type Case, type Run } from './store.ts'
+import { listRuns, loadRun, ROOT, runsDir, saveCase, saveRun, writeJson, type Case, type Run } from './store.ts'
 
 export type PageState = { path: string; case: string; hints: string[]; approved?: string; ready?: boolean }
-export type Applied = { branch: string; commit: string; at: string; files: string[]; note: string; pages: { path: string; diffs: string[]; pixels: number }[]; /** 多包仓库里，改到了这个应用以外的共用文件。 */ shared?: string[]; /** 没列出、但被公共组件带动的页面。 */ others?: { path: string; broken: string[]; pixels: number }[] }
+export type Applied = { branch: string; approvals?: Record<string, string>; /** 已经合并到哪个分支。 */ merged?: { into: string; commit: string }; commit: string; at: string; files: string[]; note: string; pages: { path: string; diffs: string[]; pixels: number }[]; /** 多包仓库里，改到了这个应用以外的共用文件。 */ shared?: string[]; /** 没列出、但被公共组件带动的页面。 */ others?: { path: string; broken: string[]; pixels: number }[] }
 export type Project = {
   id: string
+  name?: string
   /** 本地项目目录；只给了网址时没有，能出设计稿但不能改源码。 */
   root?: string
   /** 用户自己启动的地址。没有就由 GlowUI 启动。 */
@@ -23,6 +25,8 @@ export type Project = {
   agent: AgentId; model?: string
   viewport: Case['viewport']; colorScheme?: 'light' | 'dark'
   want: string
+  wantAt?: string
+  pageNumber?: number
   pages: PageState[]
   answers: Answer[]
   /** 正等着回答的问题。 */
@@ -32,6 +36,13 @@ export type Project = {
   /** 每个页面从看稿到通过之间提过的意见。 */
   feedback?: Record<string, string[]>
   applied?: Applied
+  /** 启动项目后在导航里找到的页面，供用户挑选。shot 表示小图已拍好。 */
+  found?: { path: string; name: string; shot?: boolean }[]
+}
+
+export function stale(p: Project): boolean {
+  const approvals = p.applied?.approvals
+  return Boolean(approvals && (Object.keys(approvals).length !== p.pages.length || p.pages.some((x) => !x.approved || approvals[x.case] !== x.approved)))
 }
 
 const PROJECTS = join(ROOT, 'projects')
@@ -39,7 +50,25 @@ export const projectDir = (id: string) => { if (!/^[a-z0-9][a-z0-9_-]{0,40}$/i.t
 const file = (id: string) => join(projectDir(id), 'project.json')
 export const isProject = (id: string) => /^[a-z0-9][a-z0-9_-]{0,40}$/i.test(id) && existsSync(file(id))
 export const loadProject = (id: string): Project => { if (!existsSync(file(id))) throw new Error(`找不到项目 ${id}`); return JSON.parse(readFileSync(file(id), 'utf8')) }
-export const saveProject = (p: Project) => { mkdirSync(projectDir(p.id), { recursive: true }); writeJson(file(p.id), p) }
+export const saveProject = (p: Project, name?: string) => {
+  mkdirSync(projectDir(p.id), { recursive: true })
+  // 工作室还开着时，保存进度也要保留首页刚改的名字。
+  if (name !== undefined || isProject(p.id)) p.name = (name ?? loadProject(p.id).name) || undefined
+  writeJson(file(p.id), p)
+}
+export function deleteProject(id: string): void {
+  const dir = projectDir(id), unsafe = () => new Error('项目记录里的编号或目录不对，请检查记录后再删除')
+  const check = (path: string) => { if (lstatSync(path, { throwIfNoEntry: false })?.isSymbolicLink()) throw unsafe() }
+  for (const path of [PROJECTS, dir, file(id), join(ROOT, 'private'), join(ROOT, 'runs')]) check(path)
+  const p = loadProject(id)
+  if (p.id !== id || !Array.isArray(p.pages)) throw unsafe()
+  const paths = p.pages.flatMap((x) => {
+    if (typeof x?.case !== 'string' || !x.case.startsWith(id + '-') || !/^\d+$/.test(x.case.slice(id.length + 1))) throw unsafe()
+    return [runsDir(x.case), join(ROOT, 'private', x.case)]
+  })
+  for (const path of paths) check(path)
+  for (const path of [...paths, dir]) rmSync(path, { recursive: true, force: true })
+}
 export const listProjects = () => (existsSync(PROJECTS) ? readdirSync(PROJECTS).filter(isProject).map(loadProject) : [])
 export const loginFile = (p: Project) => join(projectDir(p.id), 'login.json')
 
@@ -49,7 +78,7 @@ export function createProject(address: string, o: Pick<Project, 'agent' | 'viewp
   if (/^https?:\/\//.test(address)) {
     const u = new URL(address)
     url = u.origin; name = u.hostname
-    if (!pages.length && u.pathname !== '/') pages = [u.pathname + u.search]
+    if (!pages.length && (u.pathname !== '/' || u.search || u.hash)) pages = [u.pathname + u.search + u.hash]
   } else {
     if (!existsSync(address) || !statSync(address).isDirectory()) throw new Error(`找不到文件夹 ${address}`)
     root = realpathSync(resolve(address)); name = basename(root)
@@ -66,9 +95,23 @@ export function createProject(address: string, o: Pick<Project, 'agent' | 'viewp
 /** 填写或改动要优化的页面与要求。页面第一个是主页面，先定它的样子，其余跟随。 */
 export function describe(p: Project, want: string, pages: string[]): void {
   const paths = [...new Set(pages.map((x) => x.trim()).filter(Boolean).map((x) => { const u = /^https?:\/\//.test(x) ? new URL(x) : null; return u ? u.pathname + u.search + u.hash : x.startsWith('/') || x.startsWith('#') ? x.replace(/^#/, '/#') : '/' + x }))]
-  p.want = want.trim()
-  let n = Math.max(0, ...p.pages.map((x) => Number(x.case.match(/-(\d+)$/)?.[1] ?? 0)))
-  p.pages = paths.map((path) => p.pages.find((x) => x.path === path) ?? { path, case: `${p.id}-${++n}`, hints: [] })
+  if (p.want !== want.trim()) {
+    p.want = want.trim()
+    p.wantAt = new Date().toISOString()
+    p.answers = []; p.questions = []; p.outOfScope = []; p.settled = false
+    delete p.voice; delete p.feedback
+    for (const x of p.pages) delete x.approved
+    rmSync(designFile(p), { force: true })
+  }
+  let n = p.pageNumber ?? Math.max(0, ...p.pages.map((x) => Number(x.case.match(/-(\d+)$/)?.[1] ?? 0)))
+  p.pages = paths.map((path) => {
+    const old = p.pages.find((x) => x.path === path)
+    if (old) return old
+    let id: string
+    do { id = `${p.id}-${++n}` } while (['cases', 'private', 'runs'].some((dir) => existsSync(join(ROOT, dir, id))))
+    return { path, case: id, hints: [] }
+  })
+  p.pageNumber = n
   saveProject(p)
 }
 
@@ -96,6 +139,31 @@ export function pointTo(p: Project, base: string): void {
       check: { maxShift: 1e6, maxHeightChange: 1200 },
     }, join(ROOT, 'private', x.case))
   }
+}
+
+export const foundFile = (p: Project, i: number) => join(projectDir(p.id), `found-${i}.jpg`)
+/** 打开项目的首页，把导航能到的页面找出来，各拍一张小图，用户点选就行，不用自己写路径。 */
+export async function discover(p: Project, base: string, say: (s: string) => void): Promise<void> {
+  const login = existsSync(loginFile(p)) ? loginFile(p) : undefined, from = p.pages[0]?.path ?? '/'
+  await withBrowser(async (b) => {
+    const open = async (path: string) => { const page = await openUrl(b, base + path, { width: p.viewport.width, height: p.viewport.height }, 0.4, undefined, p.colorScheme, undefined, login); await hideOn(page, DEV_TOOLS); return page }
+    say('正在找项目里有哪些页面')
+    const first = await open(from), at = first.url().slice(new URL(base).origin.length), links = (await navLinks(first)).filter((x) => x.path !== from && x.path !== at)
+    const title = await first.title()
+    p.found = [{ path: from, name: from === '/' ? '首页' : title || from }, ...links.slice(0, 15).map((x) => ({ path: x.path, name: x.text.slice(0, 24) || x.path }))]
+    const shoot = async (page: Awaited<ReturnType<typeof open>>, i: number) => { writeFileSync(foundFile(p, i), await page.screenshot({ type: 'jpeg', quality: 70, animations: 'disabled' })); p.found![i]!.shot = true }
+    await shoot(first, 0); await first.context().close()
+    // 一次开 4 个，慢机器也不至于卡住。个别页面打不开就没有小图，仍然可以选。
+    const todo = p.found.map((_, i) => i).slice(1)
+    await Promise.all([1, 2, 3, 4].map(async () => {
+      for (let i = todo.shift(); i !== undefined; i = todo.shift()) {
+        say(`找到 ${p.found!.length} 个页面，正在拍小图`)
+        const page = await open(p.found![i]!.path).catch(() => null)
+        if (page) { await shoot(page, i).catch(() => {}); await page.context().close() }
+      }
+    }))
+  })
+  saveProject(p)
 }
 
 export const shotFile = (p: Project, x: PageState) => join(projectDir(p.id), `${x.case}.png`)
@@ -155,12 +223,13 @@ const ready = (r: Run) => r.status === 'candidate'
 export const pageRuns = (x: PageState) => (existsSync(join(ROOT, 'private', x.case, 'case.json')) ? listRuns(x.case) : [])
 
 /** 出设计稿。没有通过检查的自动带着原因重做一次。 */
-export async function draft(p: Project, x: PageState, o: { notes?: string; from?: string } = {}): Promise<Run[]> {
+export async function draft(p: Project, x: PageState, o: { notes?: string; from?: string; stopped?: () => boolean } = {}): Promise<Run[]> {
+  if (o.stopped?.()) throw new Error('已停止')
   const design = designText(p), one = async (notes: string, parent?: string) => {
     const go = (extra = '') => tune(x.case, { direction: 'overall', agent: p.agent, model: p.model, design, parent, notes: notes + extra, timeoutMs: 600_000 })
     let r = await go()
-    if (r.status === 'rejected') r = await go(`\n上一次的方案被检查拦下，请避免：${r.findings.filter((f) => f.level === 'fail').map((f) => f.message).join('；')}`)
-    if (!ready(r)) return r
+    if (r.status === 'rejected' && !o.stopped?.()) r = await go(`\n上一次的方案被检查拦下，请避免：${r.findings.filter((f) => f.level === 'fail').map((f) => f.message).join('；')}`)
+    if (!ready(r) || o.stopped?.()) return r
     // 出稿时看不到改完的样子，说到却没做到的地方要看过实际画面才知道。
     const lost = (r.rejectedChanges ?? []).map((c) => `- ${c.ref} 的 ${c.property}: ${c.value}（${c.why}）`), said = r.findings.filter((f) => f.rule === 'unmet').map((f) => `- ${f.message}`)
     const seen = await tune(x.case, { direction: 'overall', agent: p.agent, model: p.model, design, parent: r.id, timeoutMs: 600_000, notes: `附件和清单是你刚出的这一版的实际效果。原来的要求：\n${notes}${lost.length ? `\n\n这些改动没有用上：\n${lost.join('\n')}` : ''}${said.length ? `\n\n你当时说明做不到或要留意的：\n${said.join('\n')}` : ''}\n\n逐条核对要求和规范里的效果有没有真的出现在画面里，再看有没有新毛病，例如没对齐、忽大忽小、该突出的没突出。只改这些地方，其余保持；没有要改的就返回空的 changes。unmet 按现在的画面重写。` })
@@ -178,12 +247,19 @@ export async function draft(p: Project, x: PageState, o: { notes?: string; from?
     const approved = p.pages.filter((y) => y !== x && y.approved).flatMap((y) => loadRun(y.case, y.approved!).changes)
     const shared = approved.length ? await carry(x.case, approved) : null
     if (shared && ready(shared)) base = shared
+    if (o.stopped?.()) {
+      if (base) return [base]
+      throw new Error('已停止')
+    }
     if (approved.length) made = [await one(`${want()}${only}\n已经通过的其他页面是这样改的，这一页要看起来是同一套：\n${summary(approved)}${o.notes ? `\n补充：${o.notes}` : ''}`, base?.id)]
     else made = await Promise.all(STYLES.map((s) => one(`${want()}${only}\n这一版的取向：${s}${o.notes ? `\n补充：${o.notes}` : ''}`)))
   }
   // 沿用过来的改法已经够用，模型没有要补充的，就用沿用的那一版。
   if (base && made.every((r) => r.error?.kind === 'no_valid_change')) return [base]
-  if (made.every((r) => r.status === 'failed')) throw new Error(made[0]!.error!.message)
+  if (made.every((r) => r.status === 'failed')) {
+    const { kind, message } = made[0]!.error!
+    throw new Error(`[${kind}] ${message}`)
+  }
   return made
 }
 const summary = (list: ResolvedChange[]) => mergeChanges(list).slice(0, 60).map((c) => `- ${c.label}：${c.property} ${c.from} → ${c.value}`).join('\n')
@@ -195,7 +271,7 @@ export async function approve(p: Project, x: PageState, runId: string): Promise<
   x.approved = runId
   // 看过设计稿后提的意见也是决定，写进规范，免得和最初的说法矛盾。
   const said: string[] = []
-  for (let y: Run | undefined = r; y; y = y.parent ? pageRuns(x).find((z) => z.id === y!.parent) : undefined) { const t = y.notes?.match(/对方看过之后说：([\s\S]*)\n只改和这条意见有关/)?.[1]; if (t && !said.includes(t)) said.unshift(t) }
+  for (let y: Run | undefined = r; y; y = y.parent ? pageRuns(x).find((z) => z.id === y!.parent) : undefined) { const t = y.notes?.match(/对方看过之后说：([\s\S]*)\n只改和这条意见有关/)?.[1]; const plain = t?.replace(/⟦.*?⟧ /g, ''); if (plain && !said.includes(plain)) said.unshift(plain) }
   p.feedback = { ...p.feedback, [x.path]: said }
   saveProject(p)
   record(p, await Promise.all(p.pages.map((y) => (y.approved ? rendered(y.case, loadRun(y.case, y.approved).changes) : measured(p, y))).slice(0, 8)))

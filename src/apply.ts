@@ -10,7 +10,7 @@ import { freePort, startDev, type Running } from './devserver.ts'
 import { applyPrompt } from './generate.ts'
 import { damaged } from './check.ts'
 import { compareWith, diffPng, glance, neighbours, target } from './pipeline.ts'
-import { designFile, designText, projectDir, saveProject, type Applied, type Project } from './project.ts'
+import { designFile, designText, projectDir, saveProject, stale, type Applied, type Project } from './project.ts'
 import { loadRun } from './store.ts'
 
 const run = promisify(execFile)
@@ -55,8 +55,34 @@ export async function gitState(p: Project): Promise<{ top: string; dirty: string
   return { top, dirty: lines(await git(top, 'status', '--porcelain')).map((l) => l.slice(3)) }
 }
 
+/** 这次改动的代码差异，给用户在网页里看。 */
+export async function patchText(p: Project): Promise<string> {
+  if (!p.applied) throw new Error('还没有改到项目里')
+  return git((await gitState(p)).top, 'show', '--format=', p.applied.commit)
+}
+
+/** 只合并用户看过的那次提交，分支可能已经被改过。 */
+export async function mergeApplied(p: Project): Promise<void> {
+  if (!p.applied) throw new Error('还没有改到项目里')
+  if (stale(p)) throw new Error('设计已经变了，请重新改到项目里')
+  const { top } = await gitState(p), into = await git(top, 'branch', '--show-current')
+  if (!into) throw new Error('项目当前不在任何分支上，请先切换到要合并到的分支')
+  if (into === p.applied.branch) throw new Error(`项目当前就在 ${into} 上，不需要合并`)
+  // 用户自己正在合并时不插手，否则失败后的退回会把他的进度也取消。
+  const merging = () => git(top, 'rev-parse', '-q', '--verify', 'MERGE_HEAD').catch(() => '')
+  if (await merging()) throw new Error('项目里有一次没做完的合并，请先处理完')
+  const commit = await git(top, 'rev-parse', '--verify', '--end-of-options', p.applied.commit + '^{commit}').catch(() => { throw new Error('找不到上次改好的提交，请重新改到项目里') })
+  try { await git(top, 'merge', '--no-ff', '-m', `合并 ${p.applied.branch}`, commit) } catch (e) {
+    if (await merging() === commit) await git(top, 'merge', '--abort').catch(() => {})
+    const why = e as { stdout?: string; stderr?: string }
+    throw new Error(`没能合并到 ${into}，项目保持原样。原因：${`${why.stderr ?? ''}\n${why.stdout ?? ''}`.trim().slice(0, 600)}`)
+  }
+  p.applied.merged = { into, commit: await git(top, 'rev-parse', '--short', 'HEAD') }
+  saveProject(p)
+}
+
 export async function apply(p: Project, o: { designMd?: boolean; say?: (s: string) => void } = {}): Promise<Applied> {
-  const say = o.say ?? (() => {}), pages = p.pages.map((x) => { if (!x.approved) throw new Error(`${x.path} 还没有通过`); return { ...x, changes: loadRun(x.case, x.approved).changes } })
+  const say = o.say ?? (() => {}), pages = p.pages.map((x) => { if (!x.approved) throw new Error(`${x.path} 还没有通过`); return { ...x, approved: x.approved, changes: loadRun(x.case, x.approved).changes } })
   const { top, dirty } = await gitState(p), holder = realpathSync(mkdtempSync(join(tmpdir(), 'glowui-work-'))), tree = join(holder, 'work'), sub = relative(realpathSync(top), p.root!)
   const root = join(tree, sub)
   // 中途退出也要把副本收掉，不在用户的仓库里留下登记。
@@ -163,7 +189,7 @@ export async function apply(p: Project, o: { designMd?: boolean; say?: (s: strin
       // 不绕过项目自己的提交检查。
       throw new Error(`代码已改好并核对过，但没能提交（多半是项目的提交检查没通过）：${String((e as { stderr?: string }).stderr || (e as Error).message).trim().slice(-600)}\n改动保存在 ${patch}，可以在项目里用 git apply 取用`)
     }
-    p.applied = { branch, commit: await git(tree, 'rev-parse', '--short', 'HEAD'), at: new Date().toISOString(), files, note, pages: result.map(({ path, diffs, pixels }) => ({ path, diffs, pixels })), others: touched, shared: sub ? files.filter((f) => !f.startsWith(sub + '/')) : [] }
+    p.applied = { branch, commit: await git(tree, 'rev-parse', 'HEAD'), approvals: Object.fromEntries(pages.map((x) => [x.case, x.approved])), at: new Date().toISOString(), files, note, pages: result.map(({ path, diffs, pixels }) => ({ path, diffs, pixels })), others: touched, shared: sub ? files.filter((f) => !f.startsWith(sub + '/')) : [] }
     saveProject(p)
     return p.applied
   } finally {

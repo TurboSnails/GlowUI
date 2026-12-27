@@ -12,6 +12,7 @@
     "glowui": "src/cli.ts"
   },
   "scripts": {
+    "start": "node src/cli.ts",
     "glowui": "node src/cli.ts",
     "test": "node --test --test-concurrency=3 'test/*.test.ts'",
     "typecheck": "tsc --noEmit"

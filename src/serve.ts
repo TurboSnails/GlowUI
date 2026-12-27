@@ -1,0 +1,40 @@
+// 本机网页共用的服务：只听本机地址，拒绝其他网站发来的请求。
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
+import { existsSync, readFileSync } from 'node:fs'
+
+export const json = (res: ServerResponse, code: number, v: unknown): void => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(v)) }
+export function image(res: ServerResponse, file: string): void {
+  if (!existsSync(file)) return json(res, 404, { error: '没有这张图' })
+  res.writeHead(200, { 'content-type': file.endsWith('.jpg') ? 'image/jpeg' : 'image/png', 'cache-control': 'no-store' }); res.end(readFileSync(file))
+}
+async function body(req: IncomingMessage, limit = 1e6): Promise<any> {
+  req.setEncoding('utf8')
+  let s = ''
+  for await (const d of req) { s += d; if (s.length > limit) throw new Error('请求过大') }
+  return JSON.parse(s || '{}')
+}
+
+export type Served = { port: number; url: string; /** 最近一次有网页来访的时间。 */ seen: () => number; close: () => void }
+/** page 是首页的 HTML；get 处理其余 GET，处理了就返回 true；actions 对应 POST /api/<名字>，返回值作为应答。 */
+export async function serve(o: { port: number; limit?: number; page: string | Buffer; get: (url: URL, res: ServerResponse) => boolean | Promise<boolean>; actions: Record<string, (b: any) => unknown> }): Promise<Served> {
+  let seen = performance.now()
+  const server = createServer(async (req, res) => {
+    res.setHeader('connection', 'close') // 电脑睡眠再醒来时，浏览器可能复用已被服务端关掉的长连接而报错；本机请求不需要长连接。
+    try {
+      const host = req.headers.host ?? '', actual = (server.address() as { port: number }).port
+      // 防 DNS 重绑定与跨站提交。
+      if (host !== `127.0.0.1:${actual}` && host !== `localhost:${actual}`) return json(res, 403, { error: '拒绝访问' })
+      if (req.method === 'POST' && req.headers.origin !== `http://${host}`) return json(res, 403, { error: '拒绝跨站请求' })
+      seen = performance.now()
+      const url = new URL(req.url!, `http://${host}`)
+      if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'" }); return void res.end(o.page) }
+      if (req.method === 'GET' && await o.get(url, res)) return
+      const act = req.method === 'POST' ? url.pathname.match(/^\/api\/(\w+)$/)?.[1] : undefined
+      if (act && Object.hasOwn(o.actions, act)) return json(res, 200, await o.actions[act]!(await body(req, o.limit)) ?? {})
+      return json(res, 404, { error: '没有这个地址' })
+    } catch (e) { return json(res, 400, { error: (e as Error).message }) }
+  })
+  await new Promise<void>((ok, no) => { server.on('error', no); server.listen(o.port, '127.0.0.1', ok) })
+  const port = (server.address() as { port: number }).port
+  return { port, url: `http://127.0.0.1:${port}/`, seen: () => seen, close: () => { server.closeAllConnections(); server.close() } }
+}

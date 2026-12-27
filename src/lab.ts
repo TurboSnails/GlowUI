@@ -1,0 +1,548 @@
+// 单页工具：列表只看记录名，打开一份才读它的方案。
+import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { delimiter, extname, join, resolve, sep } from 'node:path'
+import { AGENTS, BIN, ownAgents, stopAgents, type AgentId } from './agents.ts'
+import { withBrowser } from './browser.ts'
+import { create } from './cases.ts'
+import { trimmable, type Finding } from './check.ts'
+import { changelog, exportRun } from './export.ts'
+import { saveScript } from './freeze.ts'
+import { BOOST, DIRECTIONS, toCss } from './patch.ts'
+import { accept, design, fit, fitFix, merge, rebuild, snapshot, tune } from './pipeline.ts'
+import { loadReview, serve as review } from './review.ts'
+import { compareFiles } from './scene.ts'
+import { image, json, serve } from './serve.ts'
+import { caseDir, loadCase, loadRun, ROOT, runDir, runsDir, saveCase, writeJson, type Case, type Run } from './store.ts'
+
+const idPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/i
+const sizePattern = /^([1-9]\d{0,3})x([1-9]\d{0,3})$/
+const fail = (s: string): never => { throw new Error(s) }
+const text = (v: unknown, limit: number, what: string) => {
+  if (typeof v !== 'string' || v.length > limit) fail(`请填写${what}，最多 ${limit} 个字`)
+  return (v as string).trim()
+}
+const title = (v: unknown) => text(v, 100, '名称') || fail('请给这份记录起个名字')
+function lines(value: unknown, label: string, limit = 50) {
+  const list = typeof value === 'string' ? value.split(/\r\n?|\n/) : value
+  if (!Array.isArray(list)) return fail(`请在“${label}”里每行填一项`)
+  const out: { value: string; where: string }[] = []
+  for (const [i, raw] of list.entries()) {
+    const where = `“${label}”第 ${i + 1} 行`
+    if (typeof raw !== 'string' || /[\x00-\x08\x0a-\x1f\x7f]/.test(raw)) return fail(where + '有无效字符，请重新填写')
+    if (!raw.trim()) continue
+    if (raw.length > 500) return fail(where + '太长，请缩短到 500 个字以内')
+    if (out.length >= limit) return fail(where + `超出上限，最多填 ${limit} 项`)
+    out.push({ value: raw.trim(), where })
+  }
+  return out
+}
+async function selectors(...groups: ReturnType<typeof lines>[]) {
+  const all = groups.flat()
+  if (!all.length) return
+  const bad = await withBrowser(async (browser) => {
+    const page = await browser.newPage()
+    try {
+      return await page.evaluate((list) => list.findIndex((s) => {
+        try { document.querySelector(s); return false } catch { return true }
+      }), all.map((x) => x.value))
+    } finally { await page.context().close() }
+  })
+  if (bad >= 0) return fail(all[bad]!.where + '的选择器写法有误，请检查括号和符号，例如 .header')
+}
+const values = (list: ReturnType<typeof lines>) => list.map((x) => x.value)
+async function rules(b: any) {
+  const lock = lines(b.lock ?? b.locked ?? [], '不许改动的部分'), hide = lines(b.hide ?? [], '要隐藏的部分')
+  const wait = lines(b.waitFor ?? b['wait-for'] ?? '', '等这个元素出现再截图', 1)
+  await selectors(lock, hide, wait)
+  return { lock: values(lock), hide: values(hide), waitFor: wait[0]?.value }
+}
+function modelOf(value: unknown) {
+  if (value == null || value === '') return undefined
+  if (typeof value !== 'string' || value.length > 200 || /[\x00-\x1f\x7f]/.test(value) || value.trim().startsWith('-')) return fail('请检查模型名称，或留空使用默认模型')
+  return value.trim() || undefined
+}
+function size(v: unknown, scale = 1) {
+  const m = typeof v === 'string' && v.match(sizePattern)
+  if (!m || +m[1]! > 8192 || +m[2]! > 8192 || +m[1]! * +m[2]! * scale ** 2 > 32e6) return fail('请填写宽和高，最大边长 8192 像素。画面太大时请调低倍率')
+  return { width: +m[1]!, height: +m[2]! }
+}
+const installed = (a: AgentId) => (process.env.PATH ?? '').split(delimiter).some((d) => {
+  if (!d) return false
+  const f = join(d, BIN[a])
+  try { accessSync(f, constants.X_OK); return statSync(f).isFile() } catch { return false }
+})
+const directions = (c: Case) => [...(c.directions ?? DIRECTIONS)].sort((a, b) => Number(b.id === 'overall') - Number(a.id === 'overall')).map(({ id, title }) => ({ id, title }))
+
+function filename(f: any) {
+  if (typeof f?.name !== 'string' || !/^[^/\\\x00-\x1f\x7f]+$/.test(f.name) || /^\.{1,2}$/.test(f.name) || Buffer.byteLength(f.name) > 255) return fail('文件名有问题，请重新选择文件')
+  return f.name as string
+}
+function bytes(data: unknown) {
+  if (typeof data !== 'string') return fail('读不到文件，请重新选择')
+  const body = Buffer.from(data, 'base64')
+  if (body.toString('base64') !== data) return fail('文件内容有问题，请重新选择')
+  return body
+}
+// 上传文件只取后缀，磁盘上的名字由服务端决定。
+function upload(dir: string, name: string, f: any, kind: 'html' | 'image' | 'compare') {
+  filename(f)
+  if (typeof f.data !== 'string' || !f.data.trim()) return fail('请选择一个有内容的文件')
+  const ext = extname(f.name).toLowerCase(), file = join(dir, name + ext)
+  if (kind !== 'image' && (ext === '.html' || kind === 'html' && ext === '.mhtml')) writeFileSync(file, f.data)
+  else {
+    if (kind === 'html' || ext !== '.png' && (kind !== 'image' || !['.jpg', '.jpeg'].includes(ext))) return fail('请选用页面上列出的文件格式')
+    const body = bytes(f.data)
+    if (!body.subarray(0, 8).toString('hex').startsWith(ext === '.png' ? '89504e470d0a1a0a' : 'ffd8ff')) return fail('图片内容和文件名对不上，请重新选择 PNG 或 JPG 图片')
+    writeFileSync(file, body)
+  }
+  return file
+}
+function savedPage(dir: string, b: any) {
+  const file = upload(dir, 'page', b.file, 'html')
+  if (b.assets === undefined) return file
+  if (!file.endsWith('.html') || !Array.isArray(b.assets) || !b.assets.length || b.assets.length > 1000) return fail('请选 HTML 同名的素材文件夹，最多 1000 个文件')
+  const folder = join(dir, 'page_files')
+  mkdirSync(folder)
+  for (const asset of b.assets) {
+    const path = join(folder, filename(asset))
+    if (existsSync(path)) return fail('素材文件名重复，请重新选择文件夹')
+    writeFileSync(path, bytes(asset.data), { flag: 'wx' })
+  }
+  return file
+}
+function comparison(dir: string, side: string, input: any) {
+  const list = Array.isArray(input) ? input : [input]
+  if (list.length === 1 && !/\.uitree\.json$/i.test(filename(list[0]))) return upload(dir, side, list[0], 'compare')
+  const tree = list.find((f) => /\.uitree\.json$/i.test(filename(f))), pic = list.find((f) => /\.png$/i.test(filename(f)))
+  if (list.length !== 2 || !tree || !pic || tree.name.replace(/\.uitree\.json$/i, '') !== pic.name.slice(0, -4) || pic.name.length === 4) return fail('请在每一侧一起选择同名的 .uitree.json 和 .png 文件')
+  if (typeof tree.data !== 'string' || !tree.data.trim()) return fail('请重新选择有内容的 .uitree.json 文件')
+  upload(dir, side, pic, 'compare')
+  const file = join(dir, side + '.uitree.json')
+  writeFileSync(file, tree.data)
+  return file
+}
+async function temporary<T>(fn: (dir: string) => Promise<T>) {
+  const dir = mkdtempSync(join(ROOT, '.glowui-'))
+  try { return await fn(dir) } finally { rmSync(dir, { recursive: true, force: true }) }
+}
+
+function message(s: string) {
+  if (/not logged in|please (log|sign) ?in|unauthorized|authentication/i.test(s)) return '所选 AI 需要登录。请先登录，再点重试'
+  if (/^回答里没有|^JSON 缺少|^CLI 没有返回|^CLI 正常退出/.test(s)) return 'AI 没有给出可用的结果，请点重试'
+  if (/^CLI 表示看不到图片/.test(s)) return '所选 AI 看不到图片，请换一个能看图的 AI 再点重试'
+  if (/^超过 \d+ 秒/.test(s)) return '等待 AI 回答超时，请点重试'
+  if (/^请求过大/.test(s)) return '文件太大，请换小一点的文件再试'
+  if (/^没有选中任何改动/.test(s)) return '请先勾选要保留的改动'
+  if (/^前后两个文件/.test(s)) return '请选两张 PNG 图、两个 HTML 文件，或两组同名的界面文件和截图'
+  if (/^--allow/.test(s)) return s.replace('--allow', '允许变化的部分') + '。请检查改动前的网页和选择器'
+  if (/^范围选择器没有命中/.test(s)) return s + '。请在改后画面重新点选，或检查选择器'
+  if (/waitForSelector/.test(s)) return '等不到指定的元素，请检查网址和“等这个元素出现再截图”里的选择器'
+  if (/^没有可编辑基线|^还没有.*基线/.test(s)) return '请先确认一版可编辑页面，再开始微调'
+  if (/^模型没有给出可用/.test(s)) return 'AI 没有给出可用的改动，请调整要求再试'
+  if (/跳到了登录页|网站返回|密码框/.test(s)) return '这个页面可能需要登录。请在浏览器里登录后，按“登录后的页面怎么保存”里的步骤上传网页'
+  if (/--freeze/.test(s)) return '页面每次打开都不一样。请重新用网址新建，勾选“存一份不变的快照”'
+  if (/--hide/.test(s)) return s.split('。')[0] + '。请在“更多选项”的“要隐藏的部分”里填入上面的选择器，再微调'
+  if (/--fetch/.test(s)) return s.split('。加 --fetch')[0] + '。请重新上传，勾选“从原网站补取缺的图片和字体”'
+  if (/browserType.launch|Executable doesn|Chrome.*not found/.test(s)) return '打不开 Chrome，请检查是否已安装，再点重试'
+  if (/net::|page.goto/.test(s)) return '打不开这个页面，请检查网址和网页服务是否正常，再点重试'
+  if (/^页面没有第/.test(s)) return s + '。请改一下屏数再试'
+  if (/^已停止/.test(s)) return '已停止'
+  if (/^无法读取页面快照/.test(s)) return '打不开这份网页快照，请重新保存为 MHTML 文件再上传'
+  if (/^\w+Error|^Cannot read|^Unexpected |^Invalid /.test(s)) return '文件格式有问题，请检查文件后再试'
+  if (/^\[\w+\]|^CLI |^模型返回/.test(s)) return 'AI 没有给出可用的结果，请检查所选 AI 和模型名称，再点重试'
+  if (/^[a-zA-Z]/.test(s)) return '处理失败，请检查文件和所选 AI 是否能正常使用，再点重试'
+  return s.replace(/可用 --screen 指定第几屏/g, '可以在微调时选第几屏').replace(/用 --size 换成更宽的画面/g, '新建一份更宽的画面')
+    .replace(/加了 --dark/g, '已选深色').replace(/用 --notes 说明/g, '在修改要求里说明').replace(/候选/g, '方案')
+    .replace(/请先看 before.png/g, '请先看改前截图').replace(/另建案例/g, '新建记录')
+    .replace(/glowui save-script 输出的脚本/g, '“登录后的页面怎么保存”里复制的脚本')
+}
+const findings = (all: Finding[]) => all.map(({ level, message: s }) => ({ level, message: message(s) }))
+const checks = (all: Finding[]) => ({ verdict: all.some((f) => f.rule === 'too-wide') ? '无法判断' : all.some((f) => f.level === 'fail') ? '不通过' : '通过', findings: findings(all) })
+type Retry = { picks: { run: string; indexes: number[] }[] } | { fix: string; dark?: boolean }
+
+// 同一份文件没变时复用解析结果，轮询不用反复读取长需求或大清单。
+function files() {
+  const cache = new Map<string, { stamp: string; data: unknown }>()
+  const safe = (path: string) => {
+    if (!path || path.includes('\0') || resolve(path) !== path || !path.startsWith(ROOT + sep)) return fail('文件位置不正确，请重新选择')
+    for (let p = path; p !== ROOT; p = resolve(p, '..')) {
+      const stat = lstatSync(p, { throwIfNoEntry: false })
+      if (stat?.isSymbolicLink()) return fail('文件夹或文件指向了别处，请检查记录')
+    }
+    return path
+  }
+  const read = <T>(path: string, get: () => T) => {
+    const stat = lstatSync(safe(path), { throwIfNoEntry: false })
+    if (!stat?.isFile()) return
+    const stamp = `${stat.ino}:${stat.ctimeMs}:${stat.size}`, old = cache.get(path)
+    if (old?.stamp === stamp) return old.data as T
+    const data = get()
+    cache.set(path, { stamp, data })
+    return data
+  }
+  const data = <T>(path: string) => read<T>(path, () => JSON.parse(readFileSync(path, 'utf8')))
+  const dirs = (path: string) => existsSync(safe(path)) ? readdirSync(path, { withFileTypes: true }).filter((d) => d.isDirectory() && idPattern.test(d.name)).map((d) => d.name) : []
+  const one = (id: string) => {
+    if (typeof id !== 'string' || !idPattern.test(id)) return fail('找不到这份记录，请重新选择')
+    const dir = safe(caseDir(id)), c = read(join(dir, 'case.json'), () => loadCase(id))
+    if (!c || c.id !== id || !c.source || !c.viewport) return fail('找不到这份记录，请重新选择')
+    return c
+  }
+  const projects = () => new Set(dirs(join(ROOT, 'projects')).flatMap((id) => {
+    const p = data<{ pages?: { case: string }[] }>(join(ROOT, 'projects', id, 'project.json'))
+    return p?.pages?.map((x) => x.case) ?? []
+  }))
+  function records() {
+    const skip = projects(), list = []
+    for (const folder of ['cases', 'private']) for (const id of dirs(join(ROOT, folder))) {
+      if (skip.has(id) || caseDir(id) !== join(ROOT, folder, id)) continue
+      try {
+        const c = one(id)
+        list.push({ id, title: c.title, kind: c.source.kind, private: folder === 'private', at: statSync(join(ROOT, folder, id)).birthtimeMs })
+      } catch { /* 跳过不完整的记录 */ }
+    }
+    return list.sort((a, b) => b.at - a.at)
+  }
+  function get(id: string) {
+    if (projects().has(id)) return fail('请回首页打开这个项目')
+    const c = one(id), dir = caseDir(id), src = c.source
+    safe(runsDir(id))
+    safe(join(runsDir(id), 'review.json'))
+    const local = (path: string) => {
+      if (typeof path !== 'string' || !resolve(dir, path).startsWith(dir + sep)) return fail('文件不在这份记录里，请检查文件位置')
+      safe(join(dir, path))
+    }
+    if (src.kind === 'url') {
+      if (!/^https?:\/\//i.test(src.url)) return fail('请检查网址，需以 http:// 或 https:// 开头')
+    } else local(src.path)
+    if (src.kind === 'brief' && src.reference) local(src.reference)
+    if (src.kind === 'image' && src.regions?.some((x) => !idPattern.test(x.id))) return fail('截图里的素材名称有问题，请检查原文件')
+    return c
+  }
+  const run = (id: string, rid: string) => {
+    if (typeof rid !== 'string' || !idPattern.test(rid)) return fail('找不到这个方案，请重新选择')
+    const r = read(join(runDir(id, rid), 'run.json'), () => loadRun(id, rid))
+    if (!r || r.id !== rid || r.case !== id) return fail('找不到这个方案，请重新选择')
+    return r
+  }
+  const runs = (id: string) => dirs(runsDir(id)).filter((rid) => existsSync(safe(join(runDir(id, rid), 'run.json')))).sort().map((rid) => run(id, rid))
+  const forget = (id: string) => {
+    for (const path of cache.keys()) if (path.startsWith(caseDir(id) + sep) || path.startsWith(runsDir(id) + sep)) cache.delete(path)
+  }
+  return { safe, read, data, get, records, run, runs, forget }
+}
+
+export async function lab(port: number, home?: string): Promise<{ url: string; busy(): string | null; seen(): number; close(): Promise<void> }> {
+  const owner = {}, db = files(), reviews = new Map<string, Awaited<ReturnType<typeof review>>>()
+  let busy: string | null = null, job: Promise<unknown> = Promise.resolve(), closed = false
+  const work = <T>(label: string, fn: () => Promise<T>) => {
+    if (closed || busy) return fail('正在处理，请稍等')
+    busy = label
+    const task = ownAgents(owner, fn).catch((e) => fail(message(e.message))).finally(() => { busy = null })
+    job = task.catch(() => {})
+    return task
+  }
+  const stop = () => { if (busy) { busy = '正在停止'; stopAgents(owner) } }
+  const agent = (a: unknown) => AGENTS.find((x) => x === a && installed(x)) ?? fail('请先选择这台电脑上已安装的 AI')
+  const meta = (id: string) => db.safe(join(caseDir(id), 'lab.json'))
+  const nowFile = (id: string) => db.safe(join(caseDir(id), 'now.png'))
+  const details = (id: string) => db.data<{ accepted?: string; hints?: string[] }>(meta(id)) ?? {}
+  const ready = (c: Case) => ['url', 'html'].includes(c.source.kind) || existsSync(db.safe(join(caseDir(c.id), 'baseline.html')))
+  const retryFile = (r: Run) => db.safe(join(runDir(r.case, r.id), 'retry.json'))
+  const combined = (r: Run, retry: Retry) => {
+    if (r.status === 'failed') writeJson(retryFile(r), retry)
+    return { run: r.id }
+  }
+  const fitFile = (r: Run, key: string) => db.safe(join(runDir(r.case, r.id), 'fit', key, 'lab.json'))
+  const fits = (r: Run) => {
+    const dir = db.safe(join(runDir(r.case, r.id), 'fit'))
+    return existsSync(dir) ? readdirSync(dir).filter((k) => /^\d+x\d+(-dark)?$/.test(k)).flatMap((key) => {
+      const f = db.data<Finding[]>(fitFile(r, key))
+      if (!f) return []
+      const shots = ['before.png', 'after.png'].every((name) => existsSync(db.safe(join(dir, key, name))))
+      const fix = shots && f.some(trimmable) && !f.some((x) => x.rule === 'too-wide')
+      return [{ key, ...checks(f), shots, fix }]
+    }) : []
+  }
+  const view = (id: string) => {
+    const c = db.get(id), src = c.source, dir = caseDir(id), { accepted, hints } = details(id)
+    const list = db.runs(id).filter((r) => !r.replaced), dirs = directions(c)
+    return {
+      id, title: c.title, kind: src.kind, viewport: c.viewport, dark: c.colorScheme === 'dark', private: dir === join(ROOT, 'private', id),
+      now: existsSync(nowFile(id)), ready: ready(c), accepted, hints, directions: dirs, url: src.kind === 'url' ? src.url : undefined,
+      locked: c.locked, hide: c.hide ?? [], rewrite: src.kind !== 'url' && !list.some((r) => r.kind === 'tune' && r.status !== 'failed'),
+      brief: src.kind === 'brief' ? db.read(join(dir, src.path), () => readFileSync(join(dir, src.path), 'utf8')) : undefined,
+      reference: src.kind === 'image' || src.kind === 'brief' && !!src.reference,
+      runs: list.map((r, i) => ({
+        id: r.id, kind: r.kind, status: r.status, screen: r.screen ?? 1, parent: r.parent,
+        name: `方案 ${i + 1} · ` + (r.kind === 'design' ? r.direction || '初稿' : r.kind === 'rebuild' ? '还原' : r.kind === 'merge' ? '组合' : dirs.find((x) => x.id === r.direction)?.title ?? '微调') + (r.mode === 'html' ? r.generator === 'openui' ? ' · OpenUI' : ' · 整页重写' : ''),
+        retry: r.status === 'failed' && (r.kind !== 'merge' || existsSync(retryFile(r))),
+        before: r.status !== 'failed' && existsSync(db.safe(join(runDir(id, r.id), 'before.png'))),
+        error: r.status === 'failed' ? message(r.error?.message ?? '没有得到结果，请点重试') : undefined, findings: findings(r.findings), fits: fits(r),
+        changes: r.changes.map(({ label, property, from, value, reason }) => ({ label, property, from, value, reason })),
+      }))
+    }
+  }
+
+  const actions = {
+    stop,
+    create: (b: any) => work('正在保存页面', () => temporary(async (dir) => {
+      const scale = b.scale ?? 2
+      if (typeof scale !== 'number' || !(scale > 0 && scale <= 4)) return fail('画面倍率要大于 0，最多 4 倍')
+      size(b.size, scale)
+      const platform = b.platform ?? 'web'
+      if (!['web', 'android', 'ios'].includes(platform)) return fail('请选择网页、安卓或 iOS')
+      if (b.fetch === true && b.kind !== 'html') return fail('请先上传保存的网页，再勾选补取图片和字体')
+      const { lock, hide, waitFor } = await rules(b)
+      if (waitFor && b.kind !== 'url') return fail('请先选网址，再填写要等的元素')
+      const opts: Parameters<typeof create>[1] = { title: title(b.title), size: b.size, scale: String(scale), platform, origin: 'device', private: true, dark: b.dark === true, lock, hide, fetch: b.fetch === true }
+      switch (b.kind) {
+        case 'html': opts.html = savedPage(dir, b); break
+        case 'image': opts.image = upload(dir, 'image', b.file, 'image'); break
+        case 'brief':
+          opts.brief = join(dir, 'brief.md')
+          writeFileSync(opts.brief, text(b.brief, 50000, '需求') || fail('请写一下想做什么页面'))
+          if (b.reference) opts.reference = upload(dir, 'reference', b.reference, 'image')
+          break
+        case 'url': {
+          const address = text(b.url, 4096, '网址')
+          if (!/^https?:\/\//i.test(address) || !URL.canParse(address)) return fail('请填写以 http:// 或 https:// 开头的完整网址')
+          opts.url = address; opts.freeze = b.freeze === true; opts['wait-for'] = waitFor; break
+        }
+        default: return fail('请先选择页面来源')
+      }
+      db.safe(join(ROOT, 'private'))
+      db.safe(join(ROOT, 'cases'))
+      db.safe(join(ROOT, 'runs'))
+      let id: string
+      do { id = 'page-' + randomBytes(8).toString('hex') } while (existsSync(caseDir(id)) || existsSync(runsDir(id)))
+      const hints: string[] = []
+      try {
+        await create(id, opts, (s) => {
+          if (s.startsWith('  ? ') || s.includes('\n  ? ')) hints.push(...s.split('  ? ').slice(1).map((x) => message(x.trim())))
+          if (s.startsWith('只复制了')) hints.push('只保存了网页文件。若缺少图片或样式，请改用单个网页快照上传')
+        })
+        writeJson(meta(id), { hints })
+        // 和优化项目时一样，允许为了留白和主次挪动位置。
+        saveCase({ ...loadCase(id), check: { maxShift: 1e6, maxHeightChange: 1200 } })
+        // 先拍下现在的样子，让人确认导入对了。拍不到也能继续。
+        if (b.kind === 'html' || b.kind === 'url') await snapshot(id).then(({ png }) => writeFileSync(nowFile(id), png), () => {})
+      } catch (e) { rmSync(join(ROOT, 'private', id), { recursive: true, force: true }); throw e }
+      return { id }
+    })),
+    rename: (b: any) => work('正在改名', async () => {
+      const c = db.get(b.id)
+      saveCase({ ...c, title: title(b.title) })
+    }),
+    rules: (b: any) => work('正在保存选项', async () => {
+      const c = db.get(b.id), { lock, hide } = await rules({ lock: b.lock ?? b.locked ?? c.locked, hide: b.hide ?? c.hide })
+      saveCase({ ...c, locked: lock, hide })
+      db.forget(c.id)
+    }),
+    delete: (b: any) => work('正在删除', async () => {
+      const { id } = db.get(b.id)
+      if (caseDir(id) !== join(ROOT, 'private', id) || b.confirm !== true) return fail('请确认要删除的是自己保存的记录')
+      reviews.get(id)?.close(); reviews.delete(id); db.forget(id)
+      rmSync(caseDir(id), { recursive: true }); rmSync(runsDir(id), { recursive: true, force: true })
+    }),
+    compare: (b: any) => work('正在比较', () => temporary(async (dir) => {
+      const before = comparison(dir, 'before', b.before), after = comparison(dir, 'after', b.after)
+      if (extname(before) !== extname(after)) return fail('请选两张 PNG 图、两个 HTML 文件，或两组界面文件和截图')
+      size(b.size)
+      const allow = lines(b.allow ?? [], '允许变化的部分')
+      if (before.endsWith('.html')) await selectors(allow)
+      if (before.endsWith('.png') && allow.length) return fail('只有截图时无法指定范围，请清空“允许变化的部分”或换成网页文件')
+      const result = await compareFiles(before, after, values(allow), b.size)
+      return { verdict: { pass: '通过', fail: '不通过', manual: '需要人看' }[result.verdict], findings: findings(result.findings) }
+    })),
+    accept: (b: any) => work('正在确认', async () => {
+      const c = db.get(b.id), r = db.run(c.id, b.run)
+      if (r.status !== 'candidate' || !(c.source.kind === 'brief' && r.kind === 'design' || c.source.kind === 'image' && r.kind === 'rebuild')) return fail('请选择通过检查的初稿或还原结果')
+      db.safe(join(runDir(c.id, r.id), 'candidate.html'))
+      db.safe(join(caseDir(c.id), 'baseline.html'))
+      db.safe(meta(c.id))
+      accept(c.id, r.id); writeJson(meta(c.id), { ...details(c.id), accepted: r.id })
+    }),
+    merge: (b: any) => work('正在组合改动', async () => {
+      const { id } = db.get(b.id)
+      if (!Array.isArray(b.picks) || !b.picks.length) return fail('请先勾选要保留的改动')
+      const picks = b.picks.map((p: any) => {
+        const r = db.run(id, p?.run)
+        if (r.status !== 'candidate' || !Array.isArray(p.indexes) || !p.indexes.length || p.indexes.some((n: number) => !Number.isInteger(n) || n < 0 || n >= r.changes.length)) return fail('请选择通过检查的改动')
+        return { run: r.id, indexes: p.indexes }
+      })
+      return combined(await merge(id, picks), { picks })
+    }),
+    fit: (b: any) => work('正在检查尺寸', async () => {
+      const c = db.get(b.id), r = db.run(c.id, b.run)
+      if (!r.changes.length || r.status === 'failed') return fail('请选择有改动的方案')
+      if (!Array.isArray(b.sizes) || !b.sizes.length || b.sizes.length > 4) return fail('请选一到四个尺寸')
+      const sizes = [...new Set<unknown>(b.sizes)].map((s) => size(s, c.viewport.scale))
+      const scheme = b.dark === true ? 'dark' : c.colorScheme
+      for (const s of sizes) {
+        const key = `${s.width}x${s.height}${scheme === 'dark' ? '-dark' : ''}`
+        for (const f of ['before.png', 'after.png', 'lab.json']) db.safe(join(runDir(c.id, r.id), 'fit', key, f))
+      }
+      for (const f of await fit(c.id, r.id, sizes, scheme)) {
+        mkdirSync(f.dir, { recursive: true })
+        if (f.findings.some((x) => x.rule === 'unstable_page')) {
+          for (const file of ['before.png', 'after.png']) rmSync(join(f.dir, file), { force: true })
+        }
+        writeJson(fitFile(r, f.size), f.findings)
+      }
+    }),
+    fitFix: (b: any) => work('正在去掉有问题的改动', async () => {
+      const c = db.get(b.id), r = db.run(c.id, b.run)
+      const dark = b.dark === true || c.colorScheme === 'dark'
+      const sizes = fits(r).filter((x) => x.fix && x.key.endsWith('-dark') === dark).map((x) => size(x.key.replace(/-dark$/, ''), c.viewport.scale))
+      if (!sizes.length) return fail('请先换尺寸检查，发现问题后再试')
+      return combined(await fitFix(c.id, r.id, sizes, dark ? 'dark' : undefined), { fix: r.id, dark })
+    }),
+    copy: (b: any) => {
+      const c = db.get(b.id), r = db.run(c.id, b.run)
+      if (r.status === 'failed') return fail('请选择有结果的方案')
+      if (b.kind === 'changes') return { text: changelog(c, r, loadReview(c.id).scores[r.id]) }
+      if (b.kind !== 'css' || !r.changes.length) return fail('这版没有可复制的样式改动')
+      const comment = r.changes.some((x) => x.strong) ? `/* ${BOOST} 用来压过页面自带的 !important。直接改源码时，改掉原来那条规则即可，不需要它。 */\n` : ''
+      return { text: comment + toCss(r.changes) + '\n' }
+    },
+    export: (b: any) => work('正在导出', async () => {
+      const { id } = db.get(b.id), r = db.run(id, b.run), dir = runDir(id, r.id)
+      if (r.status === 'failed') return fail('请选择有结果的方案')
+      for (const f of ['before.png', 'after.png', 'diff.png', 'candidate.html', 'export/changes.md', 'export/changes.css', 'export/changes.json', 'export/after.png', 'export/before.png', 'export/diff.png', 'export/candidate.html']) db.safe(join(dir, f))
+      const path = exportRun(id, r.id)
+      if (process.platform === 'darwin') spawn('open', ['-R', path], { stdio: 'ignore' }).on('error', () => {})
+      return { path }
+    }),
+    review: (b: any) => work('正在打开盲评', async () => {
+      const { id } = db.get(b.id)
+      db.runs(id)
+      if (!reviews.has(id)) reviews.set(id, await review(id, 0))
+      return { url: reviews.get(id)!.url }
+    }),
+  }
+  const generate = (kind: 'rebuild' | 'design' | 'tune', b: any, retry?: Run) => work({ rebuild: '正在还原页面', design: '正在出初稿', tune: '正在微调' }[kind], async () => {
+    const c = db.get(b.id), id = c.id, a = agent(b.agent), notes = text(b.notes ?? '', 5000, '修改要求')
+    const made: string[] = []
+    const save = (r: Run) => { made.push(r.id) }
+    if (kind === 'rebuild') {
+      if (c.source.kind !== 'image') return fail('请选择一张截图')
+      db.safe(join(caseDir(id), 'assets'))
+      for (const region of c.source.regions ?? []) db.safe(join(caseDir(id), 'assets', region.id + '.png'))
+      save(await rebuild(id, { agent: a, notes }))
+    } else if (kind === 'design') {
+      if (c.source.kind !== 'brief') return fail('请选择一份需求')
+      const concepts = b.concepts ?? []
+      if (!Array.isArray(concepts) || concepts.length > 3) return fail('最多写三个想法')
+      const ideas = concepts.map((v) => text(v, 1000, '设计想法')).filter(Boolean)
+      db.safe(join(caseDir(id), 'DESIGN.md'))
+      for (const r of await Promise.all((ideas.length ? ideas : [undefined]).map((concept) => design(id, { agent: a, notes, concept })))) save(r)
+    } else {
+      if (!ready(c)) return fail('请先确认一版可编辑页面')
+      const parent = b.parent === undefined ? undefined : db.run(id, b.parent)
+      if (parent && (!parent.changes.length || parent.status === 'failed')) return fail('请选一版有改动的方案')
+      const screen = b.screen ?? parent?.screen ?? c.screen ?? 1
+      if (!Number.isSafeInteger(screen) || screen < 1 || screen > 10000) return fail('请填写第几屏，从 1 开始')
+      const dirs = b.directions
+      const available = directions(c)
+      if (!Array.isArray(dirs) || !dirs.length || dirs.some((d) => !available.some((x) => x.id === d))) return fail('请至少选一个微调方向')
+      const model = modelOf(b.model), range = lines(b.scope ?? '', '只改这个局部', 1), scope = range[0]?.value
+      if (scope && !parent) return fail('请先选一版有改动的方案，再点“在这一版上继续改”')
+      const mode = b.mode ?? 'patch'
+      if (mode !== 'patch' && mode !== 'html') return fail('请重新选择微调方式')
+      if (mode === 'html' && (c.source.kind === 'url' || parent || screen !== 1 || !retry && db.runs(id).some((r) => r.kind === 'tune' && r.status !== 'failed'))) return fail('整页重写只用于静态网页第一次微调的第 1 屏，请取消勾选后再试')
+      const via = b.via ?? 'direct'
+      if (via !== 'direct' && (via !== 'direct,openui' || mode !== 'html')) return fail('请先选择整页重写，再勾选同时用 OpenUI 出一版')
+      await selectors(range)
+      const ways: ('direct' | 'openui')[] = via === 'direct,openui' ? ['direct', 'openui'] : [retry?.generator ?? 'direct']
+      const jobs = [...new Set<string>(dirs)].flatMap((direction) => {
+        const pairId = ways.length > 1 ? randomBytes(4).toString('hex') : retry?.pairId
+        return ways.map((via) => tune(id, { agent: a, direction, notes, screen, parent: parent?.id, scope, model, mode, via, pairId }))
+      })
+      const results = await Promise.all(jobs)
+      for (const r of results) {
+        if (r.status === 'failed') writeJson(retryFile(r), { model })
+        save(r)
+      }
+      return { made, success: results.every((r) => r.status === 'candidate') }
+    }
+    return { made }
+  })
+  // 出稿要几分钟，浏览器等不了那么久。先答复一个号码，网页凭它继续等结果。
+  const waiting = new Map<number, Promise<unknown>>()
+  let ticket = 0
+  const soon = (n: number) => { let t: NodeJS.Timeout; return Promise.race([waiting.get(n), new Promise((ok) => { t = setTimeout(ok, 30_000, { later: n }) })]).finally(() => clearTimeout(t)) }
+  const later = (f: (b: any) => unknown) => async (b: any) => {
+    const n = ++ticket, task = (async () => f(b))()
+    waiting.set(n, task)
+    // 结果留一会儿给网页来取。
+    task.catch(() => {}).finally(() => setTimeout(() => waiting.delete(n), 120_000).unref())
+    return soon(n)
+  }
+  const server = await serve({
+    port, limit: 64e6, page: readFileSync(new URL('./lab.html', import.meta.url)),
+    actions: Object.fromEntries(Object.entries({
+      ...actions,
+      design: (b: any) => generate('design', b), rebuild: (b: any) => generate('rebuild', b), tune: (b: any) => generate('tune', b),
+      retry(b: any) {
+        const c = db.get(b.id), r = db.run(c.id, b.run)
+        if (r.status !== 'failed') return fail('请选择失败的方案')
+        if (r.kind === 'merge') {
+          const retry = db.data<Retry>(retryFile(r))
+          if (!retry) return fail('请重新勾选改动，再点组合')
+          return 'fix' in retry ? actions.fitFix({ id: c.id, run: retry.fix, dark: retry.dark }) : actions.merge({ id: c.id, picks: retry.picks })
+        }
+        const model = r.kind === 'tune' ? db.data<{ model?: string }>(retryFile(r))?.model : undefined
+        return generate(r.kind, { id: c.id, agent: b.agent, notes: r.notes, concepts: [r.direction ?? ''], directions: [r.direction], screen: r.screen, parent: r.parent, scope: r.scope, mode: r.mode, model }, r)
+      },
+    }).map(([k, f]) => [k, later(f)])),
+    async get(url, res) {
+      const q = url.searchParams, id = q.get('id')
+      if (url.pathname === '/api/state') {
+        const selected = id === null ? null : view(id)
+        json(res, 200, { home, busy, last: db.data<{ agent?: string }>(join(ROOT, 'projects', 'home.json'))?.agent, agents: AGENTS.map((id) => ({ id, ok: installed(id) })), records: db.records(), selected })
+        return true
+      }
+      if (url.pathname === '/api/result') {
+        const n = Number(q.get('n'))
+        if (!waiting.has(n)) return fail('没等到结果，请刷新页面看看')
+        json(res, 200, await soon(n) ?? {})
+        return true
+      }
+      if (url.pathname === '/api/script') { json(res, 200, { text: saveScript }); return true }
+      if (url.pathname === '/api/elements') {
+        const c = db.get(id!), r = db.run(c.id, q.get('run')!)
+        if (!r.changes.length || r.status === 'failed') return fail('请先选一版有改动的方案')
+        json(res, 200, db.data(join(runDir(c.id, r.id), 'elements.json')) ?? [])
+        return true
+      }
+      if (url.pathname !== '/img') return false
+      const c = db.get(id!), kind = q.get('kind'), key = q.get('size')
+      let file: string
+      if (kind === 'reference' && !q.has('run') && !q.has('size')) {
+        const path = c.source.kind === 'image' ? c.source.path : c.source.kind === 'brief' ? c.source.reference : undefined
+        if (!path || !/\.(png|jpe?g)$/i.test(path)) return fail('没有这张图')
+        file = join(caseDir(c.id), path)
+      } else if (kind === 'now' && !q.has('run') && !q.has('size')) file = nowFile(c.id)
+      else {
+        const r = db.run(c.id, q.get('run')!)
+        if (r.status === 'failed' || kind !== 'before' && kind !== 'after') return fail('没有这张图')
+        if (key !== null && !fits(r).some((f) => f.key === key && f.shots)) return fail('没有这个尺寸的截图')
+        file = join(runDir(c.id, r.id), key ? join('fit', key) : '', kind + '.png')
+      }
+      image(res, db.safe(file))
+      return true
+    },
+  })
+  return {
+    url: server.url, busy: () => busy, seen: server.seen,
+    async close() {
+      closed = true; server.close(); stop()
+      await job
+      for (const r of reviews.values()) r.close()
+      reviews.clear()
+    },
+  }
+}

@@ -42,7 +42,7 @@ export function tunePrompt(o: { mode: Mode; measurement: Measurement; direction:
   const { direction: d, measurement: m } = o
   const common = `附件是当前界面截图，画布 ${m.width}×${m.height}。
 本次方向：${d.title}。${d.intent}
-${d.bold ? '必须保留全部文字、数字、图片和先后顺序，模块不搬家，不新增内容，' : `必须保留全部文字、数字、图片、顺序和模块位置，不新增内容，元素累计位移不超过 ${o.maxShift ?? 12}px，`}不得出现截断或新增折行。${o.design ? `\n\n必须遵守的设计规范（DESIGN.md）：\n${o.design}\n` : ''}${o.notes ? `\n补充要求：${o.notes}` : ''}`
+${d.bold ? '必须保留全部文字、数字、图片和先后顺序，模块不搬家，不新增内容，' : `必须保留全部文字、数字、图片、顺序和模块位置，不新增内容，${(o.maxShift ?? 12) < 1000 ? `元素累计位移不超过 ${o.maxShift ?? 12}px，` : ''}`}不得出现截断或新增折行。${o.design ? `\n\n必须遵守的设计规范（DESIGN.md）：\n${o.design}\n` : ''}${o.notes ? `\n补充要求：${o.notes}` : ''}`
   if (o.mode === 'html') {
     if (!o.html) throw new Error('html 模式需要基线 HTML 源码')
     return { system: SYSTEM, prompt: `${common}\n\n下面是界面的完整 HTML。输出微调后的完整 HTML 文档，放在一个 \`\`\`html 代码块里，不用脚本和外部资源。\n\n${o.html}` }

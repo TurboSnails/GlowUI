@@ -51,6 +51,7 @@ export type Run = {
   changes: ResolvedChange[]
   rejectedChanges?: { ref: string; property: string; value: string; why: string }[]
   blockedRequests?: string[]
+  fit?: { size: string; findings: Finding[]; shot: boolean }[]
 }
 
 export const ROOT = resolve(process.env.GLOWUI_HOME ?? process.cwd())

@@ -1,0 +1,654 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>GlowUI 单页工具</title>
+<style>
+:root{
+  --bg:#e9eaec;--panel:#fbfbfc;--line:#d5d7dc;--text:#1d2026;--muted:#5d636e;--hover:#eff0f3;
+  --accent:#b4421c;--accent-ink:#fff;--bad:#a8221b;--ok:#1d6b45;
+  color-scheme:light dark;font:14px/1.6 "PingFang SC","Noto Sans SC",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root{--bg:#141519;--panel:#1d1f24;--line:#34373f;--text:#eceef2;--muted:#a0a6b2;--hover:#292c33;--accent:#f08a5d;--accent-ink:#1a0f0a;--bad:#ff9188;--ok:#7fd1a5}}
+*{box-sizing:border-box}
+body{margin:0;height:100dvh;display:grid;grid-template:auto auto 1fr/242px minmax(0,1fr);background:var(--bg);color:var(--text)}
+h1,h2,h3,p,ul,ol,fieldset,dl,dd{margin:0;padding:0;border:0}
+button,textarea,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:6px;min-height:34px;padding:4px 14px}
+button:hover{background:var(--hover)}
+button:disabled{opacity:.5;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+.top{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
+.top h1{font-size:15px;font-weight:600}
+.top small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.top a{color:var(--text)}
+.bar{grid-column:1/-1;padding:8px 20px;border-bottom:1px solid var(--line);background:var(--panel);white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto}
+.bar.bad{color:var(--bad)}
+.bar button{margin-left:12px}
+.seg{display:flex}
+.seg button{border-radius:0;margin-left:-1px}
+.seg button:first-child{border-radius:6px 0 0 6px}
+.seg button:last-child{border-radius:0 6px 6px 0}
+.seg [aria-pressed=true]{background:var(--text);color:var(--panel);border-color:var(--text)}
+h2{font-size:15px;font-weight:600;margin-bottom:8px}
+.note{color:var(--muted);font-size:13px}
+.note+.note{margin-top:4px}
+label.field{display:block;margin-top:14px;font-weight:500}
+textarea,input[type=text]{width:100%;margin-top:6px;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:transparent;font-weight:400}
+textarea{min-height:88px;resize:vertical}
+.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600;min-height:38px}
+.primary:hover{background:var(--accent);filter:brightness(1.08)}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
+.finding{overflow-wrap:anywhere}
+.finding b{font-weight:600;margin-right:6px}
+.fail b{color:var(--bad)}.warn b{color:var(--accent)}.pass b{color:var(--ok)}
+body{grid-template-rows:auto auto minmax(0,1fr);overflow-wrap:anywhere}
+.top h1{margin-right:auto}
+nav,main{overflow:auto;padding:20px;min-width:0;grid-row:3}
+nav{background:var(--panel);border-right:1px solid var(--line);padding:16px}
+nav button{width:100%;text-align:left;margin-bottom:8px}
+nav small,.cards small{display:block;color:var(--muted)}
+nav h2{margin-top:18px}
+button[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
+section{padding:20px;background:var(--panel);border-radius:10px;border:1px solid var(--line);margin-bottom:16px}
+main>div{max-width:1080px;margin:auto}
+#new,#compare{max-width:760px}
+.cards{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:14px 0}
+.cards button{text-align:left;padding:12px}
+.cards b{font-size:15px;font-weight:600}
+input[type=number],select{padding:6px 8px;background:var(--panel);border:1px solid var(--line);border-radius:6px;max-width:100%}
+input[type=number]{width:90px}
+input[type=file]{display:block;margin-top:8px;max-width:100%}
+input{accent-color:var(--accent)}
+.check{display:flex;align-items:center;gap:6px}
+.row{margin-top:10px}
+summary{cursor:pointer;font-weight:500;padding:6px 0}
+details{margin-top:10px}
+pre{white-space:pre-wrap;font:inherit;margin:8px 0}
+#name{font-size:18px;margin-right:auto}
+#rename{flex:1;min-width:160px}
+#rename input{margin:0}
+#agent{min-width:170px}
+#choices{display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px}
+#choices button{max-width:100%;text-align:left}
+#preview{max-height:70vh;overflow:auto;margin:12px 0;background:var(--bg);border-radius:6px;padding:12px}
+#preview img[role=button]{cursor:crosshair}
+figure{margin:0;min-width:0}
+figcaption{color:var(--muted);font-size:13px;margin-bottom:4px}
+img{display:block;max-width:100%;margin:auto;background:white;border:1px solid var(--line)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.slide{position:relative;width:fit-content;max-width:100%;margin:auto}
+.slide img+img{position:absolute;inset:0;width:100%;height:100%}
+input[type=range]{flex:1}
+.change{display:flex;gap:8px;align-items:flex-start;padding:10px 0;border-top:1px solid var(--line)}
+.change input{margin-top:5px}
+.change code{font-size:13px}
+#reference img{max-height:380px}
+#confirm,#failed{color:var(--bad)}
+#failed button{color:var(--text)}
+#bar{min-height:40px}
+@media(max-width:760px){body{display:block;height:auto}nav{max-height:36vh;border-bottom:1px solid var(--line)}main{padding:12px}section{padding:14px}.cards{grid-template-columns:1fr}.seg button{padding:4px 9px}}
+</style>
+</head>
+<body>
+<header class="top"><a id="home" hidden>← 回首页</a><h1>GlowUI 单页工具</h1>
+<label>使用哪个 AI <select id="agent"><option value="">请先选择</option></select></label></header>
+<div class="bar" id="bar" role="status"><span id="status">正在读取记录</span><button id="stop" hidden>停止</button><button id="retry" hidden>重试</button><span class="note" id="retryCost" hidden>消耗 AI 额度</span></div>
+<nav aria-label="记录和工具">
+<button id="add" class="primary">新建页面</button>
+<button id="compareBtn">比较两个文件</button>
+<h2>我的记录</h2><div id="records"></div>
+</nav>
+<main>
+<div id="new">
+<section>
+<h2>你手上有什么？</h2>
+<p class="note">新建的记录只存在这台电脑上。选好来源，再填页面名称和尺寸。</p>
+<div class="cards" id="sources">
+<button data-kind="html"><b>网页文件</b><small>上传已有的 HTML 或 MHTML 文件</small></button>
+<button data-kind="url"><b>网址</b><small>打开能直接访问的网页</small></button>
+<button data-kind="image"><b>界面截图</b><small>把一张 PNG 或 JPG 图还原成网页</small></button>
+<button data-kind="brief"><b>一段需求</b><small>说说想做什么，设计一个新页面</small></button>
+</div>
+<form id="create">
+<label class="field">名称<input id="title" type="text" required maxlength="100" placeholder="例如：订单列表"></label>
+<div id="html"><label class="field">网页文件<input type="file" id="pageFile" accept=".html,.mhtml"></label>
+<p class="note">网页依赖其他图片和样式时，建议保存成单个 MHTML 文件再上传。</p></div>
+<div id="url"><label class="field">网址<input type="text" id="address" placeholder="https:// 或 http://"></label>
+<label class="row check"><input id="freeze" type="checkbox">存一份不变的快照</label>
+<p class="note">页面有轮播或随机内容时勾选。之后每次微调都会用这次保存的画面。</p></div>
+<div id="image"><label class="field">界面截图<input type="file" id="shot" accept=".png,.jpg,.jpeg"></label></div>
+<div id="brief"><label class="field">页面需求<textarea id="want" maxlength="50000" placeholder="例如：给店员做一个订单列表，能快速找出待发货的订单"></textarea></label>
+<label class="field">参考图（可选）<input type="file" id="ref" accept=".png,.jpg,.jpeg"></label></div>
+<div id="createSize"></div>
+<div class="row"><label>画面倍率 <input type="number" id="scale" value="2" min="0.1" max="4" step="0.1" required> 倍</label>
+<label class="check"><input type="checkbox" id="dark">深色</label></div>
+<p class="note">倍率越高，截图越清晰。宽和高填网页显示的尺寸，例如 390 像素宽、2 倍会得到 780 像素宽的图。</p>
+<details><summary>更多选项</summary>
+<label class="field">不许改动的部分<textarea id="lock" placeholder="例如：#logo&#10;.top-nav"></textarea></label>
+<p class="note">一行写一个选择器，例如 #logo 会保护标志和里面的内容。</p>
+<label class="field">要隐藏的部分<textarea id="hide" placeholder="例如：.cookie-banner&#10;#popup"></textarea></label>
+<p class="note">一行写一个选择器，例如 .cookie-banner 会在截图和微调时藏起提示条。</p>
+<label class="row check">用途 <select id="platform"><option value="web">网页</option><option value="android">安卓</option><option value="ios">iOS</option></select></label>
+<p class="note">选安卓或 iOS 时，改动清单会给出原生界面的参考值，例如安卓的字号用 sp。</p>
+<div id="saved">
+<label class="field" id="folder">素材文件夹（可选）<input type="file" id="assets" webkitdirectory multiple></label>
+<p class="note" id="folderHint">如果保存的是“网页，全部”，请一起选素材文件夹，例如 shop.html 对应 shop_files。</p>
+<label class="row check"><input id="fetch" type="checkbox" disabled>从原网站补取缺的图片和字体，不带登录信息</label>
+<p class="note">仅用于 MHTML 或带素材文件夹的网页，例如补回保存时漏掉的图标字体。</p>
+</div>
+<div id="wait"><label class="field">等这个元素出现再截图<input id="waitFor" type="text" maxlength="500" placeholder="例如：.order-list"></label>
+<p class="note">页面加载慢时，填一个选择器，例如 .order-list，等订单列表显示后再截图。</p></div>
+</details>
+<div class="row"><button class="primary" type="submit">保存并继续</button></div>
+</form>
+<details id="login"><summary>登录后的页面怎么保存</summary>
+<p>先在自己的浏览器里登录，打开要改的页面。在开发者工具里把页面调到上面选的宽度，刷新后切到想要的深浅模式。</p>
+<p>点“复制脚本”，在这个网页的开发者工具里打开控制台，粘贴并运行。等页面滚动加载完，再另存为“网页，单个文件”，回到这里上传 MHTML 文件。部分样式和边框可能会丢失。</p>
+<div class="row"><button id="script">复制脚本</button></div>
+</details>
+</section>
+</div>
+<div id="compare" hidden>
+<section><h2>比较两个文件</h2>
+<p class="note">选两张 PNG 图或两个 HTML 文件。只有截图时只能看像素差异，文字和结构要自己确认。</p>
+<p class="note">用 Roborazzi 时，每一侧一起选两个同名文件，例如 shop.uitree.json 和 shop.png。</p>
+<form id="check">
+<label class="field">改动前<input id="old" type="file" required multiple accept=".html,.png,.uitree.json"></label>
+<label class="field">改动后<input id="next" type="file" required multiple accept=".html,.png,.uitree.json"></label>
+<div id="checkSize"></div>
+<details><summary>更多选项</summary>
+<label class="field">允许变化的部分<textarea id="allow" placeholder="例如：.subtitle"></textarea></label>
+<p class="note">一行写一项，网页填选择器，例如 .subtitle，Roborazzi 填元素标记，例如 subtitle。只有截图时请留空。</p>
+</details>
+<div class="row"><button class="primary" type="submit">开始比较</button><span class="note">只做检查，不用 AI。比较后会删除临时文件。</span></div>
+</form>
+<div id="report" role="status"></div>
+</section>
+</div>
+<div id="workspace" hidden>
+<section>
+<div class="row"><h2 id="name"></h2><form id="rename" class="row" hidden><input type="text" id="newName" aria-label="新名称" required maxlength="100"><button>保存名称</button><button type="button" id="cancelName">取消</button></form>
+<button id="edit">改名</button><button id="delete">删除记录</button></div>
+<div class="row" id="confirm" hidden>删除这份记录和它的所有方案、截图及导出文件？删除后无法恢复。
+<button id="remove">确认删除</button><button id="cancelDelete">取消</button></div>
+<p class="note" id="info"></p><div id="hints"></div>
+<details id="now" hidden><summary>页面现在的样子</summary><div id="nowPic"></div></details>
+<details id="original"><summary>看原始资料</summary><pre id="sourceText"></pre><div id="reference"></div></details>
+<details><summary>更多选项</summary>
+<label class="field">不许改动的部分<textarea id="locked" placeholder="例如：#logo"></textarea></label>
+<p class="note">一行写一个选择器，例如 #logo 会保护标志和里面的内容。</p>
+<label class="field">要隐藏的部分<textarea id="hiddenParts" placeholder="例如：.cookie-banner"></textarea></label>
+<p class="note">一行写一个选择器，例如 .cookie-banner 会藏起提示条。</p>
+<div class="row"><button id="saveRules">保存选项</button><span class="note" id="savedRules" role="status">只对之后的方案生效，已有截图保持原样。</span></div>
+</details>
+</section>
+<section id="draft">
+<h2 id="draftTitle"></h2>
+<div id="ideas"><p class="note">最多写三个不同的想法，每个想法出一版。都留空就出一版。</p>
+<label class="field">想法一<input type="text" maxlength="1000" placeholder="例如：把今天最重要的事放在最上面"></label>
+<label class="field">想法二<input type="text" maxlength="1000"></label>
+<label class="field">想法三<input type="text" maxlength="1000"></label></div>
+<div class="row"><button class="primary" id="make"></button><span id="draftNote" class="note"></span></div>
+</section>
+<section id="results" hidden>
+<h2>看方案</h2>
+<div id="choices"></div><div id="failed"></div>
+<div id="result" hidden>
+<div class="row"><div id="views" class="seg"></div><button id="review">隐藏来源，给各版打分</button><a id="reviewLink" target="_blank" rel="noopener" hidden>打开打分页面</a></div>
+<div id="preview" tabindex="0" role="region" aria-label="方案画面"></div>
+<div id="findings"></div>
+<div id="accept" class="row"><button id="use" class="primary">确认用这一版</button><span class="note">后续微调会从这版开始。</span></div>
+<p id="accepted" hidden>已确认这版，可以在下面微调。</p>
+<details id="changes"><summary id="changeTitle"></summary>
+<p class="note">换到其他方案也能继续勾选，已选的改动会保留。</p>
+<div id="items"></div>
+</details>
+<div class="row" id="combine"><button id="merge">把勾选的组合成新方案</button><span class="note" id="count"></span></div>
+<div class="row"><button id="export">导出截图、CSS 和改动清单</button><span class="note">保存到这台电脑，方便你对照着改源码。</span></div>
+<p id="path" hidden></p>
+<div class="row"><button id="copyCss">复制 CSS</button><button id="copyChanges">复制改动清单</button></div>
+</div>
+</section>
+<section id="tune" hidden>
+<h2>微调</h2>
+<p class="note">选一个或多个方向，每个方向出一版。只改样式，保留页面内容。</p>
+<div class="row" id="directions"></div>
+<label class="field">修改要求（可选）<textarea id="notes" maxlength="5000" placeholder="例如：让总价更醒目，列表再紧凑一点"></textarea></label>
+<div class="row"><label>第 <input id="screen" type="number" value="1" min="1" max="10000"> 屏</label><span class="note">长页面可以选后面的屏幕。</span></div>
+<details id="options"><summary>更多选项</summary>
+<div id="local">
+<label class="field">只改这个局部<input id="scope" type="text" maxlength="500" placeholder="例如：.subtitle"></label>
+<p class="note" id="scopeHint">填一个选择器，例如 .subtitle，再点“在这一版上继续改”。</p>
+<label class="row check" id="pick">从改后画面选元素 <select id="element"><option value="">请选择</option></select></label>
+</div>
+<div id="whole">
+<label class="row check"><input id="rewrite" type="checkbox">整页重写</label>
+<p class="note">仅限静态网页第一次微调的第 1 屏，改动更大，没有逐条清单，例如重新安排卡片。</p>
+<div id="extra"><label class="row check"><input id="openui" type="checkbox">同时用 OpenUI 方式再出一版</label>
+<p class="note">每个方向多出一版，例如选一个方向会生成两版，都会消耗 AI 额度。</p></div>
+</div>
+<label class="field">模型名称<input id="model" type="text" maxlength="200" placeholder="留空用默认模型"></label>
+<p class="note">填写所选 AI 支持的模型名称，例如 Claude Code 可填 sonnet，留空用默认模型。</p>
+</details>
+<div class="row"><button class="primary" id="start">开始微调</button><span class="note">从原页面开始，消耗 AI 额度。</span></div>
+<div class="row" id="continue"><button id="more">在这一版上继续改</button><span class="note">按你的意见接着改，原方案保留。消耗 AI 额度。</span></div>
+</section>
+<section id="fit" hidden>
+<h2>换尺寸检查</h2><p class="note">看看换个屏幕，文字或图片会不会被挡住、超出边界。</p>
+<div class="row" id="sizes"></div>
+<div id="fitSize" hidden></div>
+<details><summary>更多选项</summary>
+<label class="check"><input type="checkbox" id="fitDark">按深色看</label>
+<p class="note">例如在手机尺寸下检查深色背景上的文字是否清楚。</p></details>
+<div class="row"><button id="inspect">检查选中的尺寸</button><span class="note">会保存每个尺寸的截图，不用 AI。</span></div>
+<div id="fits"></div>
+<div class="row" id="fix" hidden><button id="repair">去掉有问题的改动，存成新方案</button><span class="note">重新检查有问题的尺寸，不用 AI。</span></div>
+</section>
+</div>
+</main>
+<script>
+const $ = id => document.getElementById(id)
+const show = (id, yes) => { $(id).hidden = !yes }
+const put = (id, value) => { $(id).textContent = value }
+function el(tag, props, ...kids) {
+  const n = document.createElement(tag)
+  for (const [k,v] of Object.entries(props)) k in n ? n[k] = v : n.setAttribute(k,v)
+  for (const child of kids.flat(2)) if (child instanceof Node) n.append(child)
+  else if (child != null) { const span = document.createElement('span'); span.textContent = child; n.append(span) }
+  return n
+}
+const button = (label, onclick, pressed) => el('button', { onclick, ...pressed == null ? {} : { 'aria-pressed': String(pressed) } }, label)
+const labels = { html: '网页文件', url: '网址', image: '界面截图', brief: '需求' }
+const names = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' }
+const presets = { 电脑: '1440x900', 平板: '820x1180', 手机: '390x844', 自定义: '' }
+const picks = new Map()
+let id, c, r, mode = 'new', kind = 'html', view = 'after', pending = false, busy, notice = '', stamp = 0
+let listSig, agentsSig, resultSig, retry, elements = [], selectedRun, jump
+
+function status() {
+  put('status', busy ? busy + '…' : pending ? '正在处理…' : notice)
+  show('stop', busy && busy !== '正在停止' && /初稿|微调|还原/.test(busy))
+  show('retry', retry && !pending && !busy)
+  show('retryCost', retry?.ai && !pending && !busy)
+  $('bar').classList.toggle('bad', !busy && !pending && !!notice)
+  show('bar', busy || pending || notice)
+}
+async function request(name, data) {
+  const res = await fetch('/api/' + name, data ? { method: 'POST', headers: { 'content-type':'application/json' }, body: JSON.stringify(data) } : {})
+  const out = await res.json()
+  if (!res.ok) throw new Error(out.error === '请求过大' ? '上传内容太大，请换小一点的文件' : out.error)
+  return out
+}
+const error = e => { notice = e instanceof TypeError ? '和 GlowUI 断开了，请重新打开页面' : e.message; status() }
+async function act(name, body = {}, done) {
+  if (pending || busy) return
+  pending = true; notice = ''; retry = null; status()
+  try {
+    const input = typeof body === 'function' ? await body() : body
+    let data = await request(name, { id, ...input })
+    while (data.later) data = await request('result?n=' + data.later)
+    if (done) done(data)
+    await refresh()
+  } catch (e) {
+    if (/重试/.test(e.message)) retry = { ai:['design','rebuild','tune','retry'].includes(name), send:() => act(name, body, done) }
+    error(e)
+  } finally { pending = false; status() }
+}
+$('stop').onclick = () => request('stop', {}).catch(error)
+$('retry').onclick = () => retry?.send()
+async function copy(value) {
+  try { await navigator.clipboard.writeText(value); notice = '已复制' }
+  catch { notice = '复制失败，请允许浏览器使用剪贴板后再试' }
+  status()
+}
+$('script').onclick = async () => { try { await copy((await request('script')).text) } catch (e) { error(e) } }
+async function file(f, asset = false) {
+  if (!f) throw new Error('请先选择文件')
+  if (f.size > 40e6) throw new Error('文件太大，请选择小于 40 MB 的文件')
+  if (!asset && /\.(?:m?html|uitree\.json)$/i.test(f.name)) return { name:f.name, data:await f.text() }
+  const data = await new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(reader.result.split(',')[1])
+    reader.onerror = () => reject(new Error('读不到这个文件，请重新选择'))
+    reader.readAsDataURL(f)
+  })
+  return { name:f.name, data }
+}
+function savedPage() {
+  const name = $('pageFile').files[0]?.name || '', html = /\.html$/i.test(name)
+  show('folder',html); show('folderHint',html)
+  $('fetch').disabled = !/\.mhtml$/i.test(name) && !(html && $('assets').files.length)
+  if ($('fetch').disabled) $('fetch').checked = false
+}
+$('pageFile').onchange = () => { $('assets').value = ''; savedPage() }
+$('assets').onchange = savedPage
+function selectKind(k) {
+  kind = k
+  for (const b of $('sources').children) {
+    const on = b.dataset.kind === k
+    b.setAttribute('aria-pressed', String(on))
+    show(b.dataset.kind, on)
+  }
+  show('login', k === 'html' || k === 'url')
+  show('saved', k === 'html'); show('wait', k === 'url')
+  savedPage()
+}
+for (const b of $('sources').children) b.onclick = () => selectKind(b.dataset.kind)
+selectKind(kind)
+const field = (label, input) => el('label', { className:'check' }, ['checkbox', 'radio'].includes(input.type) ? [input, label] : [label, input])
+function sizeBox(box, multi = false) {
+  const w = el('input', {type:'number', min:1, max:8192, value:1440}), h = el('input', {type:'number', min:1, max:8192, value:900})
+  const custom = el('div', {className:'row', hidden:true}, field('宽', w), field('高', h), '像素')
+  const opts = Object.entries(presets).map(([name,value], i) => {
+    const input = el('input', {type:multi ? 'checkbox' : 'radio', name:box, value, checked:i === (multi ? 2 : 0), onchange:() => { custom.hidden = w.disabled = h.disabled = !opts.at(-1).checked }})
+    $(box).append(field(name + (value ? ' ' + value.replace('x','×') : ''), input))
+    return input
+  })
+  $(box).classList.add('row')
+  $(multi ? 'fitSize' : box).append(custom)
+  w.disabled = h.disabled = true
+  if (!multi) $(box).closest('form').onreset = () => { custom.hidden = w.disabled = h.disabled = true }
+  return () => opts.filter(x => x.checked).map(x => x.value || w.value + 'x' + h.value)
+}
+const createSize = sizeBox('createSize'), checkSize = sizeBox('checkSize'), fitSizes = sizeBox('sizes', true)
+$('create').onsubmit = e => {
+  e.preventDefault()
+  act('create', async () => {
+    const data = { kind, title:$('title').value, scale:Number($('scale').value), size:createSize()[0], dark:$('dark').checked, platform:$('platform').value, lock:$('lock').value, hide:$('hide').value }
+    if (kind === 'url') Object.assign(data, {url:$('address').value, freeze:$('freeze').checked, waitFor:$('waitFor').value})
+    if (kind === 'brief') { data.brief = $('want').value; if ($('ref').files.length) data.reference = await file($('ref').files[0]) }
+    if (kind === 'image') data.file = await file($('shot').files[0])
+    if (kind === 'html') {
+      const page = $('pageFile').files[0], assets = [...$('assets').files]
+      data.fetch = $('fetch').checked
+      data.file = await file(page)
+      if (assets.length) {
+        const folder = page.name.replace(/\.html$/i, '_files/')
+        if (assets.some(f => f.webkitRelativePath !== folder + f.name)) throw new Error('请选和网页同名的素材文件夹，例如 shop.html 对应 shop_files')
+        if (assets.length > 1000 || assets.reduce((sum,f) => sum + f.size, page.size) > 40e6) throw new Error('请选不超过 1000 个文件、总共不超过 40 MB 的网页和素材')
+        data.assets = await Promise.all(assets.map(f => file(f, true)))
+      }
+    }
+    return data
+  }, data => { $('create').reset(); selectKind(kind); switchTo('workspace', data.id) })
+}
+$('check').onsubmit = e => {
+  e.preventDefault()
+  $('report').replaceChildren()
+  const side = key => {
+    const files = [...$(key).files]
+    if (files.length > 2) throw new Error('每一侧最多选两个文件，请重新选择')
+    return Promise.all(files.map(f => file(f)))
+  }
+  act('compare', async () => ({before:await side('old'), after:await side('next'), size:checkSize()[0], allow:$('allow').value}), x => $('report').replaceChildren(...checks(x)))
+}
+function switchTo(next, target) {
+  mode = next; id = target; c = r = retry = undefined; notice = ''; resultSig = ''
+  picks.clear()
+  for (const part of ['new','compare','workspace']) show(part, mode === part)
+  for (const part of ['confirm','rename','reviewLink','path']) show(part,false)
+  show('edit',true); show('name',true)
+  $('workspace').querySelectorAll('details').forEach(d => d.open = false)
+  $('ideas').querySelectorAll('input').forEach(x => x.value = '')
+  $('notes').value = ''; $('screen').value = 1
+  $('scope').value = ''; $('rewrite').checked = $('openui').checked = false
+  selectedRun = undefined; elements = []
+  $('add').setAttribute('aria-pressed', String(mode === 'new'))
+  $('compareBtn').setAttribute('aria-pressed', String(mode === 'compare'))
+  $('records').querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.id === id)))
+  $('workspace').style.visibility = 'hidden'
+  document.querySelector('main').scrollTop = 0
+  status()
+}
+function go(next, target) {
+  if (pending || busy) return
+  switchTo(next, target); refresh().catch(error)
+}
+$('add').onclick = () => go('new')
+$('compareBtn').onclick = () => go('compare')
+$('edit').onclick = () => {
+  show('rename',true); show('edit',false); show('name',false)
+  $('newName').value = c.title; $('newName').focus()
+}
+$('cancelName').onclick = () => { show('rename',false); show('edit',true); show('name',true) }
+$('rename').onsubmit = e => { e.preventDefault(); act('rename', { title:$('newName').value }, $('cancelName').onclick) }
+$('saveRules').onclick = () => {
+  const lock = $('locked').value, hide = $('hiddenParts').value
+  act('rules', { lock, hide }, () => {
+    if (lock === $('locked').value && hide === $('hiddenParts').value) put('savedRules','已保存，只对之后的方案生效。')
+  })
+}
+for (const key of ['locked','hiddenParts']) $(key).oninput = () => put('savedRules','点“保存选项”后，新的设置只对之后的方案生效。')
+$('delete').onclick = () => { show('confirm',true); $('cancelDelete').focus() }
+$('cancelDelete').onclick = () => show('confirm',false)
+$('remove').onclick = () => act('delete', { confirm:true }, () => switchTo('new'))
+const agent = () => $('agent').value
+$('agent').onchange = () => { localStorage.setItem('glowui-agent', agent()); notice = ''; retry = null; status() }
+$('make').onclick = () => act(c.kind === 'brief' ? 'design' : 'rebuild', { agent:agent(), concepts:[...$('ideas').querySelectorAll('input')].map(x => x.value) }, made)
+function made(data) {
+  stamp++
+  const ids = data.made ?? [data.run]
+  if (ids.length) { r = {id:ids[0]}; jump = true; show('path',false) }
+}
+$('use').onclick = () => act('accept', { run:r.id })
+function tune(parent) {
+  const notes = $('notes').value
+  if (parent && !notes.trim()) return error(new Error('请先写一句哪里还想改'))
+  const whole = !parent && $('rewrite').checked
+  act('tune', { agent:agent(), parent, notes, model:$('model').value, scope:parent ? $('scope').value : '', mode:whole ? 'html' : 'patch', via:whole && $('openui').checked ? 'direct,openui' : 'direct',
+    screen:Number($('screen').value), directions:[...$('directions').querySelectorAll('input:checked')].map(x => x.value) }, data => {
+    made(data)
+    if (data.success && $('notes').value === notes) $('notes').value = ''
+  })
+}
+$('start').onclick = () => tune()
+$('more').onclick = () => tune(r.id)
+$('merge').onclick = () => act('merge', { picks:[...picks].map(([run, indexes]) => ({ run, indexes:[...indexes] })) }, data => { picks.clear(); made(data) })
+$('inspect').onclick = () => act('fit', {run:r.id, sizes:fitSizes(), dark:$('fitDark').checked}, () => { stamp++ })
+$('repair').onclick = () => act('fitFix', {run:r.id, dark:$('fitDark').checked}, made)
+$('export').onclick = () => act('export', {run:r.id}, data => {
+  put('path', '已保存到 ' + data.path); show('path',true)
+})
+async function copyResult(kind) {
+  try { await copy((await request('copy', { id, run:r.id, kind })).text) } catch (e) { error(e) }
+}
+$('copyCss').onclick = () => copyResult('css')
+$('copyChanges').onclick = () => copyResult('changes')
+$('review').onclick = () => act('review', {}, data => {
+  $('reviewLink').href = data.url; show('reviewLink',true); $('reviewLink').focus()
+})
+function checks(x) {
+  const verdict = x.verdict ?? (x.status === 'rejected' ? '不通过' : x.findings.length ? '通过，有几点要留意' : '通过')
+  return [el('h2', {className:'row'}, verdict), ...x.findings.map(f => el('p', {className:'finding ' + f.level}, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message))]
+}
+function shot(kind, size) {
+  const q = new URLSearchParams({ id, kind, t:stamp })
+  if (kind !== 'reference' && kind !== 'now') q.set('run', r.id)
+  if (size) q.set('size', size)
+  return el('img', { src:'/img?' + q, alt:({ before:'改前', after:'改后', reference:'参考图', now:'页面现在的样子' })[kind], loading:size ? 'lazy' : 'eager' })
+}
+// 截图按倍率拍，显示时回到网页里的真实宽度。
+const real = pic => { pic.style.maxWidth = 'min(100%, ' + c.viewport.width + 'px)'; return pic }
+const pair = size => el('div', {className:'two'}, ['before','after'].map(k => el('figure', {}, el('figcaption', {}, k === 'before' ? '改前' : '改后'), shot(k, size))))
+function options() {
+  const local = !!r?.changes.length, whole = c.rewrite && Number($('screen').value) === 1
+  show('local',local); show('whole',whole)
+  if (!whole) $('rewrite').checked = false
+  show('extra',$('rewrite').checked)
+  $('start').disabled = local && !!$('scope').value.trim()
+  $('more').disabled = $('rewrite').checked
+  show('pick',elements.length)
+  put('scopeHint',elements.length ? '在改后画面点一下，或选一个元素，再点“在这一版上继续改”。也可以手填，例如 .subtitle。' : '请手填选择器，例如 .subtitle，再点“在这一版上继续改”。')
+  show('fix',r?.fits?.some(x => x.fix && x.key.endsWith('-dark') === $('fitDark').checked))
+}
+$('screen').oninput = $('rewrite').onchange = $('fitDark').onchange = options
+$('scope').oninput = () => { $('element').value = ''; options() }
+function pick(index) {
+  $('scope').value = elements[index]?.selector ?? ''
+  $('element').value = index
+  $('options').open = true
+  options()
+  $('scope').focus()
+}
+$('element').onchange = () => pick($('element').value)
+async function loadElements() {
+  const key = r?.id
+  if (key === selectedRun) return
+  selectedRun = key; elements = []
+  $('scope').value = ''
+  options()
+  if (!r?.changes.length) return
+  const list = await request('elements?id=' + encodeURIComponent(id) + '&run=' + encodeURIComponent(key)).catch(() => [])
+  if (key !== selectedRun || key !== r?.id || !Array.isArray(list)) return
+  elements = list.filter(n => typeof n?.selector === 'string' && n.selector.length <= 500 && n.w > 0 && n.h > 0)
+  $('element').replaceChildren(el('option', {value:''}, '请选择'), ...elements.map((n,i) => el('option', {value:i}, (n.text || n.tag || '').slice(0,40) + ' ' + n.selector)))
+  options()
+  if (view === 'after' && elements.length) enablePicking($('preview').querySelector('img'))
+}
+function enablePicking(pic) {
+  pic.setAttribute('role','button'); pic.tabIndex = 0
+  pic.setAttribute('aria-label','在改后画面选要改的局部，按回车打开元素列表')
+  pic.onkeydown = e => {
+    if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); $('options').open = true; $('element').focus() }
+  }
+  pic.onclick = e => {
+    if (!pic.naturalWidth) return
+    const b = pic.getBoundingClientRect(), x = (e.clientX - b.left - pic.clientLeft) * pic.naturalWidth / pic.clientWidth, y = (e.clientY - b.top - pic.clientTop) * pic.naturalHeight / pic.clientHeight
+    let best = -1, area = Infinity
+    elements.forEach((n,i) => {
+      if (x >= n.x && x < n.x + n.w && y >= n.y && y < n.y + n.h && n.w * n.h <= area) { best = i; area = n.w * n.h }
+    })
+    if (best >= 0) { notice = ''; status(); pick(best) }
+    else { notice = '这里没有可选的元素，请换个位置或手填选择器'; status() }
+  }
+}
+function preview() {
+  const types = r.before ? { after:'改后', before:'改前', both:'并排', slide:'滑动对比' } : { after:'初稿' }
+  if (!types[view]) view = 'after'
+  $('views').replaceChildren(...Object.entries(types).map(([key,label]) => button(label, () => { view = key; preview(); $('views').querySelector('[aria-pressed=true]').focus() }, key === view)))
+  const box = $('preview')
+  if (view === 'both') box.replaceChildren(pair())
+  else if (view === 'slide') {
+    const after = shot('after'), slider = el('input', { type:'range', value:50, 'aria-label':'左边改后，右边改前', oninput:() => { after.style.clipPath = 'inset(0 ' + (100-slider.value) + '% 0 0)' } })
+    slider.oninput()
+    box.replaceChildren(el('div', {className:'row'}, '改后', slider, '改前'), el('div', {className:'slide'}, shot('before'), after))
+  } else {
+    const pic = real(shot(view))
+    if (view === 'after' && elements.length) enablePicking(pic)
+    box.replaceChildren(pic)
+  }
+}
+function count() {
+  const n = [...picks.values()].reduce((sum,x) => sum+x.size,0)
+  show('combine', n || r?.changes.length)
+  put('count', '已选 ' + n + ' 处。重新检查组合后的效果，不用 AI。')
+  $('merge').disabled = !n
+}
+function changes() {
+  show('changes',r.changes.length)
+  put('changeTitle',r.changes.length + ' 处改动')
+  $('items').replaceChildren(...r.changes.map((x,i) => {
+    const run = r.id
+    const input = el('input', { type:'checkbox', checked:!!picks.get(run)?.has(i), disabled:r.status !== 'candidate', onchange:() => {
+      const set = picks.get(run) || new Set()
+      if (input.checked) set.add(i); else set.delete(i)
+      if (set.size) picks.set(run, set); else picks.delete(run)
+      count()
+    }})
+    return el('label', {className:'change'}, input, el('div', {}, x.label, el('p', {}, el('code', {}, x.property + '  ' + x.from + ' → ' + x.value)), el('p', {className:'note'}, x.reason)))
+  }))
+  count()
+}
+function results() {
+  const ok = c.runs.filter(x => x.status !== 'failed')
+  const selected = ok.find(x => x.id === r?.id) || ok.at(-1)
+  const changed = r?.id !== selected?.id
+  r = selected
+  show('results',c.runs.length); show('result',r)
+  $('failed').replaceChildren(...c.runs.filter(x => x.status === 'failed').map(x => el('div', {className:'row'}, x.name + '失败。' + x.error,
+    x.retry ? [button('重试', () => act('retry', {run:x.id, agent:agent()}, made)), x.kind === 'merge' ? '不用 AI' : '消耗 AI 额度'] : '请重新勾选改动，再点组合')))
+  $('choices').replaceChildren(...ok.map(x => button(x.name + (x.screen > 1 ? ' · 第' + x.screen + '屏' : '') + (x.id === c.accepted ? ' · 已确认' : ''), () => {
+    r = x; show('path',false); $('screen').value = r.screen
+    results(); $('choices').querySelector('[aria-pressed=true]').focus()
+  }, x === r)))
+  show('continue',r?.changes.length); show('fit',r?.changes.length)
+  loadElements()
+  options()
+  if (!r) return
+  if (changed) show('path',false)
+  show('copyCss',r.changes.length)
+  show('review',ok.some(x => x.kind !== 'rebuild'))
+  show('accepted',r.id === c.accepted)
+  show('accept',r.id !== c.accepted && r.status === 'candidate' && ['design','rebuild'].includes(r.kind))
+  $('findings').replaceChildren(...checks(r))
+  preview(); changes()
+  const expanded = new Map([...$('fits').querySelectorAll('details')].map(d => [d.dataset.size,d.open]))
+  $('fits').replaceChildren(...r.fits.map(x => el('details', { 'data-size':x.key, open:expanded.get(x.key) ?? true },
+    el('summary', {}, x.key.replace('x','×').replace('-dark',' 深色') + ' · ' + x.verdict), ...checks(x), x.shots ? pair(x.key) : null)))
+}
+function workspace(data) {
+  const first = !c
+  c = data
+  $('workspace').style.visibility = ''
+  put('name',c.title); show('delete',c.private)
+  put('info',[labels[c.kind], c.viewport.width + '×' + c.viewport.height, c.viewport.scale + ' 倍', c.dark ? '深色' : '浅色', c.private ? '只存在这台电脑上' : '随仓库保存'].join(' · '))
+  if (first) {
+    $('locked').value = c.locked.join('\n'); $('hiddenParts').value = c.hide.join('\n')
+    put('savedRules','只对之后的方案生效，已有截图保持原样。')
+    $('fitDark').checked = $('fitDark').disabled = c.dark
+    show('original',c.url || c.brief || c.reference)
+    put('sourceText', c.url || c.brief || '')
+    $('reference').replaceChildren(...(c.reference ? [shot('reference')] : []))
+    show('now', c.now); $('now').open = !c.runs.length
+    $('nowPic').replaceChildren(...(c.now ? [real(shot('now'))] : []))
+    $('hints').replaceChildren(...(c.hints || []).map(s => el('p', {className:'note'},s)))
+    show('ideas',c.kind === 'brief')
+    put('draftTitle',c.kind === 'brief' ? '从需求设计新页面' : '从截图还原网页')
+    put('make',c.kind === 'brief' ? '出初稿' : '还原成可编辑页面')
+    put('draftNote', (c.kind === 'brief' ? '生成整页设计，选一版确认后可以微调。' : '生成网页，和原图对照后确认。') + '消耗 AI 额度。')
+    $('directions').replaceChildren(...c.directions.map(x => field(x.title, el('input', {type:'checkbox', value:x.id, checked:x.id === 'overall'}))))
+  }
+  show('draft',!c.ready); show('tune',c.ready)
+  const sig = JSON.stringify([c.runs,c.accepted,stamp])
+  if (sig !== resultSig) {
+    // 表单常驻，方案有变化时也等用户离开正在操作的控件再更新。
+    if (!first && document.activeElement.matches('#results input, #preview [role=button], #scope, #element, #screen')) return
+    resultSig = sig; results()
+    if (jump) { jump = false; $('results').scrollIntoView() }
+  }
+}
+let seq = 0
+async function refresh() {
+  const n = ++seq, d = await request('state' + (id ? '?id=' + encodeURIComponent(id) : ''))
+  if (n !== seq) return
+  busy = d.busy; status()
+  if (d.home) { $('home').href = d.home; show('home',true) }
+  const a = JSON.stringify(d.agents)
+  if (a !== agentsSig) {
+    const last = localStorage.getItem('glowui-agent') ?? d.last
+    $('agent').replaceChildren(el('option', {value:''}, '请先选择'), ...d.agents.map(x => el('option', {value:x.id, disabled:!x.ok, selected:x.ok && x.id === last}, names[x.id] + (x.ok ? '' : '（未安装）'))))
+    agentsSig = a
+  }
+  const list = JSON.stringify(d.records)
+  if (listSig !== list) {
+    $('records').replaceChildren(...d.records.map(x => {
+      const b = button([el('b',{},x.title), el('small',{},labels[x.kind])], () => go('workspace',x.id), id === x.id)
+      b.dataset.id = x.id
+      return b
+    }))
+    listSig = list
+  }
+  if (d.selected) workspace(d.selected)
+}
+async function poll() {
+  try { await refresh() } catch (e) { error(e) }
+  setTimeout(poll, 1500)
+}
+poll()
+</script>
+</body>
+</html>

@@ -1,0 +1,295 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="icon" href="data:,">
+<title>GlowUI</title>
+<style>
+:root{
+  --bg:#e9eaec;--panel:#fbfbfc;--line:#d5d7dc;--text:#1d2026;--muted:#5d636e;--hover:#eff0f3;
+  --accent:#b4421c;--accent-ink:#fff;--bad:#a8221b;
+  color-scheme:light dark;font:14px/1.6 "PingFang SC","Noto Sans SC",system-ui,sans-serif;
+}
+@media (prefers-color-scheme:dark){:root{--bg:#141519;--panel:#1d1f24;--line:#34373f;--text:#eceef2;--muted:#a0a6b2;--hover:#292c33;--accent:#f08a5d;--accent-ink:#1a0f0a;--bad:#ff9188}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text)}
+h1,h2,p,ul,fieldset,legend{margin:0;padding:0;border:0}
+button,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:6px;min-height:36px;padding:4px 14px}
+button:hover{background:var(--hover)}
+button:disabled{opacity:.5;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+[hidden]{display:none!important}
+header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 24px;background:var(--panel);border-bottom:1px solid var(--line)}
+header h1{font-size:15px;font-weight:600;margin-right:auto}
+main{max-width:1040px;margin:0 auto;padding:32px 24px 64px}
+h2{font-size:18px;font-weight:600}
+.note{color:var(--muted);font-size:13px}
+.new{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:24px}
+.other{margin-top:16px}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.pick{margin-top:14px}
+.pick button{min-height:42px;font-weight:600}
+input[type=text],input[type=number]{flex:1;min-width:0;min-height:42px;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:transparent}
+.pick input{min-width:min(100%,260px)}
+input[type=number]{width:96px}
+details,.more,.result,.recent{margin-top:14px}
+summary{cursor:pointer;font-weight:600;width:fit-content}
+.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px 28px;padding-left:20px;margin:0 0 20px}
+.result,.recent,.row,.item{overflow-wrap:anywhere}
+.result:not(:empty){padding:12px 14px;border-radius:6px;background:var(--hover)}
+.result button,.recent button{text-align:left;max-width:100%;overflow-wrap:anywhere}
+.result .row,.recent .row,.more,.tools{margin-top:8px}
+.bad{color:var(--bad)}
+.more label{display:flex;gap:8px;align-items:center}
+.more input[type=text]{max-width:320px}
+.env{padding-top:10px;border-top:1px solid var(--line);margin-top:20px}
+.env .row{margin-top:10px}
+.env b{min-width:94px}
+.choices{display:flex;flex-wrap:wrap;gap:20px 40px;margin-top:20px}
+legend{font-weight:600;margin-bottom:6px}
+.seg{display:flex;flex-wrap:wrap}
+.seg button{border-radius:0;margin-left:-1px}
+.seg button:first-child{border-radius:6px 0 0 6px;margin-left:0}
+.seg button:last-child{border-radius:0 6px 6px 0}
+.seg [aria-pressed=true]{background:var(--text);color:var(--panel);border-color:var(--text)}
+.check{display:flex;gap:8px;align-items:center;min-height:36px}
+.check input{accent-color:var(--accent)}
+.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600;min-height:42px;padding:4px 28px}
+.primary:hover{background:var(--accent);filter:brightness(1.08)}
+.msg{color:var(--bad);margin-top:12px;overflow-wrap:anywhere}
+.old{margin-top:36px}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px;margin-top:12px}
+.item{display:flex;flex-direction:column;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.item .open{display:flex;flex-direction:column;text-align:left;padding:0 0 10px;border:0;border-radius:0;flex:1}
+.item .open:focus-visible{outline-offset:-2px}
+.tools{padding:0 14px 14px}
+.tools .msg{margin-top:0}
+.tools input{min-width:100%}
+.item img,.item .blank{width:100%;aspect-ratio:16/9;object-fit:cover;object-position:top;border-bottom:1px solid var(--line);background:var(--hover)}
+.item .blank{display:grid;place-items:center;color:var(--muted);font-size:13px}
+.item b,.item span{padding:0 14px;overflow-wrap:anywhere}
+.item b{font-weight:600;font-size:15px;padding-top:10px}
+.item .state{color:var(--accent);font-size:13px}
+.item .meta{color:var(--muted);font-size:12px}
+@media(max-width:560px){main{padding:20px 12px}.new{padding:16px}.seg button{padding:4px 10px}}
+</style>
+</head>
+<body>
+<header><h1>GlowUI</h1><button id="app" hidden>添加双击图标</button><button id="quit">退出</button></header>
+<main>
+  <ol id="steps" class="steps" hidden>
+    <li>选项目文件夹和 AI</li><li>挑页面，说说哪里不满意，回答几个问题</li><li>看设计稿，通过后可以改到新分支</li>
+  </ol>
+  <section class="new" aria-labelledby="t1">
+    <h2 id="t1">优化一个网页项目</h2>
+    <p class="note">选好后点“下一步”，会启动项目并列出页面供你挑选。</p>
+    <div class="row pick"><button id="pick">选择项目文件夹</button><input type="text" id="address" aria-label="项目文件夹或网址" placeholder="也可以粘贴文件夹路径，或已经上线的网址"></div>
+    <div id="result" class="result" role="status"></div>
+    <details id="recent" class="recent" hidden><summary>最近用过的文件夹</summary><div class="row" id="folders"></div></details>
+    <div class="choices">
+      <fieldset><legend>用哪个 AI 来设计</legend><div class="seg" id="agents"></div></fieldset>
+      <fieldset><legend>主要在哪里看</legend><div class="seg" id="sizes"></div>
+        <div class="row more" id="custom" hidden>
+          <label>宽<input id="width" type="number" min="320" max="2560" value="1440" required></label>
+          <label>高<input id="height" type="number" min="320" max="2000" value="900" required></label>
+          <p class="note">宽 320–2560，高 320–2000 像素</p>
+        </div>
+      </fieldset>
+      <fieldset><legend>外观</legend><label class="check"><input type="checkbox" id="dark">按深色模式设计</label></fieldset>
+    </div>
+    <details><summary>更多选项</summary><div class="row more"><label for="model">模型名称</label><input id="model" type="text" maxlength="200" placeholder="留空就用所选命令的默认模型"></div></details>
+    <div class="row" style="margin-top:22px"><button class="primary" id="go">下一步</button><span class="note" id="wait" role="status"></span></div>
+    <p class="msg" id="msg" role="alert"></p>
+    <details class="env" id="env"><summary>检查运行环境</summary>
+      <div class="row"><button id="doctor">重新检查</button><span id="progress" role="status"></span></div>
+      <div id="checks"></div>
+    </details>
+  </section>
+  <section class="new other" aria-labelledby="t3">
+    <h2 id="t3">没有项目源码？</h2>
+    <p class="note">可以直接处理一个网页文件、网址或界面截图，也可以写一段需求设计新页面，或比较两张截图改了哪里。</p>
+    <div class="row pick"><button id="lab">打开单页工具</button><span class="note" id="tool" role="status"></span></div>
+  </section>
+  <section class="old" id="old" hidden aria-labelledby="t2"><h2 id="t2">做过的项目</h2><div class="list" id="list"></div></section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id), NAMES = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' }, SIZES = { desktop: '电脑', tablet: '平板', phone: '手机', custom: '自定义' }
+const S = { agent: null, size: 'desktop', sig: '', first: true, going: false, token: 0 }
+function el(tag, props = {}, ...kids) { const n = document.createElement(tag); for (const [k, v] of Object.entries(props)) k in n || k.startsWith('on') ? (n[k] = v) : n.setAttribute(k, v); n.append(...kids.flat().filter(Boolean)); return n }
+async function post(name, body = {}, error = $('msg')) {
+  error.textContent = ''
+  try { const r = await fetch('/api/' + name, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), j = await r.json(); if (!r.ok) throw new Error(j.error); return j }
+  catch (e) { error.textContent = e.message === 'Failed to fetch' ? '和 GlowUI 断开了，请重新打开它' : /[一-龥]/.test(e.message) ? e.message : '操作没成功，请检查输入后再试一次'; return null }
+}
+const seg = (box, list, cur, set) => $(box).replaceChildren(...list.map(([id, name, ok = true]) => el('button', { 'aria-pressed': String(id === cur), disabled: !ok, title: ok ? '' : '这台电脑上没有找到它', onclick: () => { set(id); draw() } }, name)))
+function draw() {
+  seg('agents', S.d.agents.map((a) => [a.id, NAMES[a.id] + (a.ok ? '' : '（没装）'), a.ok]), S.agent, (v) => (S.agent = v))
+  $('custom').hidden = S.size !== 'custom'
+  seg('sizes', Object.entries(SIZES), S.size, (v) => (S.size = v))
+}
+async function go(name, body, text) {
+  if (S.going) return
+  S.going = true; $('go').disabled = true; $('wait').textContent = text
+  const r = await post(name, body)
+  if (r) location.href = r.url
+  S.going = false; $('go').disabled = S.inspecting; $('wait').textContent = ''
+}
+const ago = (t) => { const m = (Date.now() - t) / 60000; return m < 1 ? '刚刚' : m < 60 ? `${Math.floor(m)} 分钟前` : m < 1440 ? `${Math.floor(m / 60)} 小时前` : new Date(t).toLocaleDateString('zh-CN') }
+const button = (text, onclick) => el('button', { onclick }, text)
+function choose(path) {
+  $('address').value = path
+  inspect()
+}
+function inspect(delay = 0) {
+  clearTimeout(S.timer)
+  const path = $('address').value.trim(), token = ++S.token
+  S.inspecting = Boolean(path)
+  $('go').disabled = S.inspecting || S.going
+  $('msg').textContent = ''
+  $('result').textContent = path ? '正在检查…' : ''
+  if (!path) return
+  S.timer = setTimeout(async () => {
+    const error = el('p', { className: 'bad' }), d = await post('inspect', { path }, error)
+    if (token !== S.token) return
+    S.inspecting = false; $('go').disabled = S.going
+    if (!d) return $('result').replaceChildren(error)
+    if (d.url) return $('result').textContent = d.message
+    const git = !d.git ? '没找到 Git 仓库，改源码前请先用 Git 管理项目并提交一次' : d.dirty == null ? '有 Git 仓库，未能统计改动，请在项目里运行 git status' : d.dirty ? `有 ${d.dirty} 个文件还没提交，改源码前请先提交要用的改动` : '文件都已提交，可以放心改'
+    const info = d.framework && [d.ok ? '可以使用' : '还不能启动', d.framework, d.command ? `启动命令 ${d.command}` : '直接打开 index.html', d.installed ? '已安装依赖' : d.command ? '还没安装依赖' : '无需安装依赖'].join(' · ')
+    const items = d.children?.length && el('div', { className: 'row' }, d.children.map((x) => button(`${x.path.slice(d.path.length + 1)} · ${x.framework}`, () => choose(x.path))))
+    $('result').replaceChildren(...[
+      info && el('p', {}, info), el('p', { className: 'note' }, git),
+      d.message && (d.command || !items) && el('p', { className: 'bad' }, d.message),
+      d.children && (items || !d.ok) && el('p', {}, items ? '这个仓库有多个项目，请选要优化的子项目' : '没有找到能启动的子项目，请检查子项目的启动命令'), items,
+      button('重新检查', () => inspect())
+    ].filter(Boolean))
+  }, delay)
+}
+$('address').oninput = () => inspect(250)
+$('pick').onclick = async () => {
+  $('pick').disabled = true; $('wait').textContent = '请在弹出的窗口里选文件夹'
+  const r = await post('pick')
+  $('pick').disabled = false; $('wait').textContent = ''
+  if (r?.path) choose(r.path)
+}
+$('go').onclick = () => {
+  if (S.size === 'custom' && (!$('width').validity.valid || !$('height').validity.valid)) {
+    $('msg').textContent = '请填写整数尺寸，宽 320 到 2560，高 320 到 2000'
+    $($('width').validity.valid ? 'height' : 'width').focus()
+    return
+  }
+  go('create', { address: $('address').value, agent: S.agent, size: S.size, dark: $('dark').checked, width: Number($('width').value), height: Number($('height').value), model: $('model').value }, '正在打开')
+}
+$('address').onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) $('go').click() }
+
+async function check(agent, result) {
+  if (S.checking) return
+  S.checking = true
+  const buttons = $('env').querySelectorAll('button')
+  for (const b of buttons) b.disabled = true
+  $('progress').textContent = agent ? `正在试用 ${NAMES[agent]}…` : '正在检查…'
+  const error = el('span', { className: 'bad' })
+  const data = await post(agent ? 'probe' : 'doctor', agent ? { agent, model: $('model').value } : {}, error)
+  if (!data) (result ?? $('checks')).replaceChildren(error)
+  else if (agent) {
+    result.className = data.passed ? '' : 'bad'
+    result.textContent = `${data.passed ? '通过' : '未通过'}，用时 ${(data.durationMs / 1000).toFixed(1)} 秒。${data.message}`
+  } else {
+    const row = (name, x) => {
+      const reply = el('p', { role: 'status' })
+      return el('div', {}, el('div', { className: 'row' }, el('b', {}, name),
+        el('span', { className: x.ok ? '' : 'bad' }, [x.ok ? '正常' : x.installed === false ? '未安装' : '不可用', x.version].filter(Boolean).join(' · ')),
+        x.installed && button('试一次', () => { reply.textContent = ''; check(x.id, reply) }),
+        x.installed && el('span', { className: 'note' }, '会用一点 AI 额度')), !x.ok && el('p', { className: 'note' }, x.help), reply)
+    }
+    $('checks').replaceChildren(row('Node.js', data.node), row('Chrome', data.chrome), row('Git', data.git), ...data.agents.map((x) => row(NAMES[x.id], x)))
+  }
+  $('progress').textContent = ''; S.checking = false
+  for (const b of buttons) b.disabled = false
+}
+$('env').ontoggle = () => { if ($('env').open && !$('checks').childNodes.length) check() }
+$('doctor').onclick = () => check()
+
+function card(p) {
+  const box = el('article', { className: 'item', id: 'item-' + p.id }), tools = el('div', { className: 'tools row' })
+  const open = el('button', { className: 'open', onclick: () => go('open', { id: p.id }, '正在打开') },
+    p.cover ? el('img', { src: `/img?id=${encodeURIComponent(p.id)}&t=${p.at}`, alt: '' }) : el('span', { className: 'blank' }, '还没有画面'),
+    el('b', {}, p.name), el('span', { className: 'state' }, p.busy ? `${p.busy}…` : p.stage), p.want && el('span', {}, p.want.length > 50 ? p.want.slice(0, 50) + '…' : p.want),
+    el('span', { className: 'meta' }, [p.pages.join('、'), NAMES[p.agent], ago(p.at)].filter(Boolean).join(' · ')), el('span', { className: 'meta' }, p.where))
+  const reset = () => {
+    delete box.dataset.edit
+    tools.replaceChildren(button('改名', () => edit(true)), button('删除', () => edit(false)))
+  }
+  function edit(rename) {
+    box.dataset.edit = 'yes'
+    const field = el('input', { type: 'text', value: p.name, maxLength: 100, 'aria-label': '项目名称', placeholder: '留空恢复默认名称' })
+    const error = el('p', { className: 'msg', role: 'alert' }), cancel = button('取消', () => { reset(); tools.firstChild.focus() })
+    const submit = button(rename ? '保存' : '确认删除', async () => {
+      submit.disabled = cancel.disabled = field.disabled = true
+      const data = await post(rename ? 'rename' : 'delete', { id: p.id, name: field.value }, error)
+      if (data) {
+        reset()
+        if (!rename) box.remove()
+        else { open.querySelector('b').textContent = field.value.trim() || p.where.split('/').pop(); tools.firstChild.focus() }
+        S.sig = ''
+      } else submit.disabled = cancel.disabled = field.disabled = false
+    })
+    field.onkeydown = (e) => { if (e.key === 'Enter' && !e.isComposing) submit.click() }
+    tools.replaceChildren(rename ? field : el('p', {}, '只删除 GlowUI 里的设计记录，不动你的项目和已经建好的分支。'), submit, cancel, error)
+    if (rename) { field.focus(); field.select() } else cancel.focus()
+  }
+  reset(); box.append(open, tools)
+  return box
+}
+function projects(d) {
+  $('tool').textContent = d.tool ? `${d.tool}…` : ''
+  $('steps').hidden = Boolean(d.projects.length)
+  $('old').hidden = !d.projects.length
+  $('recent').hidden = !d.recent.length
+  if (JSON.stringify(d.recent) !== S.folders) {
+    S.folders = JSON.stringify(d.recent)
+    $('folders').replaceChildren(...d.recent.map((path) => button(path, () => choose(path))))
+  }
+  // 正在改名或确认删除的卡片留在原位，其他项目照常更新。
+  const list = $('list'), keep = new Set()
+  for (const p of d.projects) {
+    const old = $('item-' + p.id), sig = JSON.stringify(p)
+    if (old && (old.dataset.edit || old.dataset.sig === sig)) { keep.add(old); continue }
+    const box = card(p); box.dataset.sig = sig
+    if (old) old.replaceWith(box); else list.prepend(box)
+    keep.add(box)
+  }
+  for (const box of [...list.children]) if (!keep.has(box) && !box.dataset.edit) box.remove()
+  if (!list.querySelector('[data-edit]')) for (const [i, p] of d.projects.entries()) {
+    const box = $('item-' + p.id)
+    if (list.children[i] !== box) list.insertBefore(box, list.children[i])
+  }
+}
+async function poll() {
+  try {
+    const d = await (await fetch('/api/state')).json(), sig = JSON.stringify(d)
+    if (S.lost) { S.lost = false; $('msg').textContent = '' }
+    if (sig !== S.sig) {
+      S.d = d; S.sig = sig
+      if (S.first) {
+        S.first = false; const can = d.agents.filter((a) => a.ok)
+        S.agent = can.find((a) => a.id === d.last.agent)?.id ?? (can.length === 1 ? can[0].id : null)
+        if (Object.hasOwn(SIZES, d.last.size)) S.size = d.last.size
+        if (S.size === 'custom') { $('width').value = d.last.width; $('height').value = d.last.height }
+        $('app').hidden = !d.mac
+      }
+      if (JSON.stringify(d.agents) !== S.agents) { S.agents = JSON.stringify(d.agents); draw() }
+      projects(d)
+    }
+  } catch { S.lost = true; $('msg').textContent = '和 GlowUI 断开了，请重新打开它' }
+  setTimeout(poll, 2000)
+}
+$('app').onclick = async () => { $('wait').textContent = '正在制作图标'; const r = await post('app'); $('wait').textContent = r ? `已放好：${r.path}。双击就能打开，也可以拖到程序坞` : '' }
+$('lab').onclick = () => go('lab', {}, '正在打开')
+$('quit').onclick = async () => { if ((S.checking || S.d?.tool || S.d?.projects.some((p) => p.busy)) && !S.sure) { S.sure = true; $('quit').textContent = '还有任务在进行，仍要退出'; setTimeout(() => { S.sure = false; $('quit').textContent = '退出' }, 4000); return } if (await post('quit')) document.body.replaceChildren(el('main', {}, el('h2', {}, 'GlowUI 已退出'), el('p', { className: 'note' }, '做过的项目都保存好了，可以关掉这个页面。'))) }
+poll()
+</script>
+</body>
+</html>

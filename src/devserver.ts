@@ -1,7 +1,7 @@
 // 启动用户项目自己的开发服务器，只用项目里写好的脚本。
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
-import { readFile } from 'node:fs/promises'
+import { readFile, realpath, stat } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { connect, createServer as tcp } from 'node:net'
 import { dirname, extname, join, resolve, sep } from 'node:path'
@@ -45,16 +45,26 @@ export function devCommand(root: string, port: number): string | null {
 
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.css': 'text/css', '.js': 'text/javascript', '.mjs': 'text/javascript', '.json': 'application/json', '.svg': 'image/svg+xml', '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.gif': 'image/gif', '.ico': 'image/x-icon', '.woff2': 'font/woff2', '.woff': 'font/woff' }
 async function serveFiles(root: string, port: number): Promise<Running> {
-  const base = resolve(root), s = createServer(async (q, r) => {
+  const base = await realpath(root), s = createServer(async (q, r) => {
     r.setHeader('connection', 'close') // 同 studio：睡眠唤醒后不复用旧连接
-    const path = decodeURIComponent(new URL(q.url!, 'http://x').pathname), file = resolve(base, '.' + path)
+    const actual = (s.address() as { port: number }).port, host = q.headers.host?.toLowerCase()
+    if (host !== `127.0.0.1:${actual}` && host !== `localhost:${actual}`) return r.writeHead(403).end()
+    let path: string
+    try { path = decodeURIComponent(new URL(q.url!, 'http://x').pathname) } catch { return r.writeHead(400).end() }
+    if (path.includes('\0')) return r.writeHead(400).end()
+    const file = resolve(base, '.' + path)
     const type = MIME[extname(file) || '.html']
-    if ((file !== base && !file.startsWith(base + sep)) || !type || /(^|\/)\./.test(path)) return r.writeHead(404).end()
-    for (const f of extname(file) ? [file] : [join(file, 'index.html'), file + '.html']) try { const body = await readFile(f); return r.writeHead(200, { 'content-type': type }).end(body) } catch { /* 试下一个 */ }
+    if ((file !== base && !file.startsWith(base + sep)) || !Object.hasOwn(MIME, extname(file) || '.html') || /(^|\/)\./.test(path)) return r.writeHead(404).end()
+    for (const f of extname(file) ? [file] : [join(file, 'index.html'), file + '.html']) try {
+      const real = await realpath(f)
+      if (!real.startsWith(base + sep) || !(await stat(real)).isFile()) continue
+      const body = await readFile(real)
+      return r.writeHead(200, { 'content-type': type }).end(body)
+    } catch { /* 试下一个 */ }
     r.writeHead(404).end()
   })
   await new Promise<void>((ok, no) => { s.once('error', no); s.listen(port, '127.0.0.1', ok) })
-  return { url: `http://127.0.0.1:${port}`, stop: async () => { s.closeAllConnections(); s.close() } }
+  return { url: `http://127.0.0.1:${(s.address() as { port: number }).port}`, stop: async () => { s.closeAllConnections(); s.close() } }
 }
 
 /** command 里可以用 $PORT。 */

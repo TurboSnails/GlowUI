@@ -138,12 +138,13 @@ async function refuseLogin(page: Page, asked: string): Promise<void> {
 }
 
 /** 用户在 GlowUI 打开的窗口里登录后留下的状态。只存在本机。 */
-export type Login = { cookies: any[]; origins: { origin: string; localStorage: { name: string; value: string }[] }[]; session?: Record<string, string> }
+export type Login = { cookies: any[]; origins: { origin: string; localStorage: { name: string; value: string }[] }[]; origin?: string; session?: Record<string, string> }
 const local = (u: string) => /^(localhost|127\.0\.0\.1|\[::1\])$/.test(new URL(u).hostname)
 /** 开发服务器换了端口，浏览器会当成另一个网站，把本机地址的登录状态搬到当前端口。 */
-export function loginFor(file: string, url: string): { state: Omit<Login, 'session'>; session: Record<string, string> } {
-  const { session = {}, ...state } = JSON.parse(readFileSync(file, 'utf8')) as Login, to = new URL(url).origin
-  return { session, state: { ...state, origins: state.origins.map((o) => (local(o.origin) && local(url) ? { ...o, origin: to } : o)) } }
+export function loginFor(file: string, url: string): { state: Omit<Login, 'session' | 'origin'>; session: Record<string, string> } {
+  const { session = {}, origin, ...state } = JSON.parse(readFileSync(file, 'utf8')) as Login, to = new URL(url).origin
+  const same = origin === to || (local(url) && (origin === undefined || local(origin)))
+  return { session: same ? session : {}, state: { ...state, origins: state.origins.map((o) => (local(o.origin) && local(url) ? { ...o, origin: to } : o)) } }
 }
 
 /** 打开用户自己的运行中页面。只读：不点击、不提交。 */
@@ -223,3 +224,25 @@ export const coveredBy = (page: Page): Promise<string | null> => page.evaluate((
   }
   return null
 })
+
+/** 导航里通往的其他页面。跳过退出、删除、导出这类打开就会起作用的地址。 */
+export async function navLinks(page: Page): Promise<{ path: string; text: string }[]> {
+  const found = await page.evaluate(() => [...document.querySelectorAll<HTMLAnchorElement>('nav a[href], aside a[href], header a[href], [role=navigation] a[href], [role=menu] a[href]'),
+    // 不少项目的侧栏和顶栏没有用语义标签，按位置认：贴着左边或顶边的一栏。
+    ...[...document.querySelectorAll<HTMLAnchorElement>('a[href]')].filter((a) => { const r = a.getBoundingClientRect(); return r.width > 0 && (r.right <= Math.min(340, innerWidth * 0.3) || r.bottom <= 90) })]
+    .filter((a) => a.origin === location.origin && !a.hasAttribute('download') && a.target !== '_blank').map((a) => ({ path: a.pathname + a.search + (/^#!?\//.test(a.hash) ? a.hash : ''), text: (a.textContent ?? '').replace(/\s+/g, ' ').trim(), name: a.innerText.trim().split('\n')[0]!.trim() })))
+  const action = (s: string) => {
+    const words = s.replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ')
+    if (/\b(?:cancel|delete|remove|destroy|log[ -]?out|sign[ -]?out|pay|confirm|submit|approve|reject|export|download|unsubscribe|deactivate|revoke|dismiss|accept|deny|refund)\b/i.test(words)) return true
+    return s.split(/[/?#&=]/).some((part) => {
+      const label = part.replace(/\.html?$/i, '').replace(/\s*[（(]?\d+[)）]?$/, '')
+      return /取消|删除|移除|退出|注销|登出|支付|付款|确认|提交|审批|同意|拒绝|下载|导出|退订|退款|撤销|作废/.test(label) && !/(?:列表|管理|记录|历史|中心|设置|明细|详情|状态|统计)$/.test(label)
+    })
+  }
+  const blocked = new Set(found.filter(({ path, text }) => {
+    try { return action(decodeURIComponent(path)) || action(text) } catch { return true }
+  }).map((x) => x.path))
+  const safe = found.filter((x) => !blocked.has(x.path))
+  // 同一个地址常有标志和菜单两个链接，取有文字的。只取第一行，后面多半是未读数之类的角标。
+  return [...Map.groupBy(safe, (x) => x.path)].map(([path, all]) => ({ path, text: all.find((x) => x.name)?.name ?? '' }))
+}

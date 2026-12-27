@@ -2,7 +2,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
@@ -29,7 +29,8 @@ let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
 `)
 chmodSync(join(bin, 'claude'), 0o755)
 const P = await import('../src/project.ts')
-const { apply } = await import('../src/apply.ts')
+const { newRun, saveRun } = await import('../src/store.ts')
+const { apply, mergeApplied } = await import('../src/apply.ts')
 const { studio } = await import('../src/studio.ts')
 const { devCommand, freePort, startDev } = await import('../src/devserver.ts')
 const { writeEdits } = await import('../src/agents.ts')
@@ -67,6 +68,81 @@ async function ready(dir: string, pages?: string[]) {
 }
 const PLAN = { h1: { 'font-size': '24px' }, a: { color: '#0a4a8a' }, p: { color: '#555555' } }
 
+test('旧项目接着最大编号分配，跳过已有目录，移除页面后也不重用编号', () => {
+  const p = make(home, ['/a', '/b'])
+  delete p.pageNumber
+  for (const [i, dir] of ['cases', 'private', 'runs'].entries()) mkdirSync(join(home, dir, p.id + '-' + (i + 3)), { recursive: true })
+  P.describe(p, p.want, ['/a', '/c'])
+  assert.deepEqual(p.pages.map((x) => x.case), [p.id + '-1', p.id + '-6'])
+  P.describe(p, p.want, ['/a'])
+  const saved = P.loadProject(p.id)
+  P.describe(saved, p.want, ['/a', '/c'])
+  assert.equal(saved.pages[1]!.case, p.id + '-7')
+})
+
+test('只给网址时保留查询和页内路由，手动选页优先', () => {
+  const options = { agent: 'claude' as const, viewport: { width: 600, height: 400, scale: 1 } }
+  for (const path of ['/#/orders', '/app#/orders', '/?tab=1', '/app?tab=1#/orders']) {
+    const p = P.createProject('http://localhost:3000' + path, options)
+    assert.equal(p.url, 'http://localhost:3000')
+    assert.deepEqual(p.pages.map((x) => x.path), [path])
+  }
+  assert.equal(P.createProject('http://localhost:3000/#/orders', { ...options, pages: ['/a'] }).pages[0]!.path, '/a')
+})
+
+test('仅改页面保留通过和回答，改要求清除旧决定，历史设计稿仍可查看', () => {
+  const p = make(home), x = p.pages[0]!
+  P.pointTo(p, 'http://localhost:3000')
+  const old = newRun(x.case, 'tune')
+  old.createdAt = '2020-01-01T00:00:00.000Z'; old.status = 'candidate'; saveRun(old)
+  x.approved = old.id
+  p.answers = [{ question: '谁在用？', answer: '店员' }]
+  p.settled = true; p.feedback = { [x.path]: ['突出按钮'] }
+  writeFileSync(P.designFile(p), '旧约定')
+  P.describe(p, ' 太挤 ', [x.path, '/b'])
+  assert.equal(p.pages[0]!.approved, old.id)
+  assert.equal(p.answers.length, 1)
+  P.describe(p, '颜色太浅', [x.path, '/b'])
+  const saved = P.loadProject(p.id)
+  assert.ok(saved.wantAt! > old.createdAt)
+  assert.deepEqual([saved.settled, saved.answers, saved.questions, saved.feedback, saved.pages[0]!.approved], [false, [], [], undefined, undefined])
+  assert.equal(existsSync(P.designFile(p)), false)
+  assert.equal(P.pageRuns(saved.pages[0]!)[0]!.id, old.id)
+})
+
+test('合并只使用记录的提交，遇到真正的冲突才撤回，保留用户自己的合并', async () => {
+  const dir = site('merge'), p = make(dir), x = p.pages[0]!
+  const into = git(dir, 'branch', '--show-current')
+  git(dir, 'switch', '-qc', 'glowui/merge')
+  writeFileSync(join(dir, 'a.css'), '设计稿'); git(dir, 'commit', '-qm', '设计稿', 'a.css')
+  const commit = git(dir, 'rev-parse', 'HEAD')
+  writeFileSync(join(dir, 'extra'), '其他改动'); git(dir, 'add', 'extra'); git(dir, 'commit', '-qm', '其他改动')
+  git(dir, 'switch', '-q', into)
+  p.applied = { branch: 'glowui/merge', commit, at: '', files: ['a.css'], note: '', pages: [], approvals: { [x.case]: 'a' } }
+  await assert.rejects(mergeApplied(p), /设计已经变了/)
+  x.approved = 'b'
+  await assert.rejects(mergeApplied(p), /设计已经变了/)
+  x.approved = 'a'
+  assert.equal(P.stale(p), false)
+  P.describe(p, p.want, [x.path, '/b'])
+  assert.equal(P.stale(p), true)
+  P.describe(p, p.want, [x.path])
+  delete p.applied.approvals
+  assert.equal(P.stale(p), false)
+  writeFileSync(join(dir, 'a.css'), '自己的改动'); git(dir, 'commit', '-qm', '自己的改动', 'a.css')
+  await assert.rejects(mergeApplied(p), /没能合并/)
+  assert.equal(existsSync(join(dir, '.git/MERGE_HEAD')), false)
+  assert.equal(readFileSync(join(dir, 'a.css'), 'utf8'), '自己的改动')
+  assert.throws(() => git(dir, 'merge', '--no-edit', commit))
+  await assert.rejects(mergeApplied(p), /没做完的合并/)
+  assert.equal(git(dir, 'rev-parse', 'MERGE_HEAD'), commit)
+  git(dir, 'merge', '--abort')
+  git(dir, 'revert', '--no-edit', 'HEAD')
+  await mergeApplied(p)
+  assert.equal(git(dir, 'rev-parse', 'HEAD^2'), commit)
+  assert.equal(existsSync(join(dir, 'extra')), false)
+})
+
 test('一页走完全程：提问、出稿、按意见修改、通过，源码改在新分支，工作目录原样', async () => {
   const dir = site('shop')
   process.env.PLAN = JSON.stringify(PLAN); process.env.UNMET = '["换图标：不能换"]'
@@ -80,7 +156,7 @@ test('一页走完全程：提问、出稿、按意见修改、通过，源码�
     assert.equal(d.error, null)
     assert.deepEqual([d.questions.length, d.questions[0].recommended, d.settled], [1, 1, false])
     assert.equal(calls()[0].images, 2, '两个页面的截图都给了设计师')
-    d = await post('answer', { answers: {} })
+    d = await post('answer', { round: d.round, answers: {} })
     assert.match(d.answers[0].answer, /老板（按建议）/)
     assert.equal(d.pages[0].runs.length, 2, '首页先出两版')
     assert.match(JSON.stringify(d.pages[0].runs[0].findings), /没做到：换图标/)
@@ -98,6 +174,8 @@ test('一页走完全程：提问、出稿、按意见修改、通过，源码�
     writeFileSync(join(dir, '我的改动.txt'), '没提交')
     d = await post('apply', { designMd: true })
     assert.equal(d.error, null)
+    assert.equal(d.applied.stale, false)
+    assert.deepEqual(Object.values(d.applied.approvals), d.pages.map((x: any) => x.approved))
     assert.deepEqual(d.applied.pages.map((x: any) => x.diffs), [[], []])
     assert.deepEqual(d.applied.files, ['a.css', 'DESIGN.md'])
     assert.deepEqual(d.applied.others.map((x: any) => [x.path, x.broken]), [['/more.html', []]], '只报真的变了的页面，也不去碰退出链接')
@@ -110,6 +188,19 @@ test('一页走完全程：提问、出稿、按意见修改、通过，源码�
     assert.equal(git(dir, 'status', '--porcelain', '-z').includes('a.css'), false)
     assert.match(readFileSync(join(dir, 'a.css'), 'utf8'), /h1\{font-size:16px/)
     assert.equal(git(dir, 'worktree', 'list').split('\n').length, 1, '副本已清理')
+    assert.match(((await (await fetch(s.url + 'api/patch')).json()) as any).text, /\+.*font-size:24px/)
+    // 会冲掉没提交的改动时，合并要原样退回。
+    const mine = readFileSync(join(dir, 'a.css'), 'utf8')
+    writeFileSync(join(dir, 'a.css'), mine + '/*没提交*/')
+    const no = await post('merge', {})
+    assert.match(no.error, /没能合并[\s\S]*a\.css/)
+    assert.ok(readFileSync(join(dir, 'a.css'), 'utf8').endsWith('/*没提交*/'))
+    writeFileSync(join(dir, 'a.css'), mine)
+    d = await post('merge', {})
+    assert.match(readFileSync(join(dir, 'a.css'), 'utf8'), /font-size:24px/)
+    assert.deepEqual([d.applied.merged.into, d.applied.merged.commit], [git(dir, 'branch', '--show-current'), git(dir, 'rev-parse', '--short', 'HEAD')])
+    git(dir, 'revert', '-m', '1', '--no-edit', d.applied.merged.commit)
+    assert.equal(readFileSync(join(dir, 'a.css'), 'utf8'), mine, '页面上给的撤回办法有效')
   } finally { await s.close() }
 })
 
@@ -146,7 +237,7 @@ test('出稿后回看实际画面补漏：只展示补过的那一版，仍能�
   const post = async (n: string, b: object) => { await fetch(s.url + 'api/' + n, { method: 'POST', headers: { origin: s.url.slice(0, -1) }, body: JSON.stringify(b) }); return get() }
   try {
     await get()
-    let d = await post('answer', { last: true })
+    let d = await post('answer', { round: 0, last: true })
     assert.deepEqual(d.pages[0].runs.map((r: any) => [r.name, r.changes.map((c: any) => c.property)]), [['方案 A', ['font-size', 'color']], ['方案 B', ['font-size', 'color']]])
     assert.ok(!JSON.stringify(d.pages[0].runs[0].findings).includes('说明一'), '说明按补过之后的画面重写')
     assert.match(calls().at(-1).text, /font-weight: 400（与原值相同）[\s\S]*没做到：说明一/, '没用上的改动和当时的说明都交代给它')
@@ -180,12 +271,13 @@ test('等太久可以停：已经出来的那一版照常能用', async () => {
   const post = (n: string, b = {}) => fetch(s.url + 'api/' + n, { method: 'POST', headers: { origin: s.url.slice(0, -1) }, body: JSON.stringify(b) })
   try {
     await until((d) => !d.busy)
-    await post('answer', { last: true })
+    await post('answer', { round: 0, last: true })
     const early = await until((d) => d.pages[0].runs.length === 1)
     assert.ok(early.busy, '另一版还在出')
     const t = performance.now() // 电脑睡眠时不走
     await post('stop')
     const d = await until((x) => !x.busy)
+    assert.equal(d.done.title, '已停止')
     assert.ok(performance.now() - t < 5000)
     assert.deepEqual([d.error, d.pages[0].runs.length, d.pages[0].runs[0].status], [null, 1, 'candidate'])
     process.env.SLOW = '在已有方案上的修改'
@@ -235,6 +327,21 @@ test('代写修改：只写项目内的文件，有一处对不上就都不写',
   assert.equal(readFileSync(join(dir, 'a.txt'), 'utf8'), '1 $&')
 })
 
+test('只在原网站恢复会话，本机允许换端口，旧记录只给本机', () => {
+  const file = join(home, 'session.json'), state = { cookies: [], origins: [], session: { sid: 'S' } }
+  const get = (url: string) => loginFor(file, url).session
+  writeFileSync(file, JSON.stringify(state))
+  assert.deepEqual(get('https://example.com'), {})
+  assert.deepEqual(get('http://127.0.0.1:3000'), state.session)
+  writeFileSync(file, JSON.stringify({ ...state, origin: 'http://localhost:1' }))
+  assert.deepEqual(get('http://127.0.0.1:2'), state.session)
+  assert.deepEqual(get('https://example.com'), {})
+  writeFileSync(file, JSON.stringify({ ...state, origin: 'https://example.com' }))
+  assert.deepEqual(get('https://example.com/a'), state.session)
+  for (const url of ['https://example.com:3000', 'http://example.com', 'https://other.example', 'http://localhost:1']) assert.deepEqual(get(url), {})
+  assert.deepEqual(loginFor(file, 'https://example.com').state, { cookies: [], origins: [] })
+})
+
 test('登录状态换端口后仍有效；oklch 颜色换算成 rgb；DESIGN.md 通过官方校验', async () => {
   const file = join(home, 'login.json')
   writeFileSync(file, JSON.stringify({ cookies: [], origins: [{ origin: 'http://localhost:1', localStorage: [{ name: 'token', value: 'L' }] }], session: { sid: 'S' } }))
@@ -274,6 +381,39 @@ test('表格可以只改某一列；一行里的元素可以推到最右', async
   })
 })
 
+test('首页：选项目后列出页面和小图；两个项目互不影响，停一个不会停掉另一个', async () => {
+  const { home: front } = await import('../src/home.ts'), a = site('home-a'), c = site('home-b')
+  process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } }); process.env.UNMET = '[]'; process.env.SLOW = '只停这个'
+  const h = await front(0), call = async (base: string, n: string, b?: object) => { const r = await fetch(base + 'api/' + n, b ? { method: 'POST', headers: { origin: base.slice(0, -1) }, body: JSON.stringify(b) } : {}); return { ok: r.ok, ...(await r.json()) as any } }
+  const until = async (base: string, ok: (d: any) => boolean) => { for (;;) { const d = await call(base, 'state'); if (ok(d)) return d; await new Promise((r) => setTimeout(r, 100)) } }
+  try {
+    assert.match((await call(h.url, 'create', { address: a })).error, /用哪个 AI/)
+    assert.match((await call(h.url, 'create', { address: join(home, '没有'), agent: 'claude' })).error, /找不到文件夹/)
+    const one = (await call(h.url, 'create', { address: a, agent: 'claude' })).url, d = await until(one, (x) => !x.busy)
+    assert.deepEqual(d.found.map((x: any) => [x.path, x.name, x.shot]), [['/', '首页', true], ['/index.html', '首页', true], ['/more.html', '更多', true], ['/same.html', '一样', true]], '不去碰退出链接')
+    assert.equal((await fetch(one + 'img?found=2')).headers.get('content-type'), 'image/jpeg')
+    assert.equal((await call(h.url, 'create', { address: a, agent: 'claude' })).url, one, '没填完的接着用，不多建一个')
+    const two = (await call(h.url, 'create', { address: c, agent: 'claude' })).url; await until(two, (x) => !x.busy)
+    await call(one, 'describe', { want: '只停这个', pages: ['/index.html'] }); await call(two, 'describe', { want: '太挤', pages: ['/index.html'] })
+    await until(one, (x) => /设计师/.test(x.busy ?? '')); await until(two, (x) => /设计师/.test(x.busy ?? '') || x.questions.length)
+    await call(one, 'stop', {})
+    const [x, y] = await Promise.all([until(one, (z) => !z.busy), until(two, (z) => !z.busy)])
+    assert.deepEqual([x.error, y.error, y.questions.length], ['已停止', null, 1])
+    const all = await call(h.url, 'state')
+    assert.deepEqual(all.projects.filter((z: any) => /^home-/.test(z.id)).map((z: any) => [z.id, z.stage]).sort(), [['home-a', '正在回答问题'], ['home-b', '正在回答问题']])
+  } finally { delete process.env.SLOW; await h.close() }
+})
+
+test('双击图标：生成的应用能启动首页；不覆盖别人的同名应用', { skip: process.platform !== 'darwin' }, async () => {
+  const { makeApp } = await import('../src/home.ts'), dir = join(home, "it's apps")
+  const app = await makeApp(dir), main = join(app, 'Contents/MacOS/GlowUI')
+  execFileSync('plutil', ['-lint', join(app, 'Contents/Info.plist')]); execFileSync('sh', ['-n', main])
+  assert.ok(existsSync(join(app, 'Contents/Resources/icon.icns')))
+  assert.equal(await makeApp(dir), app, '自己生成的可以重新生成')
+  writeFileSync(join(app, 'Contents/Info.plist'), '别的应用')
+  await assert.rejects(makeApp(dir), /不是 GlowUI 生成的/)
+})
+
 test('比对颜色时按透明度折算：几乎透明的底色差几级不算不一致', async () => {
   const { mismatches } = await import('../src/check.ts'), { openStatic } = await import('../src/browser.ts')
   await withBrowser(async (b) => {
@@ -306,4 +446,54 @@ test('长得一样的元素可以按内容分开改，图标跟着旁边的文�
     await page.context().close()
   })
 })
-after(() => new Promise((r) => setTimeout(r, 400)))
+after(async () => {
+  await new Promise((r) => setTimeout(r, 400))
+  rmSync(home, { recursive: true, force: true, maxRetries: 3 })
+})
+
+test('静态网页只接受本机地址，解码失败和指向目录外的链接都读不到文件', async () => {
+  const { symlinkSync } = await import('node:fs')
+  const { get } = await import('node:http')
+  const root = mkdirSync(join(home, 'static', 'site'), { recursive: true })!
+  writeFileSync(join(root, 'index.html'), '首页')
+  writeFileSync(join(home, 'static', 'other.html'), '外部文件')
+  symlinkSync(root, join(home, 'static', 'alias'))
+  symlinkSync('index.html', join(root, 'inside.html'))
+  symlinkSync('../other.html', join(root, 'outside.html'))
+  symlinkSync('..', join(root, 'parent'))
+  const s = await startDev(join(home, 'static', 'alias'), { port: 0 })
+  const status = (path: string, host: string) => new Promise<number>((ok, no) => {
+    get(s.url + path, { headers: { host } }, (res) => { res.resume(); ok(res.statusCode!) }).on('error', no)
+  })
+  try {
+    for (const path of ['/outside.html', '/outside', '/parent/other.html', '/parent/other', '/%2e%2e%2fother.html']) assert.equal((await fetch(s.url + path)).status, 404)
+    for (const path of ['/%', '/%E0%A4%A', '/%00']) assert.equal((await fetch(s.url + path)).status, 400)
+    const port = new URL(s.url).port
+    for (const host of ['example.invalid', 'localhost.example.invalid', '127.0.0.1.example.invalid']) assert.equal(await status('/', host + ':' + port), 403)
+    assert.equal(await status('/', 'localhost:' + port), 200)
+    assert.equal(await (await fetch(s.url + '/inside.html')).text(), '首页')
+  } finally { await s.stop() }
+})
+
+test('自动找页面跳过可能执行操作的链接，保留列表、管理和复数名词', async () => {
+  const { navLinks } = await import('../src/browser.ts')
+  await withBrowser(async (b) => {
+    const page = await b.newPage()
+    try {
+      await page.route('**/*', (route) => route.fulfill({ contentType: 'text/html', body: '<nav></nav>' }))
+      await page.goto('http://127.0.0.1/')
+      const keep = [['/orders','取消订单列表'], ['/refunds','退款管理'], ['/exports','导出记录'], ['/payments','付款记录'], ['/payment','账单'], ['/repayment','账单'], ['/downloads','文件'], ['/cancelled','已取消列表']]
+      const skip = ['cancel','delete','remove','destroy','logout','signout','pay','confirm','approve','reject','export','download','unsubscribe','sign-out','log_out'].map((x) => ['/orders/' + x + '.html', '详情'])
+      skip.push(['/a?action=delete','详情'], ['/#/pay','查看'], ['/' + encodeURIComponent('删除'),'查看'], ['/danger','查看'], ['/danger','退出'])
+      for (const word of ['取消','删除','移除','退出','注销','支付','付款','确认','提交','审批','同意','拒绝','下载','导出','Cancel','Delete','Pay']) skip.push(['/item' + skip.length, word + '订单'])
+      await page.evaluate((links) => {
+        for (const [href, text] of links) {
+          const a = document.createElement('a')
+          a.href = href!; a.textContent = text!
+          document.querySelector('nav')!.append(a)
+        }
+      }, [...keep, ...skip])
+      assert.deepEqual(await navLinks(page), keep.map(([path, text]) => ({ path, text })))
+    } finally { await page.context().close() }
+  })
+})
