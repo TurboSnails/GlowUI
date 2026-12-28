@@ -50,6 +50,8 @@ export type Run = {
   /** 整页模式下的生成路径；同一 pairId 的两次运行输入一致，可直接对比。 */
   generator?: 'direct' | 'openui'; pairId?: string
   agent?: { id: AgentId; version: string; model: string | null; usage: unknown; durationMs: number; exitCode: number | null }
+  /** 需求案例发送的设计规范摘要。null 表示未附规范，旧记录没有这个字段。 */
+  designSha?: string | null
   baselineSha?: string
   /** 微调的是第几屏；没有就是第 1 屏。 */
   screen?: number

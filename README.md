@@ -128,14 +128,16 @@ glowui accept home <运行编号>          # 你对照原图确认后，才能�
 
 ### 设计新界面
 
+首页点「从需求设计」，展开[设计规范](docs/getting-started.md#给新页面添加设计规范)，可以手写要求或导入 [门店订单示例](examples/order-design.md)。命令行可用 `--design-md` 导入，省略时也能单独用需求出稿。
+
 ```sh
-glowui new plants --brief 需求.md
+glowui new plants --brief 需求.md --design-md DESIGN.md --private
 glowui design plants --agent claude --concept '今日清单，文字为主' --concept '按房间走一圈'
 glowui fit plants <运行编号> --size 390x844,820x1180 --breakpoints  # 用该版初稿加查布局切换处
 glowui accept plants <运行编号>        # 选中一版，之后可以 tune
 ```
 
-案例目录里放一份 [DESIGN.md](https://github.com/google-labs-code/design.md)，初稿、后续微调和整页重写（含 OpenUI 对照版）都会把这份规范发给所选 AI。更新文件后，下一次生成就会读取新版。出稿时 AI 会根据使用场景比较布局，确定配色、字体和阅读顺序，再对照要求复核。初稿的换尺寸检查只生成截图和报告，`--fix` 仅用于撤回微调中越界的属性改动。
+导入会把 [DESIGN.md](https://github.com/google-labs-code/design.md) 复制到案例目录。初稿、后续微调和整页重写（含 OpenUI 对照版）都会把这份副本发给所选 AI。更新案例里的副本后，下一次生成就会读取新版。出稿时 AI 会根据使用场景比较布局，确定配色、字体和阅读顺序，再对照要求复核。初稿的换尺寸检查只生成截图和报告，`--fix` 仅用于撤回微调中越界的属性改动。
 
 ### 只做检查
 

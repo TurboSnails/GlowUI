@@ -202,6 +202,102 @@ test('确认前即可按初稿原文检查窄屏和无障碍，不改原结论�
   assert.equal(calls().length, count)
 })
 
+test('设计规范保存在单页私有记录，换版、移除和过期操作不会改动历史方案', async () => {
+  const design = '品牌色 #205F48\n\n正文使用思源黑体'
+  const { id } = await post('create', { ...brief, design })
+  const body = { id, agent: 'claude' }, file = join(caseDir(id), 'DESIGN.md')
+  const initial = (await state(id)).selected.design
+  assert.equal(initial.text, design)
+  assert.equal(readFileSync(file, 'utf8'), design)
+  assert.match(initial.sha, /^[a-f0-9]{64}$/)
+  assert.ok(!JSON.stringify((await state()).records).includes('思源黑体'))
+  const { made } = await post('design', { ...body, designSha: initial.sha })
+  assert.equal(loadRun(id, made[0]).designSha, initial.sha)
+  assert.ok(calls().at(-1).text.includes(design))
+  const next = '主按钮 #E26A25'
+  await post('saveDesign', { id, design: next, designSha: initial.sha })
+  const updated = (await state(id)).selected
+  assert.notEqual(updated.design.sha, initial.sha)
+  assert.equal(updated.runs[0].designSha, initial.sha)
+  const before = calls().length
+  for (const action of ['saveDesign', 'design']) {
+    const res = await send(action, { ...body, designSha: initial.sha, design: '过期内容' })
+    assert.equal(res.status, 400)
+    assert.match((await res.json() as any).error, /规范已更新/)
+  }
+  assert.equal(calls().length, before)
+  assert.equal(readFileSync(file, 'utf8'), next)
+  await post('saveDesign', { id, design: '', designSha: updated.design.sha })
+  assert.ok(!existsSync(file))
+  assert.equal((await state(id)).selected.design.sha, null)
+  assert.equal(loadRun(id, made[0]).designSha, initial.sha)
+})
+
+test('设计规范拒绝超长和二进制内容，不能改仓库案例或通过文件链接写到别处', async () => {
+  for (const design of [42, 'x'.repeat(50001), 'a\0b']) assert.equal((await send('create', { ...brief, design })).status, 400)
+  const { id } = await post('create', brief)
+  const c = loadCase(id)
+  saveCase({ ...c, id: 'public-brief' })
+  const save = (id: string) => send('saveDesign', { id, design: '品牌色 #205F48', designSha: null })
+  assert.equal((await save('public-brief')).status, 400)
+  const path = join(caseDir(id), 'brief.md')
+  symlinkSync(path, join(caseDir(id), 'DESIGN.md'))
+  assert.equal((await save(id)).status, 400)
+  assert.equal(readFileSync(path, 'utf8'), brief.brief)
+})
+
+test('网页导入设计规范、预览色值，未保存时阻止出稿并保留输入，换版后提示旧方案', async () => {
+  const { withBrowser } = await import('../src/browser.ts')
+  await withBrowser(async (browser) => {
+    const page = await browser.newPage({ viewport: { width: 390, height: 844 } })
+    page.setDefaultTimeout(10000)
+    const errors: string[] = []
+    page.on('pageerror', error => errors.push(error.message))
+    try {
+      await page.goto(s.url + '?tool=brief')
+      await page.fill('#title', '导入设计规范')
+      await page.fill('#want', '做一个订单页面')
+      await page.click('#newDesign summary')
+      const spec = '---\nname: Orders\ncolors:\n  primary: "#205f48"\n---\n# 订单\n主按钮 #205F48，背景 #FFF'
+      const upload = page.locator('#newDesign input')
+      await upload.setInputFiles({ name: 'DESIGN.md', mimeType: 'text/markdown', buffer: Buffer.from([255, 254]) })
+      await page.locator('#newDesign [role=alert]').getByText(/UTF-8/).waitFor()
+      await upload.setInputFiles({ name: 'DESIGN.md', mimeType: 'text/markdown', buffer: Buffer.from(spec) })
+      await page.locator('#newDesign .palette span').last().waitFor()
+      assert.deepEqual(await page.locator('#newDesign .palette span').allTextContents(), ['#205F48','#FFF'])
+      assert.equal(await page.locator('#newDesign [role=alert]').textContent(), '')
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
+      await page.click('#create button[type=submit]')
+      await page.click('#caseDesign summary')
+      assert.equal(await page.inputValue('#caseDesignText'), spec)
+      await page.locator('#caseDesign .issue').getByText(/typography/).waitFor()
+      await page.selectOption('#agent', 'claude')
+      await page.click('#make')
+      await page.locator('#runDesign').getByText(/与当前版本一致/).waitFor()
+      const count = calls().length
+      await page.fill('#caseDesignText', '主按钮 #FF6633')
+      await page.click('#make')
+      await page.locator('#status').getByText(/先保存或撤销/).waitFor()
+      assert.equal(calls().length, count)
+      const id = await page.locator('#records [aria-pressed=true]').getAttribute('data-id')
+      writeFileSync(join(caseDir(id!), 'DESIGN.md'), '主按钮 #12674E')
+      await page.getByRole('button', { name: '放弃修改并载入新版' }).waitFor()
+      assert.equal(await page.inputValue('#caseDesignText'), '主按钮 #FF6633')
+      await page.getByRole('button', { name: '放弃修改并载入新版' }).click()
+      assert.equal(await page.inputValue('#caseDesignText'), '主按钮 #12674E')
+      await page.fill('#caseDesignText', '主按钮 #085C74')
+      await page.getByRole('button', { name: '保存规范' }).click()
+      await page.locator('#caseDesign [role=status]').getByText(/已保存/).waitFor()
+      await page.locator('#runDesign').getByText(/当前规范已变更/).waitFor()
+      await page.click('#use')
+      await page.click('#start')
+      await page.locator('#runDesign').getByText(/与当前版本一致/).waitFor()
+      assert.match(calls().at(-1).text, /主按钮 #085C74/)
+      assert.deepEqual(errors, [])
+    } finally { await page.close() }
+  })
+})
+
 test('初稿、确认、微调、接着改、换尺寸和导出', async () => {
   const { id } = await post('create', brief), body = { id, agent: 'claude' }
   const file = join(caseDir(id), 'DESIGN.md')

@@ -167,6 +167,19 @@ input{accent-color:var(--accent)}
 .row{margin-top:10px}
 summary{cursor:pointer;font-weight:500;padding:6px 0}
 details{margin-top:10px}
+.spec summary{min-height:36px}
+.spec summary .note{margin-left:8px}
+.spec textarea{display:block;min-height:120px;tab-size:2;background:var(--bg);font:14px/1.65 ui-monospace,monospace}
+.spec .palette{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:8px}
+.spec .palette:empty{display:none}
+.palette span{display:flex;align-items:center;gap:6px;font:13px ui-monospace,monospace}
+.palette i{width:24px;height:24px;border-radius:5px;border:1px solid var(--line)}
+.spec .tools{justify-content:space-between}
+.spec .tools label{font-weight:500}
+.spec .note{max-width:58em}
+.spec .issue .note,#runDesign.outdated{color:var(--accent)}
+.spec [role=alert]{color:var(--bad)}
+#runDesign{margin-top:8px}
 pre{white-space:pre-wrap;font:inherit;margin:8px 0}
 .read-options{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:10px}
 .read-options label{min-width:0;flex-wrap:wrap}
@@ -249,6 +262,16 @@ input[type=range]{flex:1}
 <h2>我的记录</h2><div id="records"></div>
 </nav>
 <main>
+<template id="designFields">
+  <summary>设计规范 <span class="note"></span></summary>
+  <p class="note">可粘贴品牌要求或导入 Markdown，最多 50000 字。生成和微调时，全文会发给所选 AI 并保存在本机请求记录中。</p>
+  <div class="tools row"><label>规范内容</label><button type="button">导入 DESIGN.md</button>
+    <input type="file" accept=".md,.markdown" hidden aria-label="选择设计规范文件"></div>
+  <textarea maxlength="50000" spellcheck="false" placeholder="例如，主按钮用 #205F48，正文用思源黑体 16px，间距按 8px 递增。"></textarea>
+  <div class="palette" role="group" aria-label="文中前六种十六进制颜色"></div>
+  <div class="row actions"><span role="status" class="note"></span></div>
+  <div role="alert"></div><div class="issue"></div>
+</template>
 <div id="new">
 <section>
 <h2>你手上有什么？</h2>
@@ -269,7 +292,8 @@ input[type=range]{flex:1}
 <div id="image"><label class="field">界面截图<input type="file" id="shot" accept=".png,.jpg,.jpeg"></label></div>
 <div id="brief"><label class="field">页面需求<textarea id="want" maxlength="50000" placeholder="例如：给店员做一个订单列表，能快速找出待发货的订单"></textarea></label>
 <p class="note">写清谁会用、最常做什么、第一眼需要看到什么。有固定的品牌色或文案也可以一起写。</p>
-<label class="field">参考图（可选）<input type="file" id="ref" accept=".png,.jpg,.jpeg"></label></div>
+<label class="field">参考图（可选）<input type="file" id="ref" accept=".png,.jpg,.jpeg"></label>
+<details class="spec" id="newDesign"></details></div>
 <div id="createSize"></div>
 <div class="row"><label>画面倍率 <input type="number" id="scale" value="2" min="0.1" max="4" step="0.1" required> 倍</label>
 <label class="check"><input type="checkbox" id="dark">深色</label></div>
@@ -390,6 +414,7 @@ input[type=range]{flex:1}
 </details>
 <p id="nowStatus" class="note" role="status"></p><div id="nowFits"></div>
 <div id="nowReading"></div></details>
+<details class="spec" id="caseDesign" hidden></details>
 <details id="original"><summary>看原始资料</summary><pre id="sourceText"></pre><div id="reference"></div></details>
 <details><summary>更多选项</summary>
 <label class="field">不许改动的部分<textarea id="locked" placeholder="例如：#logo"></textarea></label>
@@ -409,7 +434,7 @@ input[type=range]{flex:1}
 </section>
 <section id="results" hidden>
 <h2>看方案</h2>
-<div id="choices"></div><div id="failed"></div>
+<div id="choices"></div><p id="runDesign" class="note" hidden></p><div id="failed"></div>
 <div id="result" hidden>
 <div class="row"><div id="views" class="seg"></div><button id="review">隐藏来源，给各版打分</button><a id="reviewLink" target="_blank" rel="noopener" hidden>打开打分页面</a></div>
 <div id="preview" tabindex="0" role="region" aria-label="方案画面"></div>
@@ -511,6 +536,14 @@ async function act(name, body = {}, done) {
   pending = true; notice = ''; retry = null; status()
   try {
     const input = typeof body === 'function' ? await body() : body
+    if (c?.design && (['design','tune'].includes(name) || name === 'retry' && c.runs.find(x => x.id === input.run)?.kind !== 'merge')) {
+      if (caseDesign.dirty()) {
+        $('caseDesign').open = true
+        caseDesign.focus()
+        throw new Error('请先保存或撤销设计规范的修改，再生成方案')
+      }
+      input.designSha = c.design.sha
+    }
     let data = await request(name, { id, ...input })
     while (data.later) data = await request('result?n=' + data.later)
     if (done) done(data)
@@ -579,6 +612,102 @@ function sizeBox(box, multi = false) {
   if (!multi) $(box).closest('form').onreset = () => { custom.hidden = w.disabled = h.disabled = true }
   return () => opts.filter(x => x.checked).map(x => x.value || w.value + 'x' + h.value)
 }
+function designEditor(key, editing) {
+  const box = $(key)
+  box.append($('designFields').content.cloneNode(true))
+  const find = selector => box.querySelector(selector)
+  const area = find('textarea'), file = find('input'), pick = find('button')
+  const summary = find('summary span'), note = find('[role=status]'), actions = find('.actions'), warning = find('[role=alert]')
+  area.id = key + 'Text'
+  find('label').htmlFor = area.id
+  find('p').id = key + 'Help'
+  area.setAttribute('aria-describedby', find('p').id)
+  let base = '', sha = null, loading = false, revision = 0, lastSeen
+  const dirty = () => loading || area.value !== base
+  const save = button('保存规范', () => {
+    const design = area.value
+    if (!design.trim() && !confirm('移除这份记录的设计规范？之后生成时将不再附上它。')) return
+    act('saveDesign', { design, designSha: sha }, data => {
+      c.design = data
+      if (area.value === design) load(data)
+      else { base = data.text; sha = data.sha; draw() }
+    })
+  })
+  const undo = button('撤销修改', () => { load(c.design); area.focus() })
+  if (editing) actions.prepend(save, undo)
+  function draw() {
+    const value = area.value
+    lastSeen = c?.design?.sha
+    const stale = editing && sha !== lastSeen
+    const count = value.trim() ? value.length + ' 字' : ''
+    summary.textContent = loading ? '正在读取…' : stale ? '规范已在别处更新' : editing && dirty() ? '有未保存的修改' :
+      count ? count + (sha ? ' · ' + sha.slice(0,8) : '') : editing ? '未添加' : '可选'
+    const colors = [...new Set((value.match(/#(?:[0-9a-f]{8}|[0-9a-f]{6}|[0-9a-f]{4}|[0-9a-f]{3})\b/gi) || []).map(s => s.toUpperCase()))]
+    find('.palette').replaceChildren(...colors.slice(0,6).map(hex => {
+      const chip = document.createElement('i')
+      chip.style.backgroundColor = hex
+      const item = document.createElement('span')
+      item.append(chip, hex)
+      return item
+    }))
+    save.disabled = loading || stale || !dirty()
+    save.textContent = value.trim() || !base ? '保存规范' : '移除规范'
+    undo.disabled = !dirty() && !stale
+    undo.textContent = stale ? '放弃修改并载入新版' : '撤销修改'
+    const message = loading ? '正在读取文件…' : stale ? '规范已更新，请先复制要保留的内容，再载入新版。' :
+      !editing ? count : area.readOnly ? '请在案例目录中修改 DESIGN.md。' :
+      dirty() ? '修改尚未保存' : sha ? '已保存，下一次生成时使用。' : '尚未添加规范'
+    if (note.textContent !== message) note.textContent = message
+    find('.issue').replaceChildren(...(editing && !dirty() ? c.design.issues : []).slice(0,5).map(x =>
+      el('p', {className:'note'}, '格式提示（仍可出稿） · ' + x.message)))
+  }
+  function load(data) {
+    revision++
+    loading = false
+    warning.textContent = ''
+    area.value = data?.text ?? ''
+    base = area.value
+    sha = data?.sha ?? null
+    area.readOnly = editing && (!c.private || area.value.length > area.maxLength)
+    pick.hidden = save.hidden = undo.hidden = area.readOnly
+    draw()
+  }
+  pick.onclick = () => file.click()
+  file.onchange = async () => {
+    const f = file.files[0]
+    file.value = ''
+    if (!f) return
+    const rev = ++revision
+    warning.textContent = ''
+    loading = true
+    draw()
+    try {
+      if (!/\.md$|\.markdown$/i.test(f.name) || f.size > 200000) throw new Error()
+      const value = new TextDecoder('utf-8',{fatal:true}).decode(await f.arrayBuffer())
+      if (rev !== revision) return
+      if (!value.trim() || value.length > area.maxLength || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value)) throw new Error()
+      if (area.value.trim() && !confirm('用导入文件替换编辑框中的内容？')) return
+      area.value = value
+      area.focus()
+    } catch {
+      if (rev === revision) warning.textContent = '请选择有内容的 UTF-8 Markdown 文件，最多 50000 字。'
+    } finally {
+      if (rev === revision) { loading = false; draw() }
+    }
+  }
+  area.oninput = () => { revision++; loading = false; warning.textContent = ''; draw() }
+  if (!editing) load()
+  return {
+    dirty, focus: () => area.focus(),
+    value() { if (loading) throw new Error('正在读取设计规范，请稍后再保存'); return area.value },
+    reset() { load(); box.open = false },
+    sync(first) {
+      if (first || (!dirty() && sha !== c.design.sha)) load(c.design)
+      else if (lastSeen !== c.design.sha) draw()
+    }
+  }
+}
+const newDesign = designEditor('newDesign', false), caseDesign = designEditor('caseDesign', true)
 const createSize = sizeBox('createSize'), checkSize = sizeBox('checkSize'), fitSizes = sizeBox('sizes', true)
 const originalSizes = sizeBox('nowSizes', true)
 $('create').onsubmit = e => {
@@ -586,7 +715,7 @@ $('create').onsubmit = e => {
   act('create', async () => {
     const data = { kind, title:$('title').value, scale:Number($('scale').value), size:createSize()[0], dark:$('dark').checked, platform:$('platform').value, lock:$('lock').value, hide:$('hide').value }
     if (kind === 'url') Object.assign(data, {url:$('address').value, freeze:$('freeze').checked, waitFor:$('waitFor').value})
-    if (kind === 'brief') { data.brief = $('want').value; if ($('ref').files.length) data.reference = await file($('ref').files[0]) }
+    if (kind === 'brief') { data.brief = $('want').value; data.design = newDesign.value(); if ($('ref').files.length) data.reference = await file($('ref').files[0]) }
     if (kind === 'image') data.file = await file($('shot').files[0])
     if (kind === 'html') {
       const page = $('pageFile').files[0], assets = [...$('assets').files]
@@ -600,7 +729,7 @@ $('create').onsubmit = e => {
       }
     }
     return data
-  }, data => { $('create').reset(); selectKind(kind); switchTo('workspace', data.id) })
+  }, data => { $('create').reset(); newDesign.reset(); selectKind(kind); switchTo('workspace', data.id) })
 }
 let fileRevision = 0
 let previousCheck
@@ -1086,6 +1215,7 @@ function switchTo(next, target) {
 }
 function go(next, target) {
   if (pending || busy) return
+  if (c?.design && caseDesign.dirty() && !confirm('设计规范有未保存的修改，放弃修改并离开？')) return
   switchTo(next, target); refresh().catch(error)
 }
 $('add').onclick = () => go('new')
@@ -1508,6 +1638,14 @@ function results() {
   const changed = r?.id !== selected?.id
   r = selected
   show('results',c.runs.length); show('result',r)
+  show('runDesign', c.design && r && r.kind !== 'merge')
+  if (c.design && r) {
+    const old = r.designSha !== undefined && r.designSha !== c.design.sha
+    $('runDesign').classList.toggle('outdated',old)
+    put('runDesign',r.designSha === undefined ? '此方案没有记录规范版本' :
+      (r.designSha ? '出稿时附带规范 ' + r.designSha.slice(0,8) : '出稿时未附规范') +
+      (old ? '。当前规范已变更，后续微调将使用最新设置。' : r.designSha ? '，与当前版本一致。' : ''))
+  }
   $('failed').replaceChildren(...c.runs.filter(x => x.status === 'failed').map(x => el('div', {className:'row'}, x.name + '失败。' + x.error,
     x.retry ? [button('重试', () => act('retry', {run:x.id, agent:agent()}, made)), x.kind === 'merge' ? '不用 AI' : '消耗 AI 额度'] : '请重新勾选改动，再点组合')))
   $('choices').replaceChildren(...ok.map(x => button(x.name + (x.screen > 1 ? ' · 第' + x.screen + '屏' : '') + (x.id === c.accepted ? ' · 已确认' : ''), () => {
@@ -1539,6 +1677,8 @@ function workspace(data) {
   c = data
   $('workspace').style.visibility = ''
   put('name',c.title); show('delete',c.private)
+  show('caseDesign', c.design)
+  if (c.design) caseDesign.sync(first)
   put('info',[labels[c.kind], c.viewport.width + '×' + c.viewport.height, c.viewport.scale + ' 倍', c.dark ? '深色' : '浅色', c.private ? '只存在这台电脑上' : '随仓库保存'].join(' · '))
   if (first) {
     $('referenceCase').replaceChildren()
@@ -1571,7 +1711,7 @@ function workspace(data) {
   show('draft',!c.ready); show('tune',c.ready)
   // 报告落盘后，轮询有可能比检查请求先返回。等待请求成功再替换控件和移动焦点。
   if (!first && readingRequest?.loading) return
-  const sig = JSON.stringify([c.runs,c.accepted,c.reading,c.history,c.fits,c.fitNote,stamp])
+  const sig = JSON.stringify([c.runs,c.design?.sha,c.accepted,c.reading,c.history,c.fits,c.fitNote,stamp])
   if (sig !== resultSig) {
     // 表单常驻，方案有变化时也等用户离开正在操作的控件再更新。
     if (!first && document.activeElement.matches('#results input, #preview [role=button], #scope, #element, #screen')) return

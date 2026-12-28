@@ -2,11 +2,12 @@
 import { positions } from './positions.ts'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { delimiter, dirname, extname, join, resolve, sep } from 'node:path'
 import { AGENTS, BIN, ownAgents, stopAgents, type AgentId } from './agents.ts'
 import { assetExtensions, withBrowser } from './browser.ts'
-import { create } from './cases.ts'
+import { create, designInput } from './cases.ts'
+import { lintDesign } from './designmd.ts'
 import { fitVerdict, trimmable, type Finding } from './check.ts'
 import { comparisonExamples, comparisonText, lastBatch } from './fit-comparison.ts'
 import { changelog, exportRun } from './export.ts'
@@ -22,7 +23,7 @@ import { readComparisonFile, verifiedRecord } from './comparison-recheck.ts'
 import { compareFiles, compareSizes, type Report } from './scene.ts'
 import { optionExamples } from './select-options.ts'
 import { image, inspectionPage, json, serve } from './serve.ts'
-import { fitDir, savedFit, storedPath, caseDir, loadCase, loadRun, ROOT, runDir, runsDir, saveCase, writeJson, type Case, type Run } from './store.ts'
+import { fitDir, savedFit, storedPath, caseDir, loadCase, loadRun, ROOT, runDir, runsDir, saveCase, sha256, writeJson, type Case, type Run } from './store.ts'
 
 const idPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/i
 const sizePattern = /^([1-9]\d{0,3})x([1-9]\d{0,3})$/
@@ -290,6 +291,20 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
   const stop = () => { if (busy) { busy = '正在停止'; stopAgents(owner) } }
   const agent = (a: unknown) => AGENTS.find((x) => x === a && installed(x)) ?? fail('请先选择这台电脑上已安装的 AI')
   const meta = (id: string) => db.safe(join(caseDir(id), 'lab.json'))
+  const designFile = (id: string) => db.safe(join(caseDir(id), 'DESIGN.md'))
+  const designState = (id: string) => {
+    const path = designFile(id)
+    return db.read(path, () => {
+      const text = readFileSync(path, 'utf8')
+      const issues = text.length <= 50000 && /^---[ \t]*\r?\n/.test(text) ? lintDesign(text) : []
+      return { text, sha: text ? sha256(text) : null, issues }
+    }) ?? { text: '', sha: null, issues: [] }
+  }
+  function checkDesign(id: string, expected: unknown) {
+    const current = designState(id)
+    if (current.sha !== expected) fail('设计规范已更新，请核对当前版本后再操作')
+    return current.text
+  }
   const nowFile = (id: string) => db.safe(join(caseDir(id), 'now.png'))
   const details = (id: string) => db.data<{ accepted?: string; hints?: string[] }>(meta(id)) ?? {}
   const ready = (c: Case) => ['url', 'html'].includes(c.source.kind) || existsSync(db.safe(join(caseDir(c.id), 'baseline.html')))
@@ -327,10 +342,11 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       now: existsSync(nowFile(id)), ...reports(id), ready: ready(c), accepted, hints, directions: dirs, url: src.kind === 'url' ? src.url : undefined,
       fits: fits(id), fitNote: db.data<string>(scanFile(id)),
       locked: c.locked, hide: c.hide ?? [], rewrite: src.kind !== 'url' && !list.some((r) => r.kind === 'tune' && r.status !== 'failed'),
+      design: src.kind === 'brief' ? designState(id) : undefined,
       brief: src.kind === 'brief' ? db.read(join(dir, src.path), () => readFileSync(join(dir, src.path), 'utf8')) : undefined,
       reference: src.kind === 'image' || src.kind === 'brief' && !!src.reference,
       runs: list.map((r, i) => ({
-        id: r.id, kind: r.kind, status: r.status, screen: r.screen ?? 1, parent: r.parent,
+        id: r.id, kind: r.kind, status: r.status, designSha: r.designSha, screen: r.screen ?? 1, parent: r.parent,
         name: `方案 ${i + 1} · ` + (r.kind === 'design' ? r.direction || '初稿' : r.kind === 'rebuild' ? '还原' : r.kind === 'merge' ? '组合' : dirs.find((x) => x.id === r.direction)?.title ?? '微调') + (r.mode === 'html' ? r.generator === 'openui' ? ' · OpenUI' : ' · 整页重写' : ''),
         retry: r.status === 'failed' && (r.kind !== 'merge' || existsSync(retryFile(r))),
         before: r.status !== 'failed' && existsSync(db.safe(join(runDir(id, r.id), 'before.png'))),
@@ -356,6 +372,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         case 'html': opts.html = savedPage(dir, b); break
         case 'image': opts.image = upload(dir, 'image', b.file, 'image'); break
         case 'brief':
+          if (b.design !== undefined) opts.design = designInput(b.design)
           opts.brief = join(dir, 'brief.md')
           writeFileSync(opts.brief, text(b.brief, 50000, '需求') || fail('请写一下想做什么页面'))
           if (b.reference) opts.reference = upload(dir, 'reference', b.reference, 'image')
@@ -386,6 +403,18 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       } catch (e) { rmSync(join(ROOT, 'private', id), { recursive: true, force: true }); throw e }
       return { id }
     })),
+    saveDesign: (b: any) => work('正在保存设计规范', async () => {
+      const c = db.get(b.id)
+      if (c.source.kind !== 'brief' || caseDir(c.id) !== join(ROOT, 'private', c.id)) return fail('只能修改本机私有需求的设计规范')
+      const spec = designInput(b.design), path = designFile(c.id)
+      checkDesign(c.id, b.designSha)
+      if (spec) {
+        const tmp = path + '.' + randomBytes(8).toString('hex') + '.tmp'
+        writeFileSync(tmp, spec, { flag: 'wx' })
+        try { renameSync(tmp, path) } finally { rmSync(tmp, { force: true }) }
+      } else rmSync(path, { force: true })
+      return designState(c.id)
+    }),
     rename: (b: any) => work('正在改名', async () => {
       const c = db.get(b.id)
       saveCase({ ...c, title: title(b.title) })
@@ -562,8 +591,9 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       const concepts = b.concepts ?? []
       if (!Array.isArray(concepts) || concepts.length > 3) return fail('最多写三个想法')
       const ideas = concepts.map((v) => text(v, 1000, '设计想法')).filter(Boolean)
-      db.safe(join(caseDir(id), 'DESIGN.md'))
-      for (const r of await Promise.all((ideas.length ? ideas : [undefined]).map((concept) => design(id, { agent: a, notes, concept })))) save(r)
+      // 一次请求下的多版方案共用刚刚核对过的内容，避免文件中途变化。
+      const spec = b.designSha === undefined ? undefined : checkDesign(id, b.designSha)
+      for (const r of await Promise.all((ideas.length ? ideas : [undefined]).map((concept) => design(id, { agent: a, notes, concept, design: spec })))) save(r)
     } else {
       if (!ready(c)) return fail('请先确认一版可编辑页面')
       const parent = b.parent === undefined ? undefined : db.run(id, b.parent)
@@ -581,10 +611,11 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       const via = b.via ?? 'direct'
       if (via !== 'direct' && (via !== 'direct,openui' || mode !== 'html')) return fail('请先选择整页重写，再勾选同时用 OpenUI 出一版')
       await selectors(range)
+      const spec = c.source.kind === 'brief' && b.designSha !== undefined ? checkDesign(id, b.designSha) : undefined
       const ways: ('direct' | 'openui')[] = via === 'direct,openui' ? ['direct', 'openui'] : [retry?.generator ?? 'direct']
       const jobs = [...new Set<string>(dirs)].flatMap((direction) => {
         const pairId = ways.length > 1 ? randomBytes(4).toString('hex') : retry?.pairId
-        return ways.map((via) => tune(id, { agent: a, direction, notes, screen, parent: parent?.id, scope, model, mode, via, pairId }))
+        return ways.map((via) => tune(id, { agent: a, direction, notes, screen, parent: parent?.id, scope, model, mode, via, pairId, design: spec }))
       })
       const results = await Promise.all(jobs)
       for (const r of results) {
@@ -629,7 +660,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
           return 'fix' in retry ? actions.fitFix({ id: c.id, run: retry.fix, dark: retry.dark }) : actions.merge({ id: c.id, picks: retry.picks })
         }
         const model = r.kind === 'tune' ? db.data<{ model?: string }>(retryFile(r))?.model : undefined
-        return generate(r.kind, { id: c.id, agent: b.agent, notes: r.notes, concepts: [r.direction ?? ''], directions: [r.direction], screen: r.screen, parent: r.parent, scope: r.scope, mode: r.mode, model }, r)
+        return generate(r.kind, { id: c.id, agent: b.agent, designSha: b.designSha, notes: r.notes, concepts: [r.direction ?? ''], directions: [r.direction], screen: r.screen, parent: r.parent, scope: r.scope, mode: r.mode, model }, r)
       },
     }).map(([k, f]) => [k, later(f)])),
     async get(url, res) {

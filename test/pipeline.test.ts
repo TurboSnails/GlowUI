@@ -2,6 +2,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createServer } from 'node:http'
+import { spawnSync } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
@@ -60,6 +61,26 @@ const server = createServer((_q, r) => {
 })
 await new Promise<void>((done) => server.listen(0, '127.0.0.1', done))
 after(() => server.close())
+
+test('命令行从需求导入设计规范，保存独立副本，错误输入不留下半份案例', () => {
+  const cli = (...args: string[]) => spawnSync(process.execPath, ['src/cli.ts', ...args], { encoding: 'utf8' })
+  const brief = join(home, 'brief.md'), spec = join(home, '系统规范.md')
+  writeFileSync(brief, '订单列表')
+  const args = ['new', 'branded', '--brief', brief, '--design-md', spec, '--private']
+  assert.notEqual(cli(...args).status, 0)
+  writeFileSync(spec, Buffer.from([255]))
+  assert.match(cli(...args).stderr, /UTF-8/)
+  writeFileSync(spec, '   ')
+  assert.match(cli(...args).stderr, /文件为空/)
+  assert.ok(!existsSync(join(home, 'private', 'branded')))
+  writeFileSync(spec, '主按钮 #205F48')
+  assert.match(cli('new', 'other', '--html', brief, '--design-md', spec).stderr, /仅用于 new --brief/)
+  const result = cli(...args)
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /发给所选 AI/)
+  writeFileSync(spec, '修改原文件')
+  assert.equal(readFileSync(join(home, 'private', 'branded', 'DESIGN.md'), 'utf8'), '主按钮 #205F48')
+})
 const url = `http://127.0.0.1:${(server.address() as { port: number }).port}/`
 const make = (id: string) => saveCase({ id, title: id, source: { kind: 'url', url }, viewport: { width: 390, height: 400, scale: 1 }, locked: [], platform: 'web' })
 const plan = (p: Record<string, Record<string, string>>) => { process.env.PLAN = JSON.stringify(p) }

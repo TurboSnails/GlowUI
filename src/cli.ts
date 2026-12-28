@@ -7,7 +7,7 @@ import { randomBytes } from 'node:crypto'
 import { resolve } from 'node:path'
 import { parseArgs } from 'node:util'
 import { AGENTS, type AgentId } from './agents.ts'
-import { create } from './cases.ts'
+import { create, readDesignInput } from './cases.ts'
 import { cliDoctor } from './doctor.ts'
 import { exportRun } from './export.ts'
 import { listDeliveryItems, saveDeliveryReport } from './delivery.ts'
@@ -47,6 +47,7 @@ const HELP = `GlowUI：设计新界面，或优化已经做好的界面
   glowui doctor [--probe] [--agent claude|codex|cursor]   检查 CLI 与浏览器；--probe 做一次真实读图测试
   glowui new <案例> --html 文件(.html 或 .mhtml) | --url 地址 | --image 截图 | --brief 需求.md
          [--size 375x812] [--scale 2] [--platform web|android|ios] [--lock 选择器]... [--hide 选择器]... [--dark] [--private]
+         [--design-md DESIGN.md]                          配合 --brief：复制规范到案例，生成和微调时发给所选 AI
          [--fetch]                                         配合 --html：保存的网页缺字体或图片时，从原网站补取（不带登录信息）
          [--freeze]                                        配合 --url：存成静态快照，适合一直在变的页面
 
@@ -101,7 +102,7 @@ const { values: v, positionals: [cmd, caseId, ...rest], tokens } = parseArgs({
   tokens: true,
   allowPositionals: true,
   options: {
-    html: { type: 'string' }, url: { type: 'string' }, image: { type: 'string' }, brief: { type: 'string' },
+    html: { type: 'string' }, url: { type: 'string' }, image: { type: 'string' }, brief: { type: 'string' }, 'design-md': { type: 'string' },
     markdown: { type: 'string' }, visual: { type: 'string' }, 'show-fields': { type: 'boolean' }, 'embed-recheck': { type: 'boolean' }, against: { type: 'string' }, tabs: { type: 'string' }, size: { type: 'string' }, page: { type: 'string', multiple: true, default: [] }, want: { type: 'string' }, command: { type: 'string' }, scale: { type: 'string', default: '2' }, platform: { type: 'string', default: 'web' },
     title: { type: 'string' }, lock: { type: 'string', multiple: true, default: [] }, hide: { type: 'string', multiple: true }, private: { type: 'boolean' }, dark: { type: 'boolean' }, 'both-schemes': { type: 'boolean' }, freeze: { type: 'boolean' }, fetch: { type: 'boolean', default: false }, fix: { type: 'boolean' }, breakpoints: { type: 'boolean' }, screen: { type: 'string' }, 'wait-for': { type: 'string' }, origin: { type: 'string', default: 'device' },
     dir: { type: 'string', default: 'type' }, agent: { type: 'string' }, mode: { type: 'string', default: 'patch' }, model: { type: 'string' },
@@ -166,6 +167,7 @@ async function project(address: string | undefined) {
 async function main() {
   if (v.help) return console.log(HELP)
   if ((v.list || v['only-review'] || v.items) && cmd!=='delivery') throw new Error('--list、--only-review、--items 仅用于 delivery')
+  if (v['design-md'] !== undefined && (cmd !== 'new' || !v.brief)) throw new Error('--design-md 仅用于 new --brief')
   if (v.markdown!==undefined && cmd!=='check') throw new Error('--markdown 仅用于 check')
   if (v.readings && cmd!=='report') throw new Error('--readings 仅用于 report 导出阅读检查')
   if (v.light && (cmd!=='reading' || v.dark)) throw new Error('--light 仅用于 reading，请与 --dark 二选一')
@@ -251,7 +253,7 @@ async function main() {
   const id = need(caseId, '案例名'), common = { model: v.model, notes: v.notes, timeoutMs: Number(v.timeout) * 1000 }
   const done = (runs: Run[]) => { runs.forEach(show); if (runs.every((r) => r.status === 'failed')) process.exitCode = 1 }
   switch (cmd) {
-    case 'new': return create(id, v)
+    case 'new': return create(id, { ...v, design: v['design-md'] === undefined ? undefined : readDesignInput(v['design-md']) })
     case 'tune': { const screen = v.screen === undefined ? undefined : Number(v.screen); if (screen !== undefined && !(Number.isInteger(screen) && screen >= 1)) throw new Error('--screen 需为正整数')
       const a = agent(), mode = oneOf(v.mode, ['patch', 'html'], '--mode'); const vias = v.via!.split(',').map((x) => oneOf(x, ['direct', 'openui'] as const, '--via'))
       return done(await Promise.all(v.dir!.split(',').flatMap((direction) => { const pairId = vias.length > 1 ? randomBytes(4).toString('hex') : undefined; return vias.map((via) => tune(id, { ...common, agent: a, direction, mode, via, pairId, parent: v.from, scope: v.scope, screen })) }))) }

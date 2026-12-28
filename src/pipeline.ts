@@ -335,6 +335,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
   if (mode === 'html' && screen > 1) throw new Error('整页模式不分屏，请用 patch')
   const design = o.design ?? briefDesign(c)
   const run = newRun(caseId, 'tune')
+  if (c.source.kind === 'brief') run.designSha = design ? sha256(design) : null
   Object.assign(run, { direction: direction.id, mode, concept: o.concept, notes: o.notes, scope: o.scope, parent: o.parent, generator: via, pairId: o.pairId, ...(screen > 1 ? { screen } : {}) })
   return stably(run, async (b) => {
     const base = await renderBase(b, c, { compare: mode==='html' ? 'rewrite' : undefined })
@@ -853,14 +854,16 @@ export async function rebuild(caseId: string, o: { agent: AgentId; model?: strin
 }
 
 /** 新设计：从需求和可选的 DESIGN.md、参考图生成整页初稿。 */
-export async function design(caseId: string, o: { agent: AgentId; model?: string; timeoutMs?: number; concept?: string; notes?: string }): Promise<Run> {
+export async function design(caseId: string, o: { agent: AgentId; model?: string; timeoutMs?: number; concept?: string; notes?: string; design?: string }): Promise<Run> {
   const c = loadCase(caseId)
   if (c.source.kind !== 'brief') throw new Error('design 只用于需求案例；已有界面请用 tune')
   const src = c.source, dir = caseDir(caseId), { scale: _, ...size } = c.viewport
+  const spec = o.design ?? briefDesign(c)
   const run = newRun(caseId, 'design')
+  run.designSha = spec ? sha256(spec) : null
   run.direction = o.concept
   run.notes = o.notes
-  const req = designPrompt({ size, brief: readFileSync(join(dir, src.path), 'utf8'), design: briefDesign(c), concept: o.concept, notes: o.notes, hasImage: Boolean(src.reference), dark: c.colorScheme === 'dark' })
+  const req = designPrompt({ size, brief: readFileSync(join(dir, src.path), 'utf8'), design: spec, concept: o.concept, notes: o.notes, hasImage: Boolean(src.reference), dark: c.colorScheme === 'dark' })
   const res = await ask(run, o.agent, req, { ...(src.reference ? { image: join(dir, src.reference) } : {}), model: o.model, timeoutMs: o.timeoutMs })
   if (!res.ok) return failed(run, res.failure!, res.error!)
   return withBrowser(async (b) => {
