@@ -68,6 +68,11 @@ export type Node = {
   readingControl?:{kind:'select'|'button'|'placeholder'|'value';horizontal:boolean;vertical:boolean;selection?:string}
   /** 文字下方最近的不透明纯色；遇到图片或渐变时为 null，不猜。 */
   backdrop: string | null
+  /** 仅用于设计规范核对，不加入补丁分组和样式变动判断。 */
+  designComponent?: string
+  designTypography?: string
+  fontFamily?: string
+  gapLayout?: boolean
   style: Record<string, string>
   /** 选中、勾选、展开等语义状态。 */
   state: string
@@ -79,7 +84,7 @@ export type Node = {
   about?: string
 }
 /** top：当前滚动到的位置。节点坐标是整页坐标。step：翻一屏滚动多少。lead：滚动区上方固定不动的高度。 */
-export type Measurement = { tabFlows?:Record<string,string>; width: number; height: number; top: number; step?: number; lead?: number; scrollWidth: number; scrollHeight: number; nodes: Node[]; motion?:MotionSample[] }
+export type Measurement = { rootFontSize?: number; tabFlows?:Record<string,string>; width: number; height: number; top: number; step?: number; lead?: number; scrollWidth: number; scrollHeight: number; nodes: Node[]; motion?:MotionSample[] }
 
 export const screens = (m: Measurement) => 1 + Math.max(0, Math.ceil((m.scrollHeight - m.height) / (m.step ?? m.height)))
 
@@ -733,6 +738,9 @@ export async function measurePage(page:Page,forReading:boolean,withPaths:boolean
         ...(control ? {control:true, descriptionTargets, errorTargets, groupTargets} : {}),
         ref: 'e' + nodes.length, selector, tag: el.tagName.toLowerCase(),
         region: regionOf(el), kind: kindOf(el),
+        designComponent: el.getAttribute('data-design-component') || undefined,
+        designTypography: el.getAttribute('data-design-typography') || undefined,
+        fontFamily: s.fontFamily, gapLayout: /flex|grid/.test(s.display),
         text: protectedText ?? (before.text + ' ' + (own.map((n) => n.textContent).join(' ') || field) + ' ' + (el.shadowRoot ? shadowText(el.shadowRoot) : '') + ' ' + after.text).replace(/\s+/g, ' ').trim(),
         image: isImg ? el.currentSrc || el.src : el.tagName.toLowerCase() === 'svg' ? 'svg:' + digest(shapeOf(el)) : bg ?? before.image ?? after.image,
         usesColor: el.tagName.toLowerCase() === 'svg' && /currentcolor/i.test(el.outerHTML),
@@ -783,7 +791,7 @@ export async function measurePage(page:Page,forReading:boolean,withPaths:boolean
       if (button && enter) enter.button=visibleButtons.get(button)
     }
     const d = document.documentElement
-    return { identities,nativeKeys,anchors,fields, submission, links, m:{ ...(Object.keys(tabFlows).length?{tabFlows}:{}), ...(motion.length?{motion}:{}),width: innerWidth, height: innerHeight, top: round(down), step: main?.clientHeight ?? innerHeight, lead: main ? round(main.getBoundingClientRect().top) : 0, scrollWidth: d.scrollWidth, scrollHeight: d.scrollHeight + (main ? main.scrollHeight - main.clientHeight : 0), nodes } }
+    return { identities,nativeKeys,anchors,fields, submission, links, m:{ rootFontSize: parseFloat(getComputedStyle(d).fontSize), ...(Object.keys(tabFlows).length?{tabFlows}:{}), ...(motion.length?{motion}:{}),width: innerWidth, height: innerHeight, top: round(down), step: main?.clientHeight ?? innerHeight, lead: main ? round(main.getBoundingClientRect().top) : 0, scrollWidth: d.scrollWidth, scrollHeight: d.scrollHeight + (main ? main.scrollHeight - main.clientHeight : 0), nodes } }
   }, [STYLE_PROPS, MAIN, forReading, withPaths || !!mode, mode, widgets, animations] as const).finally(()=>Promise.all([widgets?.dispose(),animations.dispose()]))
   if (anchors.length) rememberAuditAnchors(result.m,anchors)
   for (const [index,keys] of nativeKeys) rememberIdentifiers(result.submission.native!.controls[index]!,keys)

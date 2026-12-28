@@ -8,7 +8,7 @@ type Level = { size: string; weight: string; line: string; chars: number; sample
 export type Tokens = { colors: Record<string, string>; type: Record<string, Level>; rounded: string[]; spacing: string[]; button: { bg: string; text: string; radius: string } | null }
 export type Voice = { overview: string; dos: string[]; donts: string[] }
 
-const hex = (c: string) => {
+export const hex = (c: string) => {
   const m = c.match(/^rgba?\(([\d.]+), ([\d.]+), ([\d.]+)(?:, ([\d.]+))?\)$/)
   return !m || (m[4] !== undefined && +m[4] < 1) ? null : '#' + m.slice(1, 4).map((v) => Math.round(+v!).toString(16).padStart(2, '0')).join('')
 }

@@ -274,6 +274,15 @@ test('网页导入设计规范、预览色值，未保存时阻止出稿并保�
       await page.selectOption('#agent', 'claude')
       await page.click('#make')
       await page.locator('#runDesign').getByText(/与当前版本一致/).waitFor()
+      const audit = page.locator('#findings .design-audit')
+      await audit.locator(':scope > summary').click()
+      const discrepancy = audit.locator('[data-status=review] .sample').filter({hasText:'文字颜色'})
+      assert.match(await discrepancy.innerText(), /#000000.*#205F48/s)
+      await discrepancy.getByRole('button', {name:/查看位置/}).press('Enter')
+      await page.locator('#issueDialog[open] #issueFrame img').waitFor()
+      assert.match(await page.locator('#issueMessage').innerText(), /文字颜色/)
+      await page.keyboard.press('Escape')
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true)
       const count = calls().length
       await page.fill('#caseDesignText', '主按钮 #FF6633')
       await page.click('#make')
@@ -289,10 +298,12 @@ test('网页导入设计规范、预览色值，未保存时阻止出稿并保�
       await page.getByRole('button', { name: '保存规范' }).click()
       await page.locator('#caseDesign [role=status]').getByText(/已保存/).waitFor()
       await page.locator('#runDesign').getByText(/当前规范已变更/).waitFor()
+      assert.match(await discrepancy.innerText(), /#205F48/)
       await page.click('#use')
       await page.click('#start')
       await page.locator('#runDesign').getByText(/与当前版本一致/).waitFor()
       assert.match(calls().at(-1).text, /主按钮 #085C74/)
+      assert.match(await audit.textContent() ?? '', /仅有文字说明时请人工核对/)
       assert.deepEqual(errors, [])
     } finally { await page.close() }
   })
@@ -488,6 +499,9 @@ test('确认初稿后直接重写和 OpenUI 都收到案例规范', async () => 
   await post('tune', { ...body, directions: ['type'], mode: 'html', via: 'direct,openui' })
   const requests = calls().slice(start)
   assert.equal(requests.length, 2)
+  const results = (await state(id)).selected.runs
+  assert.equal(results.find((x:any)=>x.kind==='design').designAudit, undefined)
+  for (const x of results.filter((x:any)=>x.kind==='tune')) assert.match(x.designAudit.note, /人工核对/)
   for (const call of requests) assert.match(call.text, /正文使用思源黑体/)
 })
 

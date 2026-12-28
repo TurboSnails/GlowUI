@@ -1,0 +1,119 @@
+// 核对出稿时同一屏的计算样式，不从按钮文案、颜色或 DOM 顺序猜测设计角色。
+import { lint, type DesignSystemState, type ResolvedColor, type ResolvedDimension } from '@google/design.md/linter'
+import { issueLocation, onScreen, type IssueLocation } from './check.ts'
+import { hex } from './designmd.ts'
+import type { Measurement, Node } from './measure.ts'
+
+type Status = 'review' | 'unknown' | 'match'
+type Row = { status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
+export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string }
+const empty = (note: string): DesignAudit => ({ match: 0, review: 0, unknown: 0, rows: [], note })
+const sides = ['top','right','bottom','left']
+const corners = ['top-left','top-right','bottom-right','bottom-left']
+const px = (x: number) => +x.toFixed(3) + 'px'
+const family = (s: string) => s.split(',')[0]!.trim().replace(/^['"]|['"]$/g, '')
+const color = (c: ResolvedColor) => (c.a ?? 1) === 1 ? c.hex.slice(0,7).toUpperCase() : null
+const actualColor = (s: string) => hex(s)?.toUpperCase() ?? null
+const actualPx = (s: string) => /^-?[\d.]+px$/.test(s) ? s : null
+const unique = <T>(items: T[]) => [...new Set(items)]
+const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase() ||
+  (a.endsWith('px') && b.endsWith('px') && Math.abs(parseFloat(a) - parseFloat(b)) < 0.02)
+
+export function auditDesign(text: string, m: Measurement): DesignAudit {
+  if (!/^---[ \t]*\r?\n/.test(text.trimStart())) return empty('仅有文字说明时请人工核对。可在 DESIGN.md 开头添加 YAML 色板或排版规则。')
+  try {
+    const { designSystem, summary } = lint(text.trimStart())
+    const result = compare(designSystem, m)
+    if (summary.errors) result.note = '规范有格式错误，仅列出可解析的项目。请核对 DESIGN.md。'
+    return result
+  } catch {
+    // 验收属于补充信息，规范无法解析时仍保留生成好的画面。
+    return empty('无法解析设计规范，请检查 DESIGN.md 中的格式和引用。')
+  }
+}
+
+function compare(d: DesignSystemState, m: Measurement): DesignAudit {
+  const total: DesignAudit = { match: 0, review: 0, unknown: 0, rows: [] }
+  const groups = new Map<string, Row>()
+  const length = (x: ResolvedDimension, em?: number) => {
+    if (x.unit === 'px') return px(x.value)
+    if (x.unit === 'rem' && m.rootFontSize !== undefined) return px(x.value * m.rootFontSize)
+    if (em !== undefined && (x.unit === '' || x.unit === 'em')) return px(x.value * em)
+    return null
+  }
+  const palette = unique([...d.colors.values()].map(color))
+  const spacing = unique([...d.spacing.values()].map(x => length(x)))
+  const rounded = unique([...d.rounded.values()].map(x => length(x)))
+  const types = [...d.typography.values()]
+  function record(n: Node, label: string, actual: string, expected: string, status: Status) {
+    total[status]++
+    const key = JSON.stringify([status,label,actual,expected])
+    let row = groups.get(key)
+    if (!row) {
+      row = { status, label, actual, expected, count: 0, locations: [] }
+      groups.set(key, row)
+    }
+    row.count++
+    if (row.locations.length < 6) row.locations.push(issueLocation(m,n,n.shownRect ?? n.rect))
+  }
+  for (const n of m.nodes) {
+    if (!onScreen(m,n) || n.rect.w <= 1 || n.rect.h <= 1) continue
+    const s = n.style
+    function check(label: string, actual: string | null, values: (string | null)[], reason = '无法换算') {
+      if (!values.length) return
+      const available = unique(values.filter(v => v !== null))
+      const hit = actual !== null && available.some(v => same(actual,v))
+      const status = hit ? 'match' : actual === null || values.includes(null) ? 'unknown' : 'review'
+      const expected = available.slice(0,8).join('、') + (available.length > 8 ? ' 等 ' + available.length + ' 档' : '') +
+        (values.includes(null) ? '（含无法换算的值）' : '')
+      record(n,label,actual ?? reason,expected,status)
+    }
+    const component = n.designComponent && d.components.get(n.designComponent)
+    const role = n.designTypography && d.typography.get(n.designTypography)
+    if (n.designComponent && !component) record(n,'组件标注',n.designComponent,'规范中未找到对应组件','unknown')
+    if (n.designTypography && !role) record(n,'排版标注',n.designTypography,'规范中未找到对应排版','unknown')
+    const props = component ? component.properties : undefined
+    const bg = props?.get('backgroundColor'), ink = props?.get('textColor'), radius = props?.get('rounded')
+    const name = n.designComponent + ' · '
+    // 缺失的属性沿用全局值，声明了却无法解析的引用必须保留为未知。
+    const bgRule = bg === undefined ? null : [typeof bg === 'object' && bg.type === 'color' ? color(bg) : null]
+    const textRule = ink === undefined ? null : [typeof ink === 'object' && ink.type === 'color' ? color(ink) : null]
+    const radiusRule = radius === undefined ? null : [typeof radius === 'object' && radius.type === 'dimension' ? length(radius) : null]
+    const image = s['background-image'] && s['background-image'] !== 'none'
+    const fill = s['background-color']
+    if (image || bgRule || (fill && fill !== 'rgba(0, 0, 0, 0)')) {
+      check((bgRule ? name : '') + '背景色', image ? null : actualColor(fill), bgRule ?? palette, image ? '图片或渐变' : '非不透明纯色')
+    }
+    if (n.text) {
+      check((textRule ? name : '') + '文字颜色', actualColor(s.color), textRule ?? palette, '非不透明纯色')
+      const prefix = role ? n.designTypography + ' · ' : ''
+      const size = s['font-size']
+      check(prefix + '字号', actualPx(size), (role ? [role] : types).flatMap(x => x.fontSize ? [length(x.fontSize)] : []))
+      // 未标注的文字只与同字号的规则对照。任一候选未限制该属性时，不能据此要求统一。
+      const peers = role ? [role] : types.filter(x => !x.fontSize || same(length(x.fontSize) ?? '', size))
+      if (peers.every(x => x.fontWeight !== undefined))
+        check(prefix + '字重', s['font-weight'], peers.map(x => String(x.fontWeight)))
+      if (peers.every(x => x.lineHeight))
+        check(prefix + '行高', actualPx(s['line-height']), peers.map(x => length(x.lineHeight!, parseFloat(size))), s['line-height'])
+      if (peers.every(x => x.fontFamily))
+        check(prefix + '首选字体', n.fontFamily ? family(n.fontFamily) : null, peers.map(x => family(x.fontFamily!)))
+    }
+    // 同一元素四边用相同数值只算一次。0 表示不设置间距或圆角。
+    function dimensions(label: string, keys: string[], values: (string | null)[], includeZero = false) {
+      if (!values.length) return
+      for (const value of unique(keys.map(k => s[k]))) {
+        if (!value || value === 'auto' || value === 'normal' || (!includeZero && parseFloat(value) <= 0)) continue
+        check(label, actualPx(value), values, value)
+      }
+    }
+    dimensions((radiusRule ? name : '') + '圆角', corners.map(k => 'border-' + k + '-radius'), radiusRule ?? rounded, !!radiusRule)
+    dimensions('内边距', sides.map(k => 'padding-' + k), spacing)
+    dimensions('外边距', sides.map(k => 'margin-' + k), spacing)
+    if (n.gapLayout) dimensions('排列间距', ['row-gap','column-gap'], spacing)
+  }
+  if (!groups.size) return empty('当前画面没有可核对的样式。请检查规范中的颜色、排版、间距或圆角定义。')
+  for (const status of ['review','unknown','match'] as const) {
+    total.rows.push(...[...groups.values()].filter(x => x.status === status).sort((a,b) => b.count - a.count).slice(0,12))
+  }
+  return total
+}

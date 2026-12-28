@@ -452,6 +452,7 @@ function review(d, at) {
   if (at === 1) return el('section', {}, el('h2', {}, '你的回答'), d.answers.length ? d.answers.map((a) => el('div', { className: 'change' }, a.question, el('p', {}, a.answer))) : el('p', {}, '没有需要回答的问题'))
   const r = run()
   return el('section', {}, el('h2', {}, r?.name ?? page().path), r && el('p', {}, page().approved === r.id ? '已通过' : '其他方案'), r?.findings.map((f) => el('p', { className: 'finding' }, f.message, locateIssue(f, () => img(f.locations?.[0]?.source==='previous' ? 'before' : 'after', r.id, '').src))),
+    designAuditPanel(r, () => shotUrl('after',r.id)),
     r?.changes.map((c,i) => changeRow(r,c,i)))
 }
 // 筛选只改变可见范围，选中的路径按提交顺序保存。添加更多页面时沿用原主页面。
@@ -584,6 +585,7 @@ function side() {
         out.push(el('section', {}, el('h2', {}, `${r.name}${ok ? '，已通过' : bad ? '，没通过检查' : ''}`),
           r.sources && el('p', { className:'note' }, '选自' + r.sources.map(s => s.name + ' 的 ' + s.count + ' 条改动').join('、')),
           recheckedBox(btn, r),
+          designAuditPanel(r, () => shotUrl('after',r.id)),
           r.concept && el('p', { className: 'note', style: 'margin-bottom:8px' }, r.concept),
           r.findings.map((f) => el('p', { className: `finding ${f.level}` }, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message, locateIssue(f, () => img(f.locations?.[0]?.source==='previous' ? 'before' : 'after', r.id, '').src))),
           !r.findings.length && el('p', { className: 'finding pass' }, el('b', {}, '✓'), '文字和图片都在，没有新增裁切或重叠'),

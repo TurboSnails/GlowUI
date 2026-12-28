@@ -3,6 +3,7 @@ name: 门店订单
 description: 店员在柜台核对时间、金额并安排出单。
 colors:
   primary: "#205F48"
+  on-primary: "#FFFFFF"
   surface: "#FAF9F6"
   on-surface: "#192532"
   urgent: "#AD3629"
@@ -16,6 +17,10 @@ typography:
     fontSize: 20px
     fontWeight: 600
     lineHeight: 28px
+components:
+  button-primary:
+    backgroundColor: "{colors.primary}"
+    textColor: "{colors.on-primary}"
 spacing:
   compact: 8px
   section: 24px
@@ -30,7 +35,7 @@ spacing:
 ## Colors
 
 - 背景用 {colors.surface}，正文用 {colors.on-surface}。
-- 每屏只给最重要的操作用 {colors.primary} 实底和白字。
+- 每屏只给最重要的操作用 {colors.primary} 实底，文字用 {colors.on-primary}。
 - 即将超时的订单用 {colors.urgent} 标注剩余时间，同时保留文字提醒。
 
 ## Typography

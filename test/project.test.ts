@@ -173,6 +173,10 @@ test('一页走完全程：提问、出稿、按意见修改、通过，源码�
     d = await post('answer', { round: d.round, answers: {} })
     assert.match(d.answers[0].answer, /老板（按建议）/)
     assert.equal(d.pages[0].runs.length, 2, '首页先出两版')
+    for (const run of d.pages[0].runs) {
+      assert.match(run.designSha, /^[0-9a-f]{64}$/)
+      assert.ok(run.designAudit.rows.some((row: any) => row.label === '字号' && row.actual === '24px'))
+    }
     assert.match(JSON.stringify(d.pages[0].runs[0].findings), /没做到：换图标/)
     assert.match(calls().at(-1).text, /像一本账本[\s\S]*谁在用？ 老板/, '规范和回答都带给了出稿的模型')
     process.env.UNMET = '[]'; process.env.PLAN = JSON.stringify({ h1: { 'font-size': '26px' } })

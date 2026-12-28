@@ -15,7 +15,7 @@ export function workbenchPage(name:'home'|'lab'|'studio'|'review') {
 }
 
 export function inspectionPage(name: 'lab' | 'studio' | 'review') {
-  const part = ['locations', 'change-view', ...(name === 'review' ? [] : ['image-slider', 'color-preview', 'reading', 'report']), ...(name === 'studio' ? ['combination'] : [])].map(file => readFileSync(new URL(`./${file}.html`, import.meta.url), 'utf8')).join('\n')
+  const part = ['locations', 'change-view', ...(name === 'review' ? [] : ['image-slider', 'color-preview', 'reading', 'report', 'design-audit']), ...(name === 'studio' ? ['combination'] : [])].map(file => readFileSync(new URL(`./${file}.html`, import.meta.url), 'utf8')).join('\n')
   const tools = part.replace('/* changeCrop */', () => changeCrop.toString())
     .replace('/* colorMath */', () => colorMath.toString())
     .replace('/* locationLabels */', () => JSON.stringify(locationLabels))

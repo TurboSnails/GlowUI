@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { extname, join } from 'node:path'
+import { auditDesign } from './design-audit.ts'
 import { changeBoxes } from './positions.ts'
 import { compareKeyboard, walkKeyboard } from './keyboard.ts'
 import { motionFindings, type MotionSample } from './motion.ts'
@@ -223,7 +224,8 @@ export function findDirection(c: Case, id: string): Direction {
   return d
 }
 
-function finish(run: Run, base: Shot, next: Shot, findings: Finding[]): Run {
+function finish(run: Run, base: Shot, next: Shot, findings: Finding[], design?: string): Run {
+  if (design) run.designAudit = auditDesign(design, next.m)
   const dir = runDir(run.case, run.id)
   writeFileSync(join(dir, 'before.png'), base.png)
   writeFileSync(join(dir, 'after.png'), next.png)
@@ -335,7 +337,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
   if (mode === 'html' && screen > 1) throw new Error('整页模式不分屏，请用 patch')
   const design = o.design ?? briefDesign(c)
   const run = newRun(caseId, 'tune')
-  if (c.source.kind === 'brief') run.designSha = design ? sha256(design) : null
+  if (design || c.source.kind === 'brief') run.designSha = design ? sha256(design) : null
   Object.assign(run, { direction: direction.id, mode, concept: o.concept, notes: o.notes, scope: o.scope, parent: o.parent, generator: via, pairId: o.pairId, ...(screen > 1 ? { screen } : {}) })
   return stably(run, async (b) => {
     const base = await renderBase(b, c, { compare: mode==='html' ? 'rewrite' : undefined })
@@ -372,7 +374,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
         const html = parseHtml(upstream ?? res.text)
         writeFileSync(join(runDir(caseId, run.id), 'candidate.html'), html)
         const next = await render(b, c, { html, audit: true, compare: 'rewrite' })
-        finish(run, base, next, [...verify(c, base, next), ...linkFindings(base,next), ...fieldFindings(base,next,'project'), ...semanticFindings(base.controls,next.controls), ...imageNameFindings(base.imageNames,next.imageNames), ...offDirection(base.m, next.m, direction.properties)])
+        finish(run, base, next, [...verify(c, base, next), ...linkFindings(base,next), ...fieldFindings(base,next,'project'), ...semanticFindings(base.controls,next.controls), ...imageNameFindings(base.imageNames,next.imageNames), ...offDirection(base.m, next.m, direction.properties)], design)
       } else {
         const { accepted, rejected } = resolveChanges(from.m, direction, parseChanges(res.text), locked)
         run.rejectedChanges = rejected
@@ -382,7 +384,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
         let next = await render(b, c, { changes: run.changes, audit: true, ref: base })
         const trimmed = verify(c, base, next).some(trimmable) ? await trim(b, c, base, run, new Set((parent?.changes ?? []).map((x) => `${x.selectors[0]}|${x.property}`))) : []
         if (trimmed.length) next = await render(b, c, { changes: run.changes, audit: true, ref: base })
-        finish(run, base, next, [...trimmed, ...prune(run, next), ...verify(c, base, next), ...below])
+        finish(run, base, next, [...trimmed, ...prune(run, next), ...verify(c, base, next), ...below], design)
       }
     } catch (e) { if (e instanceof Unstable) throw e; return failed(run, 'parse_failed', (e as Error).message) }
     saveRun(run)
@@ -523,7 +525,7 @@ async function renderDesign(b: Browser, c: Case, html: string, keyboard = false)
   const next = await render(b, c, { html, audit: true, keyboard, controls:true })
   const findings = [...structuralFindings(next.m, next.blocked), ...designOverlaps(next.m)]
   findings.push(...brokenControlErrors(next.controls), ...auditFindings(next.audit), ...pointerFindings(next.pointer), ...next.focus)
-  return { png: next.png, blocked: next.blocked, findings: condense(findings) }
+  return { m: next.m, png: next.png, blocked: next.blocked, findings: condense(findings) }
 }
 
 type ReadingOptions = { size?: Size; dark?: boolean; screen?: number; progress?: (s: string) => void }
@@ -872,6 +874,7 @@ export async function design(caseId: string, o: { agent: AgentId; model?: string
       writeFileSync(join(runDir(caseId, run.id), 'candidate.html'), html)
       writeFileSync(join(runDir(caseId, run.id), 'after.png'), next.png)
       run.blockedRequests = next.blocked
+      if (spec) run.designAudit = auditDesign(spec, next.m)
       run.findings = next.findings
       run.status = run.findings.some((f) => f.level === 'fail') ? 'rejected' : 'candidate'
     } catch (e) { return failed(run, 'parse_failed', (e as Error).message) }

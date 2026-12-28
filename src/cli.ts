@@ -127,6 +127,14 @@ function show(r: Run) {
   console.log(`${r.id}  ${tag}  ${r.kind}${r.direction ? ' ' + r.direction : ''}${r.screen ? ` 第${r.screen}屏` : ''}${r.mode === 'html' ? ` html/${r.generator}` : ''}${r.changes.length ? `  ${r.changes.length} 处改动` : ''}${r.agent ? `  ${Math.round(r.agent.durationMs / 1000)}s ${r.agent.model ?? r.agent.id + ' 模型未确认'}` : ''}`)
   if (r.error) console.log(`  [${r.error.kind}] ${r.error.message}`)
   printFindings(r.findings)
+  if (r.designAudit) {
+    const a = r.designAudit
+    console.log('  设计规范验收（出稿时当前屏）  待核对 ' + a.review + '  符合 ' + a.match + '  无法判断 ' + a.unknown)
+    if (a.note) console.log('    ' + a.note)
+    for (const row of a.rows.filter(x => x.status !== 'match')) {
+      console.log('    ' + (row.status === 'review' ? '待核对' : '无法判断') + '  ' + row.label + '  实测 ' + row.actual + '  规范 ' + row.expected + '  共 ' + row.count + ' 处，例如 ' + row.locations[0]!.path)
+    }
+  }
   if (r.rejectedChanges?.length) console.log(`  已挡下 ${r.rejectedChanges.length} 条越界或无效的改动`)
 }
 

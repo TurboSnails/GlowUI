@@ -1,0 +1,65 @@
+<style>
+.design-audit{margin:12px 0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.design-audit summary{cursor:pointer;padding:8px 0;font-weight:600}
+.design-audit summary span{display:inline-block;color:var(--muted);font-weight:500;font-size:13px;margin-left:10px}
+.design-audit .needs-check{color:var(--accent)}
+.design-audit .scope{font-size:13px;color:var(--muted);margin:4px 0;line-height:1.6}
+.design-audit .sample{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 10px;align-items:center;border-top:1px solid var(--line);padding:9px 0;font-size:13px;line-height:1.55}
+.design-audit .sample strong{font-size:14px}
+.design-audit .sample .locate{grid-column:2;grid-row:1/3;min-height:36px;margin:0}
+.design-audit .values{display:flex;gap:2px 14px;flex-wrap:wrap;grid-column:1;color:var(--muted)}
+.design-audit .values i{display:inline-block;width:13px;height:13px;vertical-align:-2px;border:1px solid var(--line);border-radius:3px;margin:0 4px 0 0}
+.design-audit details{margin-top:4px}
+</style>
+<script>
+// 页面轮询、切换方案时保留用户展开的分组。每个运行的验收依据只取生成时的快照。
+const openedAudits = new Map()
+function designAuditPanel(run, picture) {
+  const report = run?.designAudit
+  if (!report) return null
+  function section(key, heading, initial) {
+    const id = run.id + '/' + key
+    const box = el('details', {open:openedAudits.get(id) ?? initial}, heading)
+    box.addEventListener('toggle', () => { if (box.isConnected) openedAudits.set(id,box.open) })
+    return box
+  }
+  const count = report.review + report.match + report.unknown
+  const panel = section('summary', el('summary', {}, '设计规范验收',
+    el('span', {className:report.review ? 'needs-check' : ''}, count ?
+      '待核对 ' + report.review + '　符合 ' + report.match + '　无法判断 ' + report.unknown : '需人工核对')), false)
+  panel.className = 'design-audit'
+  const note = text => el('p', {className:'scope'}, text)
+  panel.append(note('按出稿时的规范 ' + (run.designSha || '').slice(0,8) + ' 核对当前屏。'))
+  if (report.note) panel.append(note(report.note))
+  if (!count) return panel
+  panel.append(note('有角色标注时按对应定义核对，其余按全局取值或同字号规则核对。字体只查 CSS 首选项。每个元素的同类同值计一次。'))
+  function value(label, text) {
+    const part = el('span', {}, label + ' ')
+    if (/^#[0-9A-F]{6}$/.test(text)) {
+      const swatch = document.createElement('i')
+      swatch.style.backgroundColor = text
+      part.append(swatch)
+    }
+    part.append(text)
+    return part
+  }
+  for (const [status,title] of [['review','待核对'],['unknown','无法判断'],['match','符合']]) {
+    if (!report[status]) continue
+    const group = section(status, el('summary', {}, title + ' ' + report[status] + ' 项'), status === 'review')
+    group.dataset.status = status
+    let shown = 0
+    for (const row of report.rows.filter(x => x.status === status)) {
+      shown += row.count
+      const message = row.label + '，实测 ' + row.actual + '，规范 ' + row.expected
+      const label = row.label + (row.count > 1 ? ' · ' + row.count + ' 处' : '') +
+        (row.count > row.locations.length ? '（示例 ' + row.locations.length + ' 处）' : '')
+      group.append(el('div', {className:'sample'}, el('strong', {}, label),
+        el('div', {className:'values'}, value('实测', row.actual), value('规范', row.expected)),
+        locateIssue({message, locations:row.locations}, picture)))
+    }
+    if (shown < report[status]) group.append(note('仅列最常见的 12 组，另有 ' + (report[status] - shown) + ' 项计入总数。'))
+    panel.append(group)
+  }
+  return panel
+}
+</script>

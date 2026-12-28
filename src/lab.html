@@ -1662,6 +1662,8 @@ function results() {
   show('accepted',r.id === c.accepted)
   show('accept',r.id !== c.accepted && r.status === 'candidate' && ['design','rebuild'].includes(r.kind))
   $('findings').replaceChildren(...checks(r, () => shot('after').src, () => shot('before').src))
+  const audit = designAuditPanel(r, () => shot('after').src)
+  if (audit) $('findings').append(audit)
   $('runReport').replaceChildren(saveChecks(r.id, r.changes.length > 0))
   $('runReading').replaceChildren(readingPanel(r.reading, r.id))
   preview(); changes()

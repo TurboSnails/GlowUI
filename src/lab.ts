@@ -346,7 +346,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       brief: src.kind === 'brief' ? db.read(join(dir, src.path), () => readFileSync(join(dir, src.path), 'utf8')) : undefined,
       reference: src.kind === 'image' || src.kind === 'brief' && !!src.reference,
       runs: list.map((r, i) => ({
-        id: r.id, kind: r.kind, status: r.status, designSha: r.designSha, screen: r.screen ?? 1, parent: r.parent,
+        id: r.id, kind: r.kind, status: r.status, designSha: r.designSha, designAudit: r.designAudit, screen: r.screen ?? 1, parent: r.parent,
         name: `方案 ${i + 1} · ` + (r.kind === 'design' ? r.direction || '初稿' : r.kind === 'rebuild' ? '还原' : r.kind === 'merge' ? '组合' : dirs.find((x) => x.id === r.direction)?.title ?? '微调') + (r.mode === 'html' ? r.generator === 'openui' ? ' · OpenUI' : ' · 整页重写' : ''),
         retry: r.status === 'failed' && (r.kind !== 'merge' || existsSync(retryFile(r))),
         before: r.status !== 'failed' && existsSync(db.safe(join(runDir(id, r.id), 'before.png'))),

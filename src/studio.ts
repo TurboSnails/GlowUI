@@ -300,7 +300,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         const all = pageRuns(x), runs = visibleRuns(all, x.approved)
         return {
           path: x.path, hints: x.hints.map((h) => message(h, p.agent)), ready: Boolean(x.ready), approved: x.approved ?? null,
-          runs: runs.map((r, i) => ({ id: r.id, concept: r.concept, recent: recent(r), name: runName(i),
+          runs: runs.map((r, i) => ({ id: r.id, concept: r.concept, designSha: r.designSha, designAudit: r.designAudit, recent: recent(r), name: runName(i),
             sources: r.combination?.map(source => {
               const pos = runs.findIndex(y => y.id === source.run)
               return { name: pos < 0 ? '早期方案' : runName(pos), count: source.indexes.length }

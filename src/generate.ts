@@ -97,7 +97,7 @@ export function designPrompt(o: { size: { width: number; height: number }; brief
 需求：
 ${o.brief}
 ${o.design ? `\n必须遵守的设计规范（DESIGN.md）：\n${o.design}\n` : ''}${o.concept ? `\n这一版的设计主张：${o.concept}\n` : ''}${o.hasImage ? '\n附件是参考图，只借鉴排版和气质，不照搬内容。\n' : ''}${o.notes ? `\n补充要求：${o.notes}\n` : ''}
-先构思，再对照需求复核，最后只输出成品。不要把草图、设计说明或色板放进页面。
+先构思，再对照需求复核，最后只输出成品。不要把草图、设计说明或色板放进页面。${o.design ? '\n- 规范若有 typography 或 components 定义，在直接包含文字的元素上用 data-design-typography 标注对应排版名，在组件根元素上用 data-design-component 标注对应组件名。只用规范中实际定义且适用的名称，不确定时省略。' : ''}
 - ${FOCUS} 首屏直接呈现这件事。用简短的布局草图比较两种阅读顺序，选出更符合本版主张的一种，定好对齐基线和窄屏顺序。
 - ${o.dark ? '按深色模式设计。' : ''}根据题材确定 4 到 6 个按用途命名的基础色，用 CSS 变量复用。选一到两种本地字体，明确标题、正文、辅助文字的字号、字重和行高。中文可回退到 "PingFang SC", "Noto Sans SC", system-ui, sans-serif。长段正文每行一般少于 80 个字符。
 - 复核每个视觉选择的用途。没有需求依据时，避免渐变大数字、等大的圆角卡片、全大写小标题和标题单词变色。只给有先后关系的步骤编号。删掉会分散注意力的装饰。
