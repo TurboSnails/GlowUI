@@ -287,3 +287,150 @@ test('首页轮询时保留展开的选项和正在输入的名字，确认删�
     })
   } finally { await h.close() }
 })
+
+test('首页画幅按实际预设和深浅色更新，键盘选择保留焦点，窄屏支持自定义尺寸',async t=>{
+  if (!(await doctor()).chrome.ok) return t.skip('本机 Chrome 不可用')
+  const h=await home(0)
+  t.after(()=>h.close())
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:800},colorScheme:'light'})
+    page.setDefaultTimeout(5000)
+    try {
+      await page.goto(h.url)
+      const frame=page.locator('#frame'),dimensions=page.locator('#dimensions')
+      const preset=(label:string)=>page.locator('#sizes').getByRole('button',{name:label})
+      for (const [label,width,height] of [['电脑',1440,900],['平板',820,1180],['手机',390,844]] as const) {
+        const button=preset(label)
+        await button.press('Enter')
+        assert.equal(await button.evaluate(e=>e===document.activeElement),true)
+        assert.equal(await button.getAttribute('aria-pressed'),'true')
+        assert.equal(await dimensions.textContent(),width+' × '+height+' 像素 · 浅色')
+        const box=await frame.boundingBox()
+        assert.ok(box && Math.abs(box.width-box.height*width/height)<1)
+      }
+      await page.getByLabel('按深色模式设计').check()
+      assert.equal(await dimensions.textContent(),'390 × 844 像素 · 深色')
+      await preset('自定义').click()
+      await page.locator('#width').fill('319')
+      assert.ok(await frame.isHidden())
+      await page.locator('#width').fill('375')
+      await page.locator('#height').fill('812')
+      assert.equal(await dimensions.textContent(),'375 × 812 像素 · 深色')
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
+      await page.locator('#go').click()
+      assert.equal(await page.evaluate(()=>document.activeElement?.id),'address')
+      await page.getByLabel('项目文件夹或网址').fill('https://example.invalid')
+      await page.locator('#result').getByText(/不能改源码/).waitFor()
+      await page.locator('#agents').getByRole('button',{name:'Codex'}).press('Space')
+      const request=page.waitForRequest(r=>r.url()===h.url+'api/create')
+      await page.route('**/api/create',r=>r.fulfill({status:400,json:{error:'测试到此结束'}}))
+      await page.locator('#go').click()
+      assert.deepEqual((await request).postDataJSON(),{
+        address:'https://example.invalid',agent:'codex',size:'custom',dark:true,width:375,height:812,model:''
+      })
+    } finally {await page.close()}
+  })
+})
+
+test('首页直达单页工具的比较和三种来源，不自动发送文件或发起 AI 操作',async t=>{
+  if (!(await doctor()).chrome.ok) return t.skip('本机 Chrome 不可用')
+  const h=await home(0)
+  t.after(()=>h.close())
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:1100,height:800}})
+    const posts:string[]=[]
+    page.on('request',r=>{if (r.method()==='POST') posts.push(r.url())})
+    page.setDefaultTimeout(6000)
+    try {
+      await page.goto(h.url)
+      for (const tool of ['compare','html','image','brief']) {
+        await page.locator('[data-tool="'+tool+'"]').click()
+        await page.waitForURL(url=>url.searchParams.get('tool')===tool)
+        await page.locator('#home').waitFor()
+        assert.equal(await page.locator('#compare').isVisible(),tool==='compare')
+        assert.equal(await page.locator('#new').isVisible(),tool!=='compare')
+        if (tool!=='compare') {
+          assert.equal(await page.locator('#sources [aria-pressed=true]').getAttribute('data-kind'),tool)
+          assert.ok(await page.locator('#'+tool).isVisible())
+        }
+        await page.locator('#home').click()
+        await page.waitForURL(h.url)
+      }
+      assert.deepEqual(posts,Array(4).fill(h.url+'api/lab'))
+    } finally {await page.close()}
+  })
+})
+
+test('首页能按需求、页面和项目名称搜索，轮询后保持筛选',async t=>{
+  if (!(await doctor()).chrome.ok) return t.skip('本机 Chrome 不可用')
+  const make=(name:string)=>createProject(folder(name),{id:name,agent:'codex',viewport:{width:1440,height:900,scale:1},want:'预约取书',pages:['/reserve']})
+  make('bookshop')
+  const h=await home(0)
+  t.after(()=>h.close())
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    page.setDefaultTimeout(6000)
+    try {
+      await page.goto(h.url)
+      const search=page.getByRole('searchbox',{name:'搜索项目'})
+      for (const query of ['预约','/RESERVE','BookShop']) {
+        await search.fill(query)
+        assert.deepEqual(await page.locator('.item:visible b').allTextContents(),['bookshop'])
+      }
+      await search.fill('空结果')
+      await page.getByText(/没有匹配的项目/).waitFor()
+      assert.equal(await page.locator('.item:visible').count(),0)
+      await search.fill('预约')
+      make('library')
+      await page.locator('#item-library').waitFor()
+      assert.equal(await search.inputValue(),'预约')
+      assert.equal(await page.locator('#matches').textContent(),'找到 2 个项目')
+      assert.equal(await page.locator('.item:visible').count(),2)
+    } finally {await page.close()}
+  })
+})
+
+test('未安装 AI 也能用订单示例比较两种配色、复查修复版，离开后清空示例结果',async t=>{
+  if (!(await doctor()).chrome.ok) return t.skip('本机 Chrome 不可用')
+  const h=await home(0)
+  t.after(()=>h.close())
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:840},colorScheme:'dark'})
+    const posts:string[]=[]
+    page.on('request',r=>{ if (r.method()==='POST') posts.push(new URL(r.url()).pathname) })
+    page.setDefaultTimeout(30000)
+    await page.route('**/api/state',async route=>{
+      const response=await route.fetch(), data=await response.json()
+      for (const agent of data.agents) agent.ok=false
+      await route.fulfill({response,json:data})
+    })
+    try {
+      await page.goto(h.url)
+      await page.getByText(/没找到可用的 AI/).waitFor()
+      assert.equal(await page.locator('#agents button:enabled').count(),0)
+      await page.getByRole('button',{name:'体验订单页示例'}).press('Enter')
+      await page.getByRole('button',{name:'比较浅色和深色'}).press('Enter')
+      const summary=page.locator('#report h2').first()
+      assert.match(await summary.innerText(),/1 个不通过，1 个通过/)
+      const shots=page.locator('.demo-pair img')
+      assert.equal(await shots.count(),2)
+      const same=()=>shots.evaluateAll(imgs=>imgs[0].getAttribute('src')===imgs[1].getAttribute('src'))
+      assert.equal(await same(),false)
+      assert.match(await page.innerText('#report'),/缺少文字：确认支付/)
+      await page.locator('#report').getByRole('radio',{name:/390×844.*深色/}).press('ArrowLeft')
+      assert.equal(await same(),true)
+      await page.getByRole('button',{name:'复查修复版'}).press('Enter')
+      assert.match(await page.innerText('.check-delta'),/本次未检出[\s\S]*390×844 深色/)
+      assert.match(await summary.innerText(),/2 个通过/)
+      await page.locator('#report').getByRole('radio',{name:/390×844.*浅色/}).press('ArrowRight')
+      assert.equal(await same(),true)
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),320)
+      await page.getByRole('button',{name:'比较自己的文件'}).click()
+      assert.ok(await page.locator('#old').isVisible())
+      assert.equal(await page.locator('#report').textContent(),'')
+      assert.equal(await page.locator('#next').inputValue(),'')
+      assert.ok(await page.locator('#repeatBox').isHidden())
+      assert.deepEqual(posts,['/api/lab','/api/compare','/api/compare'])
+    } finally {await page.close()}
+  })
+})

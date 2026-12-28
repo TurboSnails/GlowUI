@@ -318,6 +318,12 @@ function pointed(notes: string, m: Measurement, locked: (s: string) => boolean):
   })
 }
 
+function briefDesign(c: Case): string | undefined {
+  if (c.source.kind !== 'brief') return
+  const file = storedPath(join(caseDir(c.id), 'DESIGN.md'))
+  return existsSync(file) ? readFileSync(file, 'utf8') : undefined
+}
+
 export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
   const c0 = loadCase(caseId), direction = findDirection(c0, o.direction), mode = o.mode ?? 'patch'
   if (mode === 'html' && (c0.source.kind === 'url' || o.parent || o.scope)) throw new Error('整页模式只支持静态基线的首次生成；URL、局部迭代请用 patch')
@@ -327,6 +333,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
   if (parent && !parent.changes.length) throw new Error('父版本没有属性补丁，不能在它上面迭代')
   const screen = o.screen ?? parent?.screen ?? c0.screen ?? 1, c: Case = { ...c0, screen }
   if (mode === 'html' && screen > 1) throw new Error('整页模式不分屏，请用 patch')
+  const design = o.design ?? briefDesign(c)
   const run = newRun(caseId, 'tune')
   Object.assign(run, { direction: direction.id, mode, concept: o.concept, notes: o.notes, scope: o.scope, parent: o.parent, generator: via, pairId: o.pairId, ...(screen > 1 ? { screen } : {}) })
   return stably(run, async (b) => {
@@ -346,12 +353,15 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
     const hidden = groupNodes(from.m, locked).filter((g) => !locked(g[0]!.selector) && !g.some((n) => onScreen(from.m, n))).flat().filter((n) => n.text).length
     const below: Finding[] = hidden ? [{ rule: 'below-fold', level: 'warn', message: `这一屏之外有 ${hidden} 段文字没有参与微调（整页约 ${screens(from.m)} 屏）。可用 --screen 指定第几屏` }] : []
     below.push(...base.doubts)
-    const req = tunePrompt({ mode, measurement: from.m, direction, locked, notes: o.notes && pointed(o.notes, from.m, locked), design: o.design, maxShift: c.check?.maxShift, ...(mode === 'html' ? { html: baselineHtml(c) } : {}) })
+    const source = mode === 'html' ? baselineHtml(c) : undefined
+    const req = tunePrompt({
+      mode, measurement: from.m, direction, locked, notes: o.notes && pointed(o.notes, from.m, locked),
+      design, maxShift: c.check?.maxShift, html: via === 'openui' ? '（见上方 HTML）' : source,
+    })
     const opt = { image, model: o.model, timeoutMs: o.timeoutMs }
     let upstream: string | null = null, res
-    if (via === 'openui') {
-      const source = baselineHtml(c)
-      const out = await viaOpenUI({ query: tunePrompt({ mode, measurement: from.m, direction, notes: o.notes, html: '（见上方 HTML）' }).prompt, html: source, imageDataUrl: `data:image/png;base64,${from.png.toString('base64')}`, exchange: (r) => ask(run, o.agent, r, opt) })
+    if (via === 'openui' && source !== undefined) {
+      const out = await viaOpenUI({ query: req.prompt, html: source, imageDataUrl: `data:image/png;base64,${from.png.toString('base64')}`, exchange: (r) => ask(run, o.agent, r, opt) })
       upstream = out.html
       res = out.result
     } else res = await ask(run, o.agent, req, opt)
@@ -850,8 +860,7 @@ export async function design(caseId: string, o: { agent: AgentId; model?: string
   const run = newRun(caseId, 'design')
   run.direction = o.concept
   run.notes = o.notes
-  const designMd = join(dir, 'DESIGN.md')
-  const req = designPrompt({ size, brief: readFileSync(join(dir, src.path), 'utf8'), design: existsSync(designMd) ? readFileSync(designMd, 'utf8') : undefined, concept: o.concept, notes: o.notes, hasImage: Boolean(src.reference), dark: c.colorScheme === 'dark' })
+  const req = designPrompt({ size, brief: readFileSync(join(dir, src.path), 'utf8'), design: briefDesign(c), concept: o.concept, notes: o.notes, hasImage: Boolean(src.reference), dark: c.colorScheme === 'dark' })
   const res = await ask(run, o.agent, req, { ...(src.reference ? { image: join(dir, src.reference) } : {}), model: o.model, timeoutMs: o.timeoutMs })
   if (!res.ok) return failed(run, res.failure!, res.error!)
   return withBrowser(async (b) => {

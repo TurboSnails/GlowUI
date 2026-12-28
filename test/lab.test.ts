@@ -204,12 +204,19 @@ test('确认前即可按初稿原文检查窄屏和无障碍，不改原结论�
 
 test('初稿、确认、微调、接着改、换尺寸和导出', async () => {
   const { id } = await post('create', brief), body = { id, agent: 'claude' }
+  const file = join(caseDir(id), 'DESIGN.md')
+  writeFileSync(file, '品牌色 #205F48')
   const { made } = await post('design', { ...body, concepts: ['按时间', '按状态'] })
+  for (const call of calls().slice(-2)) assert.match(call.text, /品牌色 #205F48/)
   assert.equal(made.length, 2)
   await post('accept', { id, run: made[1] })
   const first = (await post('tune', { ...body, directions: ['type'], screen: 1 })).made[0]
   assert.equal(loadRun(id, first).status, 'candidate')
+  assert.match(calls().at(-1).text, /品牌色 #205F48/)
+  writeFileSync(file, '品牌色 #215A47')
   const next = (await post('tune', { ...body, directions: ['type'], parent: first, notes: '标题更明显' })).made[0]
+  assert.match(calls().at(-1).text, /品牌色 #215A47/)
+  assert.doesNotMatch(calls().at(-1).text, /#205F48/)
   assert.equal(loadRun(id, next).parent, first)
   assert.match(calls().at(-1).text, /标题更明显/)
   await post('fit', { id, run: first, sizes: ['820x1180', '390x844'] })
@@ -374,6 +381,18 @@ test('整页改写不能静默缩短备注长度，差异带复查方法',async(
   const run=loadRun(id,made[0])
   assert.equal(run.status,'rejected')
   assert.ok(run.findings.some(f=>f.rule==='field-length' && f.level==='fail' && f.testHint?.includes('7 个英文字母')))
+})
+
+test('确认初稿后直接重写和 OpenUI 都收到案例规范', async () => {
+  const { id } = await post('create', brief), body = { id, agent: 'claude' }
+  const { made } = await post('design', body)
+  await post('accept', { id, run: made[0] })
+  writeFileSync(join(caseDir(id), 'DESIGN.md'), '正文使用思源黑体')
+  const start = calls().length
+  await post('tune', { ...body, directions: ['type'], mode: 'html', via: 'direct,openui' })
+  const requests = calls().slice(start)
+  assert.equal(requests.length, 2)
+  for (const call of requests) assert.match(call.text, /正文使用思源黑体/)
 })
 
 test('静态网页第一次整页重写时可同时出两版，使用同一个 AI', async () => {
@@ -1813,7 +1832,7 @@ test('移动后的链接仍检出，手机端用键盘跳到新序号对应的�
 
 test('比较网页可用键盘选深色，复查沿用记录配色，切换为 PNG 后不传网页偏好',async()=>{
   const {withBrowser}=await import('../src/browser.ts')
-  const html=readFileSync('test/fixtures/night-checkout.html','utf8')
+  const html=readFileSync('examples/night-checkout.html','utf8')
   const file=(data:string)=>({name:'订单.html',mimeType:'text/html',buffer:Buffer.from(data)})
   await withBrowser(async browser=>{
     const page=await browser.newPage({viewport:{width:320,height:800},colorScheme:'light'})
@@ -1850,7 +1869,7 @@ test('比较网页可用键盘选深色，复查沿用记录配色，切换为 P
 
 test('同时查浅色和深色，按问题跳到正确的截图，复查同尺寸两种配色的新增和未检出',async()=>{
   const {withBrowser}=await import('../src/browser.ts')
-  const html=readFileSync('test/fixtures/night-checkout.html','utf8')
+  const html=readFileSync('examples/night-checkout.html','utf8')
   const fixed=html.replace('display: none','display: block')
   const file=(data:string)=>({name:'订单.html',mimeType:'text/html',buffer:Buffer.from(data)})
   await withBrowser(async browser=>{

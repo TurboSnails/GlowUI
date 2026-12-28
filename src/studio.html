@@ -6,29 +6,32 @@
 <link rel="icon" href="data:,">
 <title>GlowUI 项目优化</title>
 <style>
-:root{
-  --bg:#e9eaec;--panel:#fbfbfc;--line:#d5d7dc;--text:#1d2026;--muted:#5d636e;--hover:#eff0f3;
-  --accent:#b4421c;--accent-ink:#fff;--bad:#a8221b;--ok:#1d6b45;
-  color-scheme:light dark;font:14px/1.6 "PingFang SC","Noto Sans SC",system-ui,sans-serif;
-}
-@media (prefers-color-scheme:dark){:root{--bg:#141519;--panel:#1d1f24;--line:#34373f;--text:#eceef2;--muted:#a0a6b2;--hover:#292c33;--accent:#f08a5d;--accent-ink:#1a0f0a;--bad:#ff9188;--ok:#7fd1a5}}
-*{box-sizing:border-box}
+/* workbench */
 body{margin:0;height:100dvh;display:grid;grid-template:auto auto 1fr/1fr 400px;background:var(--bg);color:var(--text)}
 h1,h2,h3,p,ul,ol,fieldset,dl,dd{margin:0;padding:0;border:0}
-button,textarea,input,select{font:inherit;color:inherit}
 .read-size{display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin-bottom:6px}
 .read-size select{background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 9px;min-height:36px;max-width:100%}
 .read-scheme+.note{margin-bottom:10px}
-button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:6px;min-height:34px;padding:4px 14px}
-button:hover{background:var(--hover)}
-button:disabled{opacity:.5;cursor:not-allowed}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-[hidden]{display:none!important}
-.top{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
-.top h1{font-size:15px;font-weight:600}
-.top small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
-.top a{color:var(--text)}
 .shots{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px;margin-top:12px}
+.page-pick .filters{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:16px}
+.page-pick input[type=search],.page-pick select{font:inherit;min-width:0;min-height:38px;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+.page-pick input[type=search]{flex:1 1 175px}
+.page-pick .primary-page{display:flex;align-items:center;gap:10px;margin-top:12px;font-weight:600}
+.page-pick select{flex:1;max-width:400px;font-weight:400}
+.page-pick .no-pics .blank{display:none}
+.no-pics .shot{padding:7px 36px 12px 2px}
+.shot[aria-pressed=true]{background:var(--hover)}
+.shot img{margin-top:0}
+.page-pick .empty{margin-top:12px}
+.page-pick .filters [aria-pressed=true]{background:var(--text);color:var(--panel)}
+.page-pick .grow{min-width:0;flex-basis:170px}
+aside.wide h2{font-size:18px}
+@media(max-width:520px){
+ .page-pick .shots{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .page-pick .no-pics{grid-template-columns:1fr}
+ .page-pick .shot{min-width:0}
+ .page-pick .filters input{flex-basis:100%}
+}
 .shot{position:relative;display:flex;flex-direction:column;align-items:stretch;text-align:left;padding:0 0 8px;overflow:hidden}
 .shot img,.shot .blank{width:100%;aspect-ratio:16/10;object-fit:cover;object-position:top;background:var(--hover);border-bottom:1px solid var(--line)}
 .shot .blank{display:grid;place-items:center;color:var(--muted);font-size:12px}
@@ -178,7 +181,7 @@ aside ul{padding-left:18px}
 </style>
 </head>
 <body>
-<header class="top"><a id="home" hidden>← 全部项目</a><div><h1 id="title">读取中</h1><small id="sub"></small></div><ol class="steps" id="steps"></ol>
+<header class="top"><a id="home" hidden><!-- app mark -->全部项目</a><div><h1 id="title">读取中</h1><small id="sub"></small></div><ol class="steps" id="steps"></ol>
 <label class="check"><input type="checkbox" id="notify">完成时通知我</label><span id="notice" class="note" role="status"></span></header>
 <div class="bar" id="bar" role="status" hidden></div>
 <main class="work" id="work"><div class="tools" id="tools"></div><div class="stage" id="stage" tabindex="0" role="region" aria-label="页面画面"></div></main>
@@ -451,6 +454,81 @@ function review(d, at) {
   return el('section', {}, el('h2', {}, r?.name ?? page().path), r && el('p', {}, page().approved === r.id ? '已通过' : '其他方案'), r?.findings.map((f) => el('p', { className: 'finding' }, f.message, locateIssue(f, () => img(f.locations?.[0]?.source==='previous' ? 'before' : 'after', r.id, '').src))),
     r?.changes.map((c,i) => changeRow(r,c,i)))
 }
+// 筛选只改变可见范围，选中的路径按提交顺序保存。添加更多页面时沿用原主页面。
+function pageChoices(d,f,found,add) {
+  const extra=f.pages.filter(path=>!found.some(item=>item.path===path)).map(path=>({name:path,path}))
+  const items=[...found,...extra]
+  const picker=el('section',{className:'page-pick'},el('h2',{},'1. 选要优化的页面'))
+  const manual=el('input',{type:'text',className:'grow',value:f.more,'aria-label':'手动添加页面',placeholder:'输入页面路径，例如 /orders/123',
+    oninput:e=>{ f.more=e.target.value },onkeydown:e=>{ if (e.key==='Enter' && !e.isComposing) append() }})
+  function append() {
+    if (!f.more.trim()) return manual.focus()
+    add()
+    f.query=''
+    render()
+    document.querySelector('.page-pick .grow').focus()
+  }
+  if (items.length) {
+    const summary=el('span',{className:'note',role:'status'})
+    const search=el('input',{type:'search',value:f.query ?? '',placeholder:'搜索页面名称或路径','aria-label':'搜索页面',oninput:e=>{
+      f.query=e.target.value
+      update()
+    }})
+    const selected=el('button',{type:'button',onclick:()=>{ f.selectedOnly=!f.selectedOnly; update() }},'只看已选')
+    const main=el('select',{onchange:()=>{
+      f.pages=[main.value,...f.pages.filter(path=>path!==main.value)]
+      update()
+    }})
+    const primary=el('label',{className:'primary-page'},'主页面',main)
+    const grid=el('div',{className:'shots'+(!items.some(item=>item.shot)?' no-pics':'')})
+    const empty=el('p',{className:'note empty'},'没有匹配的页面。可以调整筛选，或在下方添加路径。')
+    const cards=items.map(item=>{
+      const order=el('i',{})
+      const card=el('button',{type:'button',className:'shot',title:item.path,onclick:()=>{
+        const at=f.pages.indexOf(item.path)
+        if (at<0) f.pages.push(item.path)
+        else f.pages.splice(at,1)
+        update(true)
+        if (card.hidden) (cards.find(c=>!c.card.hidden)?.card ?? search).focus()
+      }},
+        item.shot?el('img',{src:'/img?found='+item.i+'&t='+S.stamp,alt:''}):
+          el('span',{className:'blank'},item.i===undefined?'手动添加':d.busy?'拍图中':'没有预览'),
+        el('b',{},item.name),item.name!==item.path && el('small',{},item.path),order)
+      grid.append(card)
+      return {card,order,item}
+    })
+    function update(selectionChanged=false) {
+      const query=search.value.trim().toLowerCase()
+      if (!f.pages.length) f.selectedOnly=false
+      selected.disabled=!f.pages.length
+      selected.setAttribute('aria-pressed',String(Boolean(f.selectedOnly)))
+      let visible=0
+      for (const {card,order,item} of cards) {
+        const index=f.pages.indexOf(item.path)
+        card.setAttribute('aria-pressed',String(index>=0))
+        order.hidden=index<0
+        order.textContent=index<0?'':String(index+1)
+        card.hidden=(f.selectedOnly && index<0) || ![item.name,item.path].some(s=>s.toLowerCase().includes(query))
+        if (!card.hidden) visible++
+      }
+      empty.hidden=visible>0
+      grid.hidden=!visible
+      summary.textContent='已选 '+f.pages.length+' 页 · 显示 '+visible+' / '+items.length+' 页'
+      primary.hidden=S.morePages || f.pages.length<2
+      // 仅在增减页面时重建选项。更换主页面只改提交顺序，保持键盘浏览顺序稳定。
+      if (selectionChanged && !primary.hidden) {
+        main.replaceChildren(...items.filter(item=>f.pages.includes(item.path)).map(({name,path})=>
+          el('option',{value:path},name && name!==path?name+'　'+path:path)))
+        main.value=f.pages[0]
+      }
+    }
+    update(true)
+    picker.append(el('p',{className:'note'},S.morePages?'新页面沿用已有设计风格。':'第一个选中的页面用来确定设计风格。选中多个页面后可以更换主页面。'),
+      el('div',{className:'filters'},search,selected,summary),primary,grid,empty)
+  } else picker.append(el('p',{className:'note'},d.busy?'正在启动项目并查找页面，可以先往下写要求。':'没有找到页面，可以在下面手动填写。'))
+  picker.append(el('div',{className:'row'},manual,el('button',{type:'button',onclick:append},'添加')))
+  return picker
+}
 function side() {
   const d = S.d, at = step(), out = [], btn = (text, onclick, cls = '') => el('button', { className: cls, onclick, disabled: Boolean(d.busy) }, text)
   const msg = S.msg && el('p', { className: 'msg', role: 'alert' }, S.msg)
@@ -459,15 +537,14 @@ function side() {
   if (S.preview != null) out.push(review(d, at))
   else if (at === 0) {
     const f = (S.form ??= { want: d.want, pages: S.morePages ? [] : d.pages.map((p) => p.path), more: '', url: d.givenUrl ?? '', command: d.command ?? '' })
-    const found = (d.found ?? []).map((x, i) => ({ ...x, i })).filter((x) => !S.morePages || !d.pages.some((p) => p.path === x.path)), own = f.pages.filter((x) => !found.some((y) => y.path === x)), again = () => { render() }
-    const flip = (path) => { f.pages = f.pages.includes(path) ? f.pages.filter((x) => x !== path) : [...f.pages, path]; again() }
-    const add = () => { f.pages = [...new Set([...f.pages, ...f.more.split(/[\s,，、]+/).filter(Boolean)])]; f.more = '' }
-    const card = (x, i) => { const n = f.pages.indexOf(x.path); return el('button', { type: 'button', className: 'shot', 'aria-pressed': String(n >= 0), onclick: () => flip(x.path) },
-      x.shot ? el('img', { src: `/img?found=${i}&t=${S.stamp}`, alt: '' }) : el('span', { className: 'blank' }, i === undefined ? '手动添加' : d.busy ? '拍图中' : '没有预览'), el('b', {}, x.name), el('small', {}, x.path), n >= 0 && el('i', {}, n + 1)) }
-    out.push(el('section', {}, el('h2', {}, '1. 选要优化的页面'),
-      el('p', { className: 'note' }, found.length ? '点一下选中，再点一下取消。先选的那个用来定风格，其他页面会跟着它走。' : d.busy ? '正在启动你的项目并找出里面的页面，大约半分钟。可以先往下写要求。' : '没有找到页面，可以在下面手动填写。'),
-      (found.length || own.length) > 0 && el('div', { className: 'shots' }, found.map((x) => card(x, x.i)), own.map((path) => card({ path, name: path }))),
-      el('div', { className: 'row' }, el('input', { type: 'text', className: 'grow', value: f.more, 'aria-label': '手动添加页面', placeholder: '没列出来的页面，写网址里域名后面的部分，例如 /orders/123', oninput: (e) => (f.more = e.target.value), onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) { add(); again() } } }), el('button', { onclick: () => { add(); again() } }, '添加'))))
+    const found=(d.found ?? []).map((x,i)=>({...x,i})).filter(x=>!S.morePages || !d.pages.some(p=>p.path===x.path))
+    const again=()=>render()
+    const add=()=>{
+      const paths=f.more.split(/[\s,，、]+/).filter(Boolean).map(x=>x.startsWith('/') || /^https?:\/\//.test(x)?x:'/'+x)
+      f.pages=[...new Set([...f.pages,...paths])]
+      f.more=''
+    }
+    out.push(pageChoices(d,f,found,add))
     const start = async () => {
       add()
       if (await post('describe', { want: f.want, pages: f.pages, more: Boolean(S.morePages) })) {
@@ -877,7 +954,7 @@ async function poll() {
     if (before === S.d && JSON.stringify(d) !== S.sig) {
       announce(d)
       // 输入法组词期间保留原输入框，离开后再更新两侧内容。
-      if (document.activeElement?.matches('textarea,input[type=text],input[type=range]') || $('stage').querySelector('form')) {
+      if (document.activeElement?.matches('textarea,input[type=text],input[type=search],input[type=range]') || $('stage').querySelector('form')) {
         S.d = d; progress()
       } else update(d)
     }

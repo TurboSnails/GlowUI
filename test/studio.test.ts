@@ -960,3 +960,60 @@ test('同一结构位置换了内容不能沿用指定色结论，文字标记�
     } finally {await tab.close()}
   })
 })
+
+test('多页选择可以筛选和更换主页面，手动路径与已选页面一起按顺序提交',async t=>{
+  const p=P.createProject('https://orders.example',{id:'pick-pages',agent:'claude',viewport})
+  p.found=[
+    {path:'/',name:'首页'},{path:'/orders',name:'我的订单'},
+    {path:'/cart',name:'提交订单'},{path:'/pay',name:'确认支付'}
+  ]
+  P.saveProject(p)
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  await withBrowser(async browser=>{
+    const tab=await browser.newPage({viewport:{width:320,height:810},colorScheme:'dark'})
+    tab.setDefaultTimeout(12000)
+    try {
+      await tab.goto(s.url)
+      const query=tab.getByRole('searchbox',{name:'搜索页面'})
+      const card=(name:string)=>tab.locator('.shot').filter({hasText:name})
+      const primary=tab.getByRole('combobox',{name:'主页面'})
+      const picked=tab.getByRole('button',{name:'只看已选'})
+      const notes=tab.getByLabel('哪里不满意')
+      await notes.fill('让订单金额更突出')
+      await query.fill('订单')
+      assert.equal(await tab.locator('.shot:visible').count(),2)
+      await card('我的订单').press('Space')
+      assert.ok(await card('我的订单').evaluate(e=>document.activeElement===e))
+      await card('提交订单').click()
+      assert.equal(await primary.inputValue(),'/orders')
+      await query.fill('/PAY')
+      await card('确认支付').click()
+      const order=await primary.locator('option').allTextContents()
+      await primary.focus()
+      for (const path of ['/cart','/pay','/cart']) {
+        await primary.selectOption(path)
+        assert.equal(await primary.inputValue(),path)
+        assert.ok(await primary.evaluate(e=>e===document.activeElement))
+        assert.deepEqual(await primary.locator('option').allTextContents(),order)
+      }
+      await query.fill('')
+      await picked.click()
+      assert.ok(await card('首页').isHidden())
+      assert.equal(await card('提交订单').locator('i').innerText(),'1')
+      await card('我的订单').click()
+      assert.ok(await card('我的订单').isHidden())
+      const manual=tab.getByLabel('手动添加页面')
+      await manual.fill('shipping，/pay')
+      await manual.press('Enter')
+      assert.equal(await notes.inputValue(),'让订单金额更突出')
+      assert.equal(await tab.locator('.shot:visible').count(),3)
+      assert.equal(await primary.inputValue(),'/cart')
+      assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),320)
+      await tab.route('**/api/describe',route=>route.fulfill({status:400,json:{error:'测试到此结束'}}))
+      const request=tab.waitForRequest(r=>r.url()===s.url+'api/describe')
+      await tab.getByRole('button',{name:'开始',exact:true}).click()
+      assert.deepEqual((await request).postDataJSON(),{want:'让订单金额更突出',pages:['/cart','/pay','/shipping'],more:false})
+    } finally {await tab.close()}
+  })
+})

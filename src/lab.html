@@ -6,25 +6,9 @@
 <link rel="icon" href="data:,">
 <title>GlowUI 单页工具</title>
 <style>
-:root{
-  --bg:#e9eaec;--panel:#fbfbfc;--line:#d5d7dc;--text:#1d2026;--muted:#5d636e;--hover:#eff0f3;
-  --accent:#b4421c;--accent-ink:#fff;--bad:#a8221b;--ok:#1d6b45;
-  color-scheme:light dark;font:14px/1.6 "PingFang SC","Noto Sans SC",system-ui,sans-serif;
-}
-@media (prefers-color-scheme:dark){:root{--bg:#141519;--panel:#1d1f24;--line:#34373f;--text:#eceef2;--muted:#a0a6b2;--hover:#292c33;--accent:#f08a5d;--accent-ink:#1a0f0a;--bad:#ff9188;--ok:#7fd1a5}}
-*{box-sizing:border-box}
+/* workbench */
 body{margin:0;height:100dvh;display:grid;grid-template:auto auto 1fr/242px minmax(0,1fr);background:var(--bg);color:var(--text)}
 h1,h2,h3,p,ul,ol,fieldset,dl,dd{margin:0;padding:0;border:0}
-button,textarea,input,select{font:inherit;color:inherit}
-button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:6px;min-height:34px;padding:4px 14px}
-button:hover{background:var(--hover)}
-button:disabled{opacity:.5;cursor:not-allowed}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-[hidden]{display:none!important}
-.top{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 24px;align-items:center;padding:10px 20px;background:var(--panel);border-bottom:1px solid var(--line)}
-.top h1{font-size:15px;font-weight:600}
-.top small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
-.top a{color:var(--text)}
 .bar{grid-column:1/-1;padding:8px 20px;border-bottom:1px solid var(--line);background:var(--panel);white-space:pre-wrap;overflow-wrap:anywhere;max-height:30vh;overflow:auto}
 .bar.bad{color:var(--bad)}
 .bar button{margin-left:12px}
@@ -59,11 +43,25 @@ nav{background:var(--panel);border-right:1px solid var(--line);padding:16px}
 nav button{width:100%;text-align:left;margin-bottom:8px}
 nav small,.cards small{display:block;color:var(--muted)}
 nav h2{margin-top:18px}
+body:has(#compare:not([hidden])) .top label{display:none}
+nav #add[aria-pressed=false]{background:var(--panel);border-color:var(--line);color:var(--text);font-weight:500}
+nav #add[aria-pressed=false]:hover{background:var(--hover)}
+nav #compareBtn[aria-pressed=true]{background:var(--accent);color:var(--accent-ink);font-weight:600}
 button[aria-pressed=true]{border-color:var(--accent);box-shadow:0 0 0 1px var(--accent)}
 section{padding:20px;background:var(--panel);border-radius:10px;border:1px solid var(--line);margin-bottom:16px}
 main>div{max-width:1080px;margin:auto}
 /* comparison sizes */
 #new,#compare{max-width:760px}
+#demo h2{font-size:22px;margin:0 0 12px}
+#demo p{max-width:38em}
+#demo .note{margin-top:8px}
+.demo-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:600px;margin:12px auto}
+.demo-pair figure{margin:0}
+.demo-pair figcaption{font-size:13px;text-align:center;margin-bottom:6px}
+.demo-pair img{display:block;width:100%;max-height:none;aspect-ratio:390/430;object-fit:cover;object-position:top;border-radius:8px;outline:1px solid var(--line)}
+#demo:not([hidden]):has(~ #report:not(:empty)) .note{display:none}
+#demo:not([hidden])~#report .check-summary{margin:0}
+#demo:not([hidden])~#report .check-summary h2{margin:0}
 #compareAssets{margin-top:14px}
 #compareAssets summary{font-weight:600}
 #compareAssets summary small{font-size:13px;color:var(--muted);font-weight:400;margin-left:8px}
@@ -242,7 +240,7 @@ input[type=range]{flex:1}
 </style>
 </head>
 <body>
-<header class="top"><a id="home" hidden>← 回首页</a><h1>GlowUI 单页工具</h1>
+<header class="top"><a id="home" hidden><!-- app mark -->回首页</a><h1>GlowUI 单页工具</h1>
 <label>使用哪个 AI <select id="agent"><option value="">请先选择</option></select></label></header>
 <div class="bar" id="bar" role="status"><span id="status">正在读取记录</span><button id="stop" hidden>停止</button><button id="retry" hidden>重试</button><span class="note" id="retryCost" hidden>消耗 AI 额度</span></div>
 <nav aria-label="记录和工具">
@@ -302,7 +300,15 @@ input[type=range]{flex:1}
 </section>
 </div>
 <div id="compare" hidden>
-<section><h2>比较两个文件</h2>
+<section>
+<div id="demo" hidden>
+  <h2>订单页示例</h2>
+  <p id="demoText">这次改版后，有用户找不到“确认支付”。在同一台手机上分别检查浅色和深色，看看问题出在哪一版。</p>
+  <p class="note">使用内置的两份 HTML，按 390 × 844 像素实测。无需提供文件或使用 AI。</p>
+  <div class="row"><button class="primary" id="runDemo">比较浅色和深色</button><button id="exitDemo">比较自己的文件</button></div>
+</div>
+<div id="setupCompare">
+<h2>比较两个文件</h2>
 <p class="note">选两张 PNG 图或两个 HTML 文件。只有截图时只能看像素差异，文字和结构要自己确认。</p>
 <p class="note">用 Roborazzi 时，每一侧一起选两个同名文件，例如 shop.uitree.json 和 shop.png。</p>
 <form id="check">
@@ -353,6 +359,7 @@ input[type=range]{flex:1}
 </div>
 </form>
 <input hidden type="file" accept=".json,.html,.htm,application/json,text/html" id="recordFile" aria-label="选择复查记录">
+</div>
 <div id="report" role="status"></div>
 </section>
 </div>
@@ -481,6 +488,7 @@ let id, c, r, mode = 'new', kind = 'html', view = 'after', pending = false, busy
 let listSig, agentsSig, resultSig, retry, elements = [], selectedRun, jump
 
 function status() {
+  $('runDemo').disabled=$('exitDemo').disabled=!!(pending || busy)
   for (const id of ['repeatCheck','forgetCheck','importCheck']) $(id).disabled=!!(pending || busy)
   if ($('extendTabs')) $('extendTabs').disabled=!!(pending || busy)
   for (const control of document.querySelectorAll('.read-options input,.read-options select,.reading .read-head button')) control.disabled=!!(pending || busy)
@@ -924,12 +932,20 @@ function comparisonResult(data) {
     return
   }
   const results=data.results, paired=data.colorScheme==='both'
-  const header=el('div',{className:'row check-summary'},el('h2',{},(paired?'':schemeLabel(data.colorScheme)+' · ')+data.summary),view?.download)
+  const demo=!$('demo').hidden
+  const header=el('div',{className:'row check-summary'},el('h2',{},(paired?'':schemeLabel(data.colorScheme)+' · ')+data.summary),demo?null:view?.download)
   const widths=el('div',{className:'compare-widths',role:'radiogroup','aria-label':paired?'选择检查尺寸和配色':'选择检查尺寸'})
   const selected=el('div',{})
+  const sample=el('div',{className:'demo-pair'})
   const widest=Math.max(...results.map(r=>parseInt(r.size,10)))
   const panels=[]
   const choose=i=>{
+    if (demo && view) {
+      const panel=view.at(i)
+      const shot=(label,src)=>el('figure',{},el('figcaption',{},label),
+        el('img',{src,alt:results[i].caption+' '+label+'订单摘要'}))
+      sample.replaceChildren(shot('改前',panel.before()),shot(data.delta?'修复版':'改后',panel.source()))
+    }
     panels[i] ??= content(results[i],i)
     selected.replaceChildren(panels[i])
   }
@@ -952,12 +968,14 @@ function comparisonResult(data) {
     heading.scrollIntoView({block:'start'})
   }
   area.append(header)
+  if (demo) area.append(widths,sample)
   if(data.note) area.append(el('p',{className:'note'},data.note))
   if(data.delta) area.append(recheckView(data.delta,results,view,jump))
-  if(data.recheck) area.append(revisionAction(data.recheck,share))
+  if(!demo && data.recheck) area.append(revisionAction(data.recheck,share))
   if(results.length>1 && data.groups.length) area.append(issueIndex(data,view,jump))
-  if (results.length>1) area.append(widths)
+  if (!demo && results.length>1) area.append(widths)
   area.append(selected)
+  if (demo) area.append(el('div',{className:'revision-action'},view.download,share))
   choose(data.selected)
 }
 $('tabLimit').oninput = () => { $('tabPreview').disabled = !$('tabLimit').valueAsNumber }
@@ -1017,8 +1035,37 @@ function runComparison(against,extend=false) {
     }
   })
 }
+function exitDemo() {
+  show('demo',false)
+  show('setupCompare',true)
+  clearComparison()
+  saveComparison()
+  history.replaceState(null,'',location.pathname)
+}
+$('exitDemo').onclick=()=>{
+  exitDemo()
+  $('old').focus()
+}
+$('runDemo').onclick=()=>{
+  const against=previousCheck
+  act('compare',{example:true,against},data=>{
+    clearComparison()
+    saveComparison(against?undefined:data.recheck)
+    comparisonResult(data)
+    put('demoText',against ?
+      '修复版已恢复“确认支付”。查看复查结果，确认两种配色下的变化。' :
+      '切换浅色和深色，看看哪一版少了“确认支付”。再复查修复版。')
+    put('runDemo',against?'重新比较示例':'复查修复版')
+    const target=$('report').querySelector('h2')
+    target.tabIndex=-1
+    target.focus({preventScroll:true})
+    document.querySelector('main').scrollTop=0
+    if (matchMedia('(max-width:760px)').matches) $('demo').scrollIntoView({block:'start'})
+  })
+}
 function switchTo(next, target) {
-  if (mode === 'compare' && next !== mode) {clearComparison(); saveComparison()}
+  if (mode==='compare' && !$('demo').hidden) exitDemo()
+  else if (mode === 'compare' && next !== mode) { clearComparison(); saveComparison() }
   mode = next; id = target; c = r = retry = undefined; notice = ''; resultSig = ''
   picks.clear()
   for (const part of ['new','compare','workspace']) show(part, mode === part)
@@ -1567,6 +1614,14 @@ async function poll() {
   try { await refresh() } catch (e) { error(e) }
   setTimeout(poll, 1500)
 }
+// 首页直达指定工具。只切换面板，不自动上传或启动检查。
+const launchTool=new URLSearchParams(location.search).get('tool')
+if (launchTool==='example') {
+  switchTo('compare')
+  show('setupCompare',false)
+  show('demo',true)
+} else if (launchTool==='compare') switchTo('compare')
+else if (['html','url','image','brief'].includes(launchTool)) selectKind(launchTool)
 poll()
 </script>
 </body>

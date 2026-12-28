@@ -218,7 +218,7 @@ test('跨尺寸汇总按规则和完整尺寸计数，优先展示失败项并�
 test('深色偏好驱动 HTML 截图、键盘和容器断点，复查不因省略 --dark 漏掉支付入口',t=>{
   const {a,b,out,clean}=files()
   t.after(clean)
-  const html=readFileSync('test/fixtures/night-checkout.html','utf8')
+  const html=readFileSync('examples/night-checkout.html','utf8')
   writeFileSync(a,html.replace('display: none','display: block'))
   writeFileSync(b,html)
   const args=[a,b,'--size','390x680','--json']
@@ -253,7 +253,7 @@ test('深色偏好驱动 HTML 截图、键盘和容器断点，复查不因省�
 test('两种配色在相同断点成对实测，离线报告按配色定位，复查区分同一链接换到另一种配色',async t=>{
   const {a,b,out,clean}=files()
   t.after(clean)
-  const html=readFileSync('test/fixtures/night-checkout.html','utf8')
+  const html=readFileSync('examples/night-checkout.html','utf8')
   writeFileSync(a,html.replace('display: none','display: block'))
   writeFileSync(b,html)
   const first=cli(a,b,'--both-schemes','--size','390x844','--breakpoints','--tabs','0','--visual',out,'--json')

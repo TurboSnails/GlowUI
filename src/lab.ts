@@ -149,6 +149,14 @@ function comparison(root: string, side: string, input: any, assets:unknown) {
   }
   return file
 }
+// 示例和命令行教程使用同一份 HTML，走和用户文件相同的比较、复查和临时文件清理流程。
+function checkoutExample(against:unknown) {
+  const source=readFileSync(new URL('../examples/night-checkout.html',import.meta.url),'utf8')
+  const before={name:'checkout.html',data:source.replace('display: none','display: block')}
+  const after=against===undefined ? {name:'checkout.html',data:source} : before
+  return {before,after,visual:true,...(against===undefined?{sizes:['390x844'],bothSchemes:true}:{against})}
+}
+
 function comparisonFile(dir: string, side: string, input: any) {
   const list = Array.isArray(input) ? input : [input]
   if (list.length === 1 && !/\.uitree\.json$/i.test(filename(list[0]))) return upload(dir, side, list[0], 'compare')
@@ -399,7 +407,8 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       const allow=values(lines(b.allow ?? [], '允许变化的部分'))
       return {recheck:verifiedRecord(b.against,b.html,allow)}
     },
-    compare: (b: any) => work('正在比较', () => temporary(async (dir) => {
+    compare: (input: any) => work('正在比较', () => temporary(async (dir) => {
+      const b=input.example===true?checkoutExample(input.against):input
       const before = comparison(dir, 'before', b.before, b.beforeAssets), after = comparison(dir, 'after', b.after, b.afterAssets)
       if (extname(before) !== extname(after)) return fail('请选两张 PNG 图、两个 HTML 文件，或两组界面文件和截图')
       const embed=b.embedRecheck===true

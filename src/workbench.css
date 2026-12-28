@@ -1,0 +1,24 @@
+:root{
+  --bg:#f2f4f7;--panel:#fff;--line:#d6dce3;--text:#192532;--muted:#536475;--hover:#eaf0f5;
+  --accent:#b4421c;--accent-ink:#fff;--bad:#aa261e;--ok:#12674e;
+  color-scheme:light dark;font:14px/1.6 "PingFang SC","Noto Sans SC",system-ui,sans-serif;
+}
+@media(prefers-color-scheme:dark){
+  :root{--bg:#14181e;--panel:#1e242d;--line:#3b4553;--text:#f0f3f7;--muted:#adbbcb;--hover:#2a3440;
+    --accent:#ff9970;--accent-ink:#231511;--bad:#ff9a92;--ok:#7fdab5}
+}
+*{box-sizing:border-box}
+button,textarea,input,select{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:7px;min-height:36px;padding:4px 14px}
+button:hover{background:var(--hover)}
+button:disabled{opacity:.55;cursor:not-allowed}
+:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
+[hidden]{display:none!important}
+.top,.masthead{background:var(--panel);border-bottom:1px solid var(--line)}
+.brand-mark{display:block;flex:none;width:32px;height:32px}
+.top a#home{display:inline-flex;align-items:center;gap:7px;min-height:36px;color:var(--muted);text-decoration:none;font-weight:500}
+.top a#home:hover{color:var(--accent);text-decoration:underline;text-underline-offset:4px}
+.top{grid-column:1/-1;display:flex;flex-wrap:wrap;gap:8px 20px;align-items:center;padding:10px 20px}
+.top h1{font-size:15px;font-weight:600}
+.top small{color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.top a{color:var(--text)}

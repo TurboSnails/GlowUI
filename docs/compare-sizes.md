@@ -48,7 +48,9 @@ node src/cli.ts check "$dir/before.html" "$dir/after.html" --size 390x844,1440x9
 
 ## 深色窄屏少了确认支付
 
-[订单页样例](../test/fixtures/night-checkout.html)有一条写错的深色样式。只要订单卡片宽度不超过 360 像素，支付链接就会被隐藏。卡片两侧各留 24 像素，因此视口宽度从 408 到 409 像素时，链接重新出现。单看浅色页面或宽屏页面都看不出问题。
+在首页点[体验订单页示例](getting-started.md#先试一次比较和复查)，可直接运行下面的手机尺寸比较和复查，无需创建文件。
+
+[订单页样例](../examples/night-checkout.html)有一条写错的深色样式。只要订单卡片宽度不超过 360 像素，支付链接就会被隐藏。卡片两侧各留 24 像素，因此视口宽度从 408 到 409 像素时，链接重新出现。单看浅色页面或宽屏页面都看不出问题。
 
 ![在浅色浏览器中打开深色对照报告，390 像素宽时改前有确认支付，改后只剩金额](night-checkout.png)
 
@@ -58,7 +60,7 @@ node src/cli.ts check "$dir/before.html" "$dir/after.html" --size 390x844,1440x9
 
 ```sh
 dir=$(mktemp -d)
-sample=test/fixtures/night-checkout.html
+sample=examples/night-checkout.html
 sed 's/display: none/display: block/' "$sample" > "$dir/before.html"
 node src/cli.ts check "$dir/before.html" "$sample" --size 390x844
 node src/cli.ts check "$dir/before.html" "$sample" --size 390x844 --dark --breakpoints --visual "$dir/night.html" --json > "$dir/night.json"
@@ -83,7 +85,7 @@ node src/cli.ts check "$dir/before.html" "$dir/before.html" --against "$dir/nigh
 
 ```sh
 dir=$(mktemp -d)
-sample=test/fixtures/night-checkout.html
+sample=examples/night-checkout.html
 sed 's/display: none/display: block/' "$sample" > "$dir/before.html"
 sed 's|</style>|@media(prefers-color-scheme:light){@container receipt (max-width:360px){a{display:none}}}</style>|' "$dir/before.html" > "$dir/revision.html"
 node src/cli.ts check "$dir/before.html" "$sample" --size 390x844 --both-schemes --breakpoints --tabs 0 --visual "$dir/first.html" --json > "$dir/first.json"

@@ -55,7 +55,7 @@ node src/cli.ts check 原始.html 修订版.html --against glowui-recheck.json -
 
 ```sh
 dir=$(mktemp -d)
-sample=test/fixtures/night-checkout.html
+sample=examples/night-checkout.html
 sed '/@container receipt/d' "$sample" > "$dir/base.html"
 node src/cli.ts check "$dir/base.html" "$sample" --size 390x844 --both-schemes --tabs 0 --visual "$dir/first.html" --embed-recheck
 node src/cli.ts check "$dir/base.html" "$dir/base.html" --against "$dir/first.html" --visual "$dir/review.html"

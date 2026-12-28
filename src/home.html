@@ -6,113 +6,216 @@
 <link rel="icon" href="data:,">
 <title>GlowUI</title>
 <style>
-:root{
-  --bg:#e9eaec;--panel:#fbfbfc;--line:#d5d7dc;--text:#1d2026;--muted:#5d636e;--hover:#eff0f3;
-  --accent:#b4421c;--accent-ink:#fff;--bad:#a8221b;
-  color-scheme:light dark;font:14px/1.6 "PingFang SC","Noto Sans SC",system-ui,sans-serif;
-}
-@media (prefers-color-scheme:dark){:root{--bg:#141519;--panel:#1d1f24;--line:#34373f;--text:#eceef2;--muted:#a0a6b2;--hover:#292c33;--accent:#f08a5d;--accent-ink:#1a0f0a;--bad:#ff9188}}
-*{box-sizing:border-box}
+/* workbench */
 body{margin:0;background:var(--bg);color:var(--text)}
-h1,h2,p,ul,fieldset,legend{margin:0;padding:0;border:0}
-button,input,select{font:inherit;color:inherit}
-button{cursor:pointer;border:1px solid var(--line);background:var(--panel);border-radius:6px;min-height:36px;padding:4px 14px}
-button:hover{background:var(--hover)}
-button:disabled{opacity:.5;cursor:not-allowed}
-:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
-[hidden]{display:none!important}
-header{display:flex;flex-wrap:wrap;gap:8px 16px;align-items:center;padding:10px 24px;background:var(--panel);border-bottom:1px solid var(--line)}
-header h1{font-size:15px;font-weight:600;margin-right:auto}
-main{max-width:1040px;margin:0 auto;padding:32px 24px 64px}
-h2{font-size:18px;font-weight:600}
-.note{color:var(--muted);font-size:13px}
-.new{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:24px}
-.other{margin-top:16px}
-.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
-.pick{margin-top:14px}
-.pick button{min-height:42px;font-weight:600}
-input[type=text],input[type=number]{flex:1;min-width:0;min-height:42px;padding:8px 12px;border:1px solid var(--line);border-radius:6px;background:transparent}
-.pick input{min-width:min(100%,260px)}
-input[type=number]{width:96px}
-details,.more,.result,.recent{margin-top:14px}
-summary{cursor:pointer;font-weight:600;width:fit-content}
-.steps{display:grid;grid-template-columns:repeat(auto-fit,minmax(240px,1fr));gap:6px 28px;padding-left:20px;margin:0 0 20px}
-.result,.recent,.row,.item{overflow-wrap:anywhere}
-.result:not(:empty){padding:12px 14px;border-radius:6px;background:var(--hover)}
+h1,h2,p,fieldset,legend{margin:0;padding:0;border:0;min-width:0}
+main,.head{max-width:1160px;margin:0 auto;padding:0 clamp(16px,4vw,48px)}
+main{padding-block:clamp(20px,4vw,50px) 72px}
+.row,.head,.title,h1,.pick,.check,.actions,.seg,.more label{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.head{min-height:68px;padding-block:10px}
+h1{font:700 22px/1.1 "Avenir Next",system-ui,sans-serif;letter-spacing:-1px;gap:5px;margin-right:auto}
+h1 .brand-mark{height:40px;width:40px;margin-left:-4px}
+.head button,.quiet{border-color:transparent;background:transparent;color:var(--muted);padding-inline:10px}
+.head button:hover,.quiet:hover{background:var(--hover);color:var(--text)}
+.head a{color:var(--text);text-decoration:none;padding:7px 8px;font-weight:500}
+.head a:hover{text-decoration:underline;text-underline-offset:5px}
+h2{font-size:20px;line-height:1.35;font-weight:600}
+.new h2{font-size:clamp(23px,2.4vw,30px);letter-spacing:-.03em;margin-bottom:8px}
+.note,.meta{color:var(--muted);font-size:13px}
+.bad,.msg{color:var(--bad)}
+.msg,.result,.recent,.row,.item{overflow-wrap:anywhere}
+.msg:not(:empty){margin-top:8px}
+.new{background:var(--panel);border:1px solid var(--line);border-radius:16px;display:grid;grid-template-columns:1.25fr 1fr;grid-template-rows:1fr auto;box-shadow:0 3px 10px #182a4206}
+.source,.canvas,.actions{padding:clamp(22px,3vw,38px);min-width:0}
+.source{padding-bottom:22px}
+.source>p.note{font-size:14px;max-width:34em}
+.field,legend,.title label{font-weight:600}
+.field{display:block;margin:24px 0 8px}
+.pick{gap:8px}
+input[type=text],input[type=number],input[type=search]{min-width:0;min-height:44px;padding:8px 12px;border:1px solid color-mix(in srgb,var(--line),var(--muted) 35%);border-radius:8px;background:var(--panel);max-width:100%}
+input::placeholder{color:var(--muted);opacity:1}
+.pick input{flex:1;width:100%}
+.pick button,.primary,.shortcuts button{display:flex;align-items:center;justify-content:center;gap:8px;font-weight:600;min-height:44px}
+.icon{width:19px;height:19px;flex:none;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+summary{cursor:pointer;font-weight:500;color:var(--muted);width:fit-content;padding:6px 0}
+summary:hover,details[open]>summary{color:var(--text)}
+.result:not(:empty){margin-top:10px;padding:12px 14px;border-radius:8px;background:var(--hover)}
 .result button,.recent button{text-align:left;max-width:100%;overflow-wrap:anywhere}
-.result .row,.recent .row,.more,.tools{margin-top:8px}
-.bad{color:var(--bad)}
-.more label{display:flex;gap:8px;align-items:center}
-.more input[type=text]{max-width:320px}
-.env{padding-top:10px;border-top:1px solid var(--line);margin-top:20px}
+.result .row,.recent .row,.more,.result p+button{margin-top:8px}
+.recent{margin-top:4px}
+.more input[type=text]{flex:1}
+#designer{margin:20px 0 8px}
+legend{margin-bottom:8px}
+.seg{gap:6px}
+.seg button{flex:auto;padding:7px 12px;min-height:42px;font-weight:500}
+.seg button[aria-pressed=true]{background:var(--text);color:var(--panel);border-color:var(--text)}
+.seg button:disabled{font-size:13px}
+#agentHelp:not(:empty){margin-top:8px}
+.actions{padding-top:0;align-self:end;gap:16px}
+.primary{background:var(--accent);color:var(--accent-ink);border-color:transparent;padding-inline:26px}
+.primary:hover{background:var(--accent);filter:brightness(1.08)}
+#example{min-height:44px;font-weight:500}
+#folders{max-height:175px;overflow:auto;padding:4px}
+#folders button{overflow-wrap:anywhere;white-space:normal}
+#agentHelp:empty,#msg:empty,#wait:empty{display:none}
+#wait{min-width:0;overflow-wrap:anywhere}
+.canvas{display:flex;flex-direction:column;gap:16px;grid-area:1/2/3/3;border-left:1px solid var(--line)}
+.title{justify-content:space-between}
+.check{gap:6px;cursor:pointer;min-height:32px}
+.check input{margin:0;width:17px;height:17px;accent-color:var(--accent)}
+.canvas .title{gap:4px}
+.canvas .title b{font-size:16px;font-weight:600}
+.canvas .title label{font-weight:400}
+.drawing{background-color:color-mix(in srgb,var(--bg),var(--panel) 30%);background-image:radial-gradient(color-mix(in srgb,var(--line),var(--muted) 18%) .9px,transparent 1px);background-size:14px 14px;border-radius:10px;display:grid;place-items:center;height:210px;flex:1 0 190px;container-type:size;position:relative;overflow:hidden}
+.frame{--paper:white;--ink:#203848;--mark:#c6481f;--sky:#ffd5ae;--sea:#367878;--rock:#1b444e;
+  width:min(79cqw,calc(78cqh * var(--ratio)));aspect-ratio:var(--ratio);position:relative;background:var(--paper);border-radius:5px;outline:1px solid color-mix(in srgb,var(--muted),transparent 65%);box-shadow:0 7px 18px #2038481c;container-type:size}
+.frame.night{--paper:#172334;--ink:#e6ebf2;--mark:#ff9b77;--sky:#485888;--sea:#418791;--rock:#19414c}
+.frame:before,.frame:after{content:"";position:absolute;inset:-5px;background:linear-gradient(currentColor,currentColor) no-repeat;background-size:6px 6px;color:var(--accent)}
+.frame:before{background-position:left top}
+.frame:after{background-position:right bottom}
+.mock{position:absolute;inset:0;overflow:hidden;border-radius:inherit;display:grid;grid-template-rows:11% 51% auto;padding:5cqh 5cqw;gap:6cqh}
+.mock i,.mock b{display:block;background:var(--ink);border-radius:4px}
+.mock .menu{display:flex;justify-content:space-between;align-items:center}
+.menu i{width:22%;height:42%}
+.menu b{width:10%;height:75%;background:var(--mark)}
+.hero{display:grid;grid-template-columns:1fr 1fr;align-items:center;gap:8%}
+.lines{display:grid;align-content:center;gap:4cqh;height:100%}
+.lines i{height:5cqh}
+.lines i+i{height:3cqh;opacity:.45;width:72%}
+.lines b{width:37%;height:7cqh;background:var(--mark)}
+.scene{width:100%;height:100%;min-height:0;background:var(--sky);border-radius:3px}
+.tiles{display:flex;gap:4%}
+.tiles i{flex:1;opacity:.12;border-radius:3px}
+@container (aspect-ratio < 1){
+  .mock{grid-template-rows:7% 61% auto;gap:5cqh;padding:5cqh 9cqw}
+  .menu i{width:38%}.menu b{width:18%}
+  .hero{grid-template-columns:1fr;grid-template-rows:55% 1fr;gap:6%}
+  .scene{grid-row:1}.lines{gap:2cqh}
+  .lines i,.lines b{height:3cqh}.lines i+i{height:2cqh}
+  .tiles i:last-child{display:none}
+}
+#dimensions{display:block;text-align:center;font-size:14px;font-variant-numeric:tabular-nums;color:var(--muted)}
+#custom{margin:0;gap:8px}
+#custom label{flex:1;gap:6px;flex-wrap:nowrap}
+#custom input{width:100%}
+.tools-area,.old{margin-top:32px;scroll-margin-top:16px}
+.shortcuts{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-top:12px}
+.shortcuts button{justify-content:start;text-align:left;padding:16px;gap:14px;border-radius:10px}
+.shortcuts .icon{width:24px;height:24px;color:var(--accent)}
+.shortcuts small{display:block;font-weight:400;margin-top:2px}
+.env{margin-top:24px;padding-top:12px;border-top:1px solid var(--line)}
 .env .row{margin-top:10px}
 .env b{min-width:94px}
-.choices{display:flex;flex-wrap:wrap;gap:20px 40px;margin-top:20px}
-legend{font-weight:600;margin-bottom:6px}
-.seg{display:flex;flex-wrap:wrap}
-.seg button{border-radius:0;margin-left:-1px}
-.seg button:first-child{border-radius:6px 0 0 6px;margin-left:0}
-.seg button:last-child{border-radius:0 6px 6px 0}
-.seg [aria-pressed=true]{background:var(--text);color:var(--panel);border-color:var(--text)}
-.check{display:flex;gap:8px;align-items:center;min-height:36px}
-.check input{accent-color:var(--accent)}
-.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-ink);font-weight:600;min-height:42px;padding:4px 28px}
-.primary:hover{background:var(--accent);filter:brightness(1.08)}
-.msg{color:var(--bad);margin-top:12px;overflow-wrap:anywhere}
-.old{margin-top:36px}
-.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px;margin-top:12px}
+.list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr));gap:16px;margin-top:16px}
 .item{display:flex;flex-direction:column;min-width:0;background:var(--panel);border:1px solid var(--line);border-radius:10px;overflow:hidden}
 .item .open{display:flex;flex-direction:column;text-align:left;padding:0 0 10px;border:0;border-radius:0;flex:1}
-.item .open:focus-visible{outline-offset:-2px}
+.item .open:focus-visible{outline-offset:-3px}
 .tools{padding:0 14px 14px}
-.tools .msg{margin-top:0}
 .tools input{min-width:100%}
 .item img,.item .blank{width:100%;aspect-ratio:16/9;object-fit:cover;object-position:top;border-bottom:1px solid var(--line);background:var(--hover)}
 .item .blank{display:grid;place-items:center;color:var(--muted);font-size:13px}
 .item b,.item span{padding:0 14px;overflow-wrap:anywhere}
-.item b{font-weight:600;font-size:15px;padding-top:10px}
+.item b{font-weight:600;font-size:16px;padding-top:10px}
 .item .state{color:var(--accent);font-size:13px}
-.item .meta{color:var(--muted);font-size:12px}
-@media(max-width:560px){main{padding:20px 12px}.new{padding:16px}.seg button{padding:4px 10px}}
+@media(max-width:990px){.shortcuts{grid-template-columns:1fr 1fr}.seg button{padding-inline:8px}}
+@media(max-width:820px){
+ .new{display:block}.canvas{border:0;padding-top:0;gap:10px}
+ .drawing{height:160px}.actions{padding-top:0}
+ .head{gap:4px}.head button,.head a{padding-inline:6px}
+}
+@media(max-width:560px){
+ .head{font-size:13px}.head h1{font-size:19px}.head .brand-mark{width:32px;height:32px}
+ .head nav{order:1;width:100%;gap:14px}
+ .head a{padding:3px 0}
+ .source,.canvas,.actions{padding:18px}
+ .canvas,.actions{padding-top:0}
+ .canvas{gap:8px}
+ .drawing{height:100px;flex-basis:100px}
+ .field{margin-top:16px}
+ #designer{margin-top:12px;margin-bottom:0}
+ .pick input,.pick button{flex:1 1 100%}
+ .seg{gap:4px}.seg button{padding:6px;font-size:13px}
+ .shortcuts{gap:8px}.shortcuts button{flex-direction:column;align-items:start;gap:8px;padding:12px}
+ .actions{gap:8px}.actions button{flex:auto;padding-inline:8px}.tools-area,.old{margin-top:24px}
+ #search{width:100%}
+}
 </style>
 </head>
 <body>
-<header><h1>GlowUI</h1><button id="app" hidden>添加双击图标</button><button id="quit">退出</button></header>
+<header class="masthead"><div class="head">
+  <h1><!-- app mark -->GlowUI</h1>
+  <nav class="row" aria-label="首页导航"><a href="#tools">单页工具</a><a id="historyLink" href="#old" hidden>做过的项目</a><a href="#env" id="checkLink">运行环境</a></nav>
+  <button id="app" hidden>添加双击图标</button><button id="quit">退出</button>
+</div></header>
 <main>
-  <ol id="steps" class="steps" hidden>
-    <li>选项目文件夹和 AI</li><li>挑页面，说说哪里不满意，回答几个问题</li><li>看设计稿，通过后可以改到新分支</li>
-  </ol>
   <section class="new" aria-labelledby="t1">
-    <h2 id="t1">优化一个网页项目</h2>
-    <p class="note">选好后点“下一步”，会启动项目并列出页面供你挑选。</p>
-    <div class="row pick"><button id="pick">选择项目文件夹</button><input type="text" id="address" aria-label="项目文件夹或网址" placeholder="也可以粘贴文件夹路径，或已经上线的网址"></div>
-    <div id="result" class="result" role="status"></div>
-    <details id="recent" class="recent" hidden><summary>最近用过的文件夹</summary><div class="row" id="folders"></div></details>
-    <div class="choices">
-      <fieldset><legend>用哪个 AI 来设计</legend><div class="seg" id="agents"></div></fieldset>
-      <fieldset><legend>主要在哪里看</legend><div class="seg" id="sizes"></div>
-        <div class="row more" id="custom" hidden>
-          <label>宽<input id="width" type="number" min="320" max="2560" value="1440" required></label>
-          <label>高<input id="height" type="number" min="320" max="2000" value="900" required></label>
-          <p class="note">宽 320–2560，高 320–2000 像素</p>
-        </div>
+    <div class="source">
+      <h2 id="t1">优化网页项目</h2>
+      <p class="note">先选页面，再看设计稿。你确认后，才会把改动写入新分支。</p>
+      <label class="field" for="address">项目文件夹或网址</label>
+      <div class="pick">
+        <input type="text" id="address" placeholder="粘贴本地路径或网址" aria-describedby="result" spellcheck="false">
+        <button id="pick"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M3 6a2 2 0 0 1 2-2h5l2 3h7a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2zM3 10h18"/></svg>选择项目文件夹</button>
+      </div>
+      <div id="result" class="result" role="status"></div>
+      <details id="recent" class="recent" hidden><summary>最近用过的文件夹</summary><div class="row" id="folders"></div></details>
+      <fieldset id="designer"><legend>用哪个 AI 来设计</legend><div class="seg" id="agents"></div>
+        <p class="note" id="agentHelp" role="status"></p>
       </fieldset>
-      <fieldset><legend>外观</legend><label class="check"><input type="checkbox" id="dark">按深色模式设计</label></fieldset>
+      <details><summary>更多选项</summary><div class="row more"><label for="model">模型名称</label><input id="model" type="text" maxlength="200" placeholder="留空使用默认模型"></div></details>
     </div>
-    <details><summary>更多选项</summary><div class="row more"><label for="model">模型名称</label><input id="model" type="text" maxlength="200" placeholder="留空就用所选命令的默认模型"></div></details>
-    <div class="row" style="margin-top:22px"><button class="primary" id="go">下一步</button><span class="note" id="wait" role="status"></span></div>
-    <p class="msg" id="msg" role="alert"></p>
-    <details class="env" id="env"><summary>检查运行环境</summary>
-      <div class="row"><button id="doctor">重新检查</button><span id="progress" role="status"></span></div>
-      <div id="checks"></div>
-    </details>
+    <div class="canvas" role="group" aria-labelledby="viewTitle">
+      <div class="title"><b id="viewTitle">画面尺寸</b><label class="check"><input type="checkbox" id="dark">按深色模式设计</label></div>
+      <div class="drawing" aria-hidden="true">
+        <div class="frame" id="frame" style="--ratio:1.6">
+          <div class="mock">
+            <div class="menu"><i></i><b></b></div>
+            <div class="hero">
+              <div class="lines"><i></i><i></i><b></b></div>
+              <svg class="scene" viewBox="0 0 160 100" preserveAspectRatio="xMidYMid slice">
+                <circle cx="106" cy="34" r="17" fill="#fff4cd"/>
+                <path d="M0 80 47 31 91 74 131 50 160 69V100H0Z" fill="var(--mark)"/>
+                <path d="M0 56Q57 80 99 60T160 44V100H0Z" fill="var(--sea)"/>
+                <path d="M0 83Q36 67 87 85T160 68V100H0Z" fill="var(--rock)"/>
+              </svg>
+            </div>
+            <div class="tiles"><i></i><i></i><i></i></div>
+          </div>
+        </div>
+      </div>
+      <output id="dimensions" for="width height dark" aria-live="polite"></output>
+      <div class="seg" id="sizes"></div>
+      <div class="row more" id="custom" hidden>
+        <label>宽<input id="width" type="number" min="320" max="2560" value="1440" required></label>
+        <label>高<input id="height" type="number" min="320" max="2000" value="900" required></label>
+        <p class="note">宽 320–2560，高 320–2000 像素</p>
+      </div>
+    </div>
+    <div class="actions"><button class="primary" id="go">下一步<svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button><button id="example" data-tool="example">体验订单页示例</button><span class="note" id="wait" role="status"></span>
+      <p class="msg" id="msg" role="alert"></p>
+    </div>
   </section>
-  <section class="new other" aria-labelledby="t3">
-    <h2 id="t3">没有项目源码？</h2>
-    <p class="note">可以直接处理一个网页文件、网址或界面截图，也可以写一段需求设计新页面，或比较两张截图改了哪里。</p>
-    <div class="row pick"><button id="lab">打开单页工具</button><span class="note" id="tool" role="status"></span></div>
+  <section id="tools" class="tools-area" aria-labelledby="t3">
+    <div class="title"><h2 id="t3">单页工具</h2><button class="quiet" id="lab">所有工具和记录</button></div>
+    <div class="shortcuts">
+      <button data-tool="compare"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M12 2v20M8 5H3v14h5m8 0h5V5h-5"/></svg><span>比较两个文件<small class="note">HTML 或截图，无需 AI</small></span></button>
+      <button data-tool="html"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="M14 2H5v20h14V7zM14 2v6h5m-9 4-2 2 2 2m4-4 2 2-2 2"/></svg><span>导入网页<small class="note">HTML 或 MHTML 文件</small></span></button>
+      <button data-tool="image"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="15" cy="9" r="2"/><path d="m3 17 6-5 5 5 3-2 4 4"/></svg><span>还原截图<small class="note">从一张图生成网页</small></span></button>
+      <button data-tool="brief"><svg class="icon" aria-hidden="true" viewBox="0 0 24 24"><path d="m4 16 13-13 4 4-13 13-5 1zM14 6l4 4M13 21h8"/></svg><span>从需求设计<small class="note">描述想做的新页面</small></span></button>
+    </div>
+    <p class="note" id="tool" role="status"></p>
   </section>
-  <section class="old" id="old" hidden aria-labelledby="t2"><h2 id="t2">做过的项目</h2><div class="list" id="list"></div></section>
+  <section class="old" id="old" hidden aria-labelledby="t2">
+    <div class="title"><h2 id="t2">做过的项目</h2>
+      <input type="search" id="search" aria-label="搜索项目" placeholder="搜索名称、路径或需求">
+    </div>
+    <p class="note" role="status" id="matches"></p>
+    <div class="list" id="list"></div>
+  </section>
+  <details class="env" id="env"><summary>检查运行环境</summary>
+    <div class="row"><button id="doctor">重新检查</button><span id="progress" role="status"></span></div>
+    <div id="checks"></div>
+  </details>
 </main>
 <script>
 const $ = (id) => document.getElementById(id), NAMES = { claude: 'Claude Code', codex: 'Codex', cursor: 'Cursor' }, SIZES = { desktop: '电脑', tablet: '平板', phone: '手机', custom: '自定义' }
@@ -123,17 +226,55 @@ async function post(name, body = {}, error = $('msg')) {
   try { const r = await fetch('/api/' + name, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }), j = await r.json(); if (!r.ok) throw new Error(j.error); return j }
   catch (e) { error.textContent = e.message === 'Failed to fetch' ? '和 GlowUI 断开了，请重新打开它' : /[一-龥]/.test(e.message) ? e.message : '操作没成功，请检查输入后再试一次'; return null }
 }
-const seg = (box, list, cur, set) => $(box).replaceChildren(...list.map(([id, name, ok = true]) => el('button', { 'aria-pressed': String(id === cur), disabled: !ok, title: ok ? '' : '这台电脑上没有找到它', onclick: () => { set(id); draw() } }, name)))
-function draw() {
-  seg('agents', S.d.agents.map((a) => [a.id, NAMES[a.id] + (a.ok ? '' : '（没装）'), a.ok]), S.agent, (v) => (S.agent = v))
-  $('custom').hidden = S.size !== 'custom'
-  seg('sizes', Object.entries(SIZES), S.size, (v) => (S.size = v))
+const viewports=/* viewports */
+// 只切换选中状态。键盘用户按空格切换预设后，焦点留在当前按钮。
+function seg(box, list, cur, set) {
+  const group=$(box)
+  const buttons=list.map(([id,name,ok=true])=>el('button',{
+    'aria-pressed':String(id===cur), disabled:!ok, title:ok?'':'这台电脑上没有找到它',
+    onclick:e=>{
+      for (const button of group.children) button.setAttribute('aria-pressed',String(button===e.currentTarget))
+      set(id)
+    }
+  },name))
+  group.replaceChildren(...buttons)
 }
-async function go(name, body, text) {
+function preview() {
+  const custom=S.size==='custom'
+  $('custom').hidden=!custom
+  const valid=!custom || ($('width').validity.valid && $('height').validity.valid)
+  $('frame').hidden=!valid
+  if (!valid) {
+    $('dimensions').textContent='请填写范围内的整数尺寸'
+    return
+  }
+  const {width,height}=custom?{width:$('width').valueAsNumber,height:$('height').valueAsNumber}:viewports[S.size]
+  $('frame').style.setProperty('--ratio',String(width/height))
+  $('frame').classList.toggle('night',$('dark').checked)
+  $('dimensions').textContent=width+' × '+height+' 像素 · '+($('dark').checked?'深色':'浅色')
+}
+function draw() {
+  const available=S.d.agents.filter(a=>a.ok)
+  if (!available.some(a=>a.id===S.agent)) S.agent=available.length===1?available[0].id:null
+  $('agentHelp').textContent=available.length?'':'没找到可用的 AI。可先体验订单页示例或比较自己的文件。'
+  $('go').firstChild.textContent=available.length?'下一步':'检查 AI 安装'
+  seg('agents', S.d.agents.map((a) => [a.id, NAMES[a.id] + (a.ok ? '' : '（没装）'), a.ok]), S.agent, v=>{
+    S.agent=v
+    $('agentHelp').textContent=''
+  })
+  seg('sizes', Object.entries(SIZES), S.size, v=>{ S.size=v; preview() })
+  preview()
+}
+for (const key of ['width','height','dark']) $(key).oninput=preview
+async function go(name, body, text, tool) {
   if (S.going) return
   S.going = true; $('go').disabled = true; $('wait').textContent = text
   const r = await post(name, body)
-  if (r) location.href = r.url
+  if (r) {
+    const url=new URL(r.url,location.href)
+    if (tool) url.searchParams.set('tool',tool)
+    location.href=url.href
+  }
   S.going = false; $('go').disabled = S.inspecting; $('wait').textContent = ''
 }
 const ago = (t) => { const m = (Date.now() - t) / 60000; return m < 1 ? '刚刚' : m < 60 ? `${Math.floor(m)} 分钟前` : m < 1440 ? `${Math.floor(m / 60)} 小时前` : new Date(t).toLocaleDateString('zh-CN') }
@@ -175,6 +316,22 @@ $('pick').onclick = async () => {
   if (r?.path) choose(r.path)
 }
 $('go').onclick = () => {
+  if (!S.d?.agents.some(a=>a.ok)) {
+    $('env').open=true
+    $('env').querySelector('summary').focus()
+    return
+  }
+  if (!$('address').value.trim()) {
+    $('result').replaceChildren(el('p',{className:'bad'},'请先选择项目文件夹，或粘贴网址'))
+    $('address').focus()
+    return
+  }
+  if (!S.agent) {
+    const first=$('agents').querySelector('button:enabled')
+    $('agentHelp').textContent='请选择一个 AI 来设计'
+    first.focus()
+    return
+  }
   if (S.size === 'custom' && (!$('width').validity.valid || !$('height').validity.valid)) {
     $('msg').textContent = '请填写整数尺寸，宽 320 到 2560，高 320 到 2000'
     $($('width').validity.valid ? 'height' : 'width').focus()
@@ -243,9 +400,22 @@ function card(p) {
   reset(); box.append(open, tools)
   return box
 }
+function filterProjects() {
+  const query=$('search').value.trim().toLowerCase()
+  let matches=0
+  for (const p of S.d.projects) {
+    const box=$('item-'+p.id)
+    if (!box) continue
+    const match=[p.name,p.want,p.where,...p.pages].some(value=>value?.toLowerCase().includes(query))
+    box.hidden=!match && !box.dataset.edit
+    if (match) matches++
+  }
+  $('matches').textContent=!query?'':matches?'找到 '+matches+' 个项目':'没有匹配的项目，请试试其他名称或路径'
+}
+$('search').oninput=filterProjects
 function projects(d) {
   $('tool').textContent = d.tool ? `${d.tool}…` : ''
-  $('steps').hidden = Boolean(d.projects.length)
+  $('historyLink').hidden = !d.projects.length
   $('old').hidden = !d.projects.length
   $('recent').hidden = !d.recent.length
   if (JSON.stringify(d.recent) !== S.folders) {
@@ -266,6 +436,7 @@ function projects(d) {
     const box = $('item-' + p.id)
     if (list.children[i] !== box) list.insertBefore(box, list.children[i])
   }
+  filterProjects()
 }
 async function poll() {
   try {
@@ -288,6 +459,8 @@ async function poll() {
 }
 $('app').onclick = async () => { $('wait').textContent = '正在制作图标'; const r = await post('app'); $('wait').textContent = r ? `已放好：${r.path}。双击就能打开，也可以拖到程序坞` : '' }
 $('lab').onclick = () => go('lab', {}, '正在打开')
+for (const button of document.querySelectorAll('[data-tool]')) button.onclick=()=>go('lab',{},'正在打开',button.dataset.tool)
+$('checkLink').onclick=()=>{ $('env').open=true }
 $('quit').onclick = async () => { if ((S.checking || S.d?.tool || S.d?.projects.some((p) => p.busy)) && !S.sure) { S.sure = true; $('quit').textContent = '还有任务在进行，仍要退出'; setTimeout(() => { S.sure = false; $('quit').textContent = '退出' }, 4000); return } if (await post('quit')) document.body.replaceChildren(el('main', {}, el('h2', {}, 'GlowUI 已退出'), el('p', { className: 'note' }, '做过的项目都保存好了，可以关掉这个页面。'))) }
 poll()
 </script>

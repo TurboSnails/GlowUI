@@ -6,12 +6,20 @@ import { changeCrop } from './change-crop.ts'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 
+export const appMark = '<svg class="brand-mark" aria-hidden="true" width="512" height="512" viewBox="0 0 1024 1024"><rect x="100" y="100" width="824" height="824" rx="186" fill="#b4421c"/><rect x="270" y="290" width="484" height="76" rx="38" fill="#fff"/><rect x="270" y="434" width="330" height="76" rx="38" fill="#fff" opacity=".6"/><rect x="270" y="578" width="196" height="156" rx="44" fill="#fff" opacity=".35"/><circle cx="650" cy="656" r="104" fill="#fff"/></svg>'
+
+export function workbenchPage(name:'home'|'lab'|'studio'|'review') {
+  return readFileSync(new URL(`./${name}.html`, import.meta.url), 'utf8')
+    .replace('/* workbench */',()=>readFileSync(new URL('./workbench.css',import.meta.url),'utf8'))
+    .replace('<!-- app mark -->',appMark)
+}
+
 export function inspectionPage(name: 'lab' | 'studio' | 'review') {
   const part = ['locations', 'change-view', ...(name === 'review' ? [] : ['image-slider', 'color-preview', 'reading', 'report']), ...(name === 'studio' ? ['combination'] : [])].map(file => readFileSync(new URL(`./${file}.html`, import.meta.url), 'utf8')).join('\n')
   const tools = part.replace('/* changeCrop */', () => changeCrop.toString())
     .replace('/* colorMath */', () => colorMath.toString())
     .replace('/* locationLabels */', () => JSON.stringify(locationLabels))
-  return readFileSync(new URL(`./${name}.html`, import.meta.url), 'utf8')
+  return workbenchPage(name)
     .replace('/* comparison sizes */', () => readFileSync(new URL('./comparison-sizes.css',import.meta.url),'utf8'))
     .replace('<!-- inspection tools -->', () => tools)
 }

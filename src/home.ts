@@ -10,7 +10,7 @@ import { devCommand, freePort } from './devserver.ts'
 import { doctor, installed, tryAgent } from './doctor.ts'
 import { createProject, deleteProject, foundFile, isProject, listProjects, loadProject, projectDir, saveProject, shotFile, stale, type Project } from './project.ts'
 import { lab } from './lab.ts'
-import { image, json, serve } from './serve.ts'
+import { appMark, image, json, serve, workbenchPage } from './serve.ts'
 import { ROOT, sha256, writeJson } from './store.ts'
 import { studio, type Studio } from './studio.ts'
 
@@ -124,7 +124,6 @@ const stage = (p: Project) => !p.pages.length || !p.want ? '还没说要改什�
 const cover = (p: Project) => [...p.pages.map((x) => shotFile(p, x)), foundFile(p, 0)].find((f) => existsSync(f))
 
 const quoted = (s: string) => `'${s.replaceAll("'", `'\\''`)}'`
-const LOGO = `<body style="margin:0;background:transparent"><svg width="512" height="512" viewBox="0 0 1024 1024"><rect x="100" y="100" width="824" height="824" rx="186" fill="#b4421c"/><rect x="270" y="290" width="484" height="76" rx="38" fill="#fff"/><rect x="270" y="434" width="330" height="76" rx="38" fill="#fff" opacity=".6"/><rect x="270" y="578" width="196" height="156" rx="44" fill="#fff" opacity=".35"/><circle cx="650" cy="656" r="104" fill="#fff"/></svg>`
 /** 做一个能双击打开的 Mac 应用。它在后台启动 GlowUI 并打开首页；已经在运行时只打开首页。 */
 export async function makeApp(folder = join(homedir(), 'Applications')): Promise<string> {
   if (process.platform !== 'darwin') throw new Error('双击图标目前只支持 Mac。其他系统请用 npm start 打开')
@@ -153,7 +152,7 @@ cd ${quoted(ROOT)} && mkdir -p projects && nohup ${quoted(process.execPath)} ${q
   chmodSync(main, 0o755)
   const png = join(app, 'Contents', 'Resources', 'icon.png')
   // 没有图标也能用，画不出来就算了。
-  await withBrowser(async (b) => { const page = await b.newPage({ viewport: { width: 512, height: 512 } }); await page.setContent(LOGO); await page.screenshot({ path: png, omitBackground: true }); await page.close() })
+  await withBrowser(async (b) => { const page = await b.newPage({ viewport: { width: 512, height: 512 } }); await page.setContent('<body style="margin:0;background:transparent">'+appMark); await page.screenshot({ path: png, omitBackground: true }); await page.close() })
     .then(() => run('sips', ['-s', 'format', 'icns', png, '--out', join(app, 'Contents', 'Resources', 'icon.icns')])).catch(() => {})
   return app
 }
@@ -180,7 +179,7 @@ export async function home(port: number, o: { idleMs?: number; onQuit?: () => vo
   let checking = false, probing = false, tools: ReturnType<typeof lab> | null = null, tool: Awaited<ReturnType<typeof lab>> | null = null
   const quit = async () => { clearInterval(timer); stopAgents(testing); await Promise.all([...now.values(), ...(tool ? [tool] : [])].map((s) => s.close())); server.close() }
   const server = await serve({
-    port, page: readFileSync(new URL('./home.html', import.meta.url)),
+    port, page: workbenchPage('home').replace('/* viewports */',JSON.stringify(SIZES)),
     get(url, res) {
       if (url.pathname === '/api/state') {
         let last: { agent?: string; size?: string } = {}
