@@ -7,7 +7,7 @@ import { facts, lintDesign, tokensOf, writeDesign, type Voice } from './designmd
 import { freePort, startDev, type Running } from './devserver.ts'
 import { interviewPrompt, parseInterview, type Answer, type Interview, type Question } from './generate.ts'
 import { scanSize } from './breakpoints.ts'
-import type { ReadingReport } from './reading.ts'
+import type { AppliedReading } from './recheck.ts'
 import type { Finding } from './check.ts'
 import type { Measurement } from './measure.ts'
 import { mergeChanges, type ResolvedChange } from './patch.ts'
@@ -27,10 +27,13 @@ export type AppliedSize = {
 export type AppliedPage = {
   path: string; diffs: string[]; pixels: number; accessibility?: Finding[]
   sizes?: AppliedSize[]
-  reading?: ReadingReport
+  /** 本次提交最后一组成功的复查，以及其余成功的设置。 */
+  reading?: AppliedReading
+  latestReadingOnly?: boolean
+  readingHistory?: { key: string; report: AppliedReading }[]
   readingError?: string
 }
-export type Applied = { branch: string; evidence?: string; approvals?: Record<string, string>; /** 已经合并到哪个分支。 */ merged?: { into: string; commit: string }; commit: string; at: string; files: string[]; note: string; pages: AppliedPage[]; /** 多包仓库里，改到了这个应用以外的共用文件。 */ shared?: string[]; /** 没列出、但被公共组件带动的页面。 */ others?: { path: string; broken: string[]; pixels: number; accessibility?: Finding[] }[] }
+export type Applied = { imageHashes?:Record<string,string>; viewport?:{width:number;height:number;dark:boolean}; branch: string; evidence?: string; approvals?: Record<string, string>; /** 已经合并到哪个分支。 */ merged?: { into: string; commit: string }; commit: string; at: string; files: string[]; note: string; pages: AppliedPage[]; /** 多包仓库里，改到了这个应用以外的共用文件。 */ shared?: string[]; /** 没列出、但被公共组件带动的页面。 */ others?: { path: string; broken: string[]; pixels: number; accessibility?: Finding[] }[] }
 export type Project = {
   id: string
   name?: string

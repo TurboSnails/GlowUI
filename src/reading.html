@@ -1,6 +1,20 @@
 <style>
+.read-scheme{display:flex;flex-wrap:wrap;gap:4px;margin:10px 0 6px;padding:3px;border-radius:8px;background:var(--bg)}
+.read-scheme label{display:flex;align-items:center;justify-content:center;gap:6px;flex:1 0 auto;padding:6px 8px;min-height:36px;cursor:pointer;border:1px solid transparent;border-radius:6px;font-size:13px}
+.read-scheme input{margin:0;accent-color:var(--accent)}
+.read-scheme label:has(:checked){background:var(--panel);border-color:var(--line);font-weight:600}
+.read-scheme label:has(:focus-visible){outline:2px solid var(--accent)}
+.read-scheme label:has(:disabled){cursor:wait;opacity:.7}
 .reading{container-type:inline-size;margin-top:16px;border-top:1px solid var(--line);padding-top:12px}
 aside section>.reading{margin:0;border:0;padding:0}
+.reading .finding>.read-palette{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;flex:1 0 100%;font-size:13px}
+.read-palette .sample{display:flex;align-items:center;gap:10px;padding:10px 12px;border-radius:5px;box-shadow:inset 0 0 0 1px #87878742;forced-color-adjust:none}
+.read-palette .sample::before{content:"Aa";white-space:nowrap;flex:none;font:500 22px/1.2 Georgia,serif}
+.read-palette .sample::after{content:"";flex:1;height:12px;background:linear-gradient(currentColor 0 0) left top/100% 3px no-repeat,linear-gradient(currentColor 0 0) left bottom/70% 2px no-repeat}
+.read-palette .ink{display:flex;align-items:center;justify-content:space-between;gap:3px 6px;flex-wrap:wrap;margin-top:4px;font-variant-numeric:tabular-nums}
+.read-palette .ink code{font-size:12px;user-select:all}
+.reading .read-row .read-alert{display:block;color:var(--accent);font-size:12px;font-weight:600}
+.reading .read-row .ink-ok{color:var(--ok)}
 .reading .read-head{display:flex;align-items:center;gap:8px 16px;flex-wrap:wrap}
 .reading .read-head .note{flex:1 1 190px}
 .reading .read-set{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
@@ -12,46 +26,233 @@ aside section>.reading{margin:0;border:0;padding:0}
 .reading .read-panel{display:grid;gap:12px;grid-template-columns:minmax(0,1fr);align-items:start}
 .reading .finding{display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;border-top:1px solid var(--line);padding:9px 0 0;margin:9px 0 0}
 .reading .finding>span{flex:1 1 155px}
+.reading .read-match{display:block;font-size:12px;color:var(--muted);margin-bottom:3px}
+.reading .read-match.important{font-weight:600;color:var(--text);border-left:3px solid var(--accent);padding-left:6px}
+.reading .read-contrast{display:flex;align-items:center;gap:6px 10px;flex-wrap:wrap;margin-top:8px}
+.reading .read-contrast button{margin:0;font-size:13px}
+.reading .read-contrast time{font-size:12px;color:var(--muted);font-variant-numeric:tabular-nums}
+.reading .finding .ink-open{padding:4px 10px;margin:0;font-size:13px}
 .reading .finding .locate{margin:0;padding:4px 9px}
 .reading .finding code{max-width:100%}
+.reading .read-ink{margin-top:12px;border-top:1px solid var(--line);padding:10px 0;font-size:13px;font-variant-numeric:tabular-nums}
+.reading .read-ink b{display:block;font-size:14px}
+.reading .read-ink .ink-diff{color:var(--accent)}
+.reading .read-ink .ink-same{color:var(--ok)}
+.reading .read-ink .ink-line{display:flex;gap:6px 10px;align-items:center;margin-top:10px;flex-wrap:wrap}
+.reading .read-ink .ink-data{flex:1 0 10em;text-wrap:pretty}
+.reading .read-ink small{display:block;font-size:12px;color:var(--muted)}
+.reading .read-ink .locate{font-size:13px;padding:5px 8px;margin:0}
+.reading .read-ink .sample{padding:0;justify-content:center;width:38px;height:38px}
+.reading .read-ink .sample::after{display:none}
 .reading .read-shot{max-height:62dvh;overflow:auto;margin-top:8px;padding:8px;background:var(--bg);border-radius:6px}
 .reading .read-shot img{display:block;width:100%;margin:0 auto}
+.reading .read-history-title{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px 12px;margin:16px 0 10px;font-weight:600}
+.reading .read-history-title .note{font-weight:400;margin:0}
+.reading .read-row{display:grid;grid-template-columns:minmax(0,2fr) minmax(6em,1fr) minmax(5em,1fr);align-items:center;gap:6px;width:100%;padding:6px 10px;font-size:13px;text-align:center}
+.reading div.read-row{color:var(--muted);background:var(--bg);border-radius:6px 6px 0 0}
+.reading .read-row>span:first-child{text-align:left;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.reading .read-records{max-height:200px;overflow:auto;overscroll-behavior:contain;border-bottom:1px solid var(--line)}
+.reading button.read-row{position:relative;min-height:44px;margin:0;border:0;border-radius:0;border-top:1px solid var(--line);background:transparent;box-shadow:none;color:var(--text)}
+.reading button.read-row:hover{background:var(--bg)}
+.reading .read-row small{margin-left:6px;font-size:12px;color:var(--muted)}
+.reading button.read-row[aria-pressed=true]{background:color-mix(in srgb,var(--accent) 8%,var(--panel));box-shadow:inset 3px 0 var(--accent);font-weight:600}
+.reading button.read-row:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+.reading .read-risk{text-decoration:underline 2px var(--accent);text-underline-offset:4px;font-weight:600}
+.reading .read-status time{display:block;font-weight:400;color:var(--muted);margin-top:3px}
+@container (max-width:340px){
+  .reading .read-row{grid-template-columns:minmax(0,1fr) 5.5em 4.5em;gap:2px;padding-inline:7px;font-size:12px}
+  .reading .read-row small{margin-left:4px}
+}
+@media(forced-colors:active){.reading .read-row[aria-pressed=true]{border-inline-start:4px solid Highlight}}
 @container (min-width:680px){
   .reading .read-panel{grid-template-columns:minmax(270px,2fr) minmax(0,3fr);gap:22px}
   .reading .read-shot{margin:0}
 }
 </style>
 <script>
-// 只切换本次检查生成的三张图，不混用原方案的旧截图。
-function readingBox(report, start, query, disabled, zoomButton) {
+function readingScheme(id,scheme,disabled,changed) {
+  const hint = el('p', {className:'note'})
+  const explain = value => {
+    hint.textContent = (value==='both' ? '先查浅色，再查深色。' : '') + '模拟浏览器配色偏好。网站有自己的主题设置时，画面可能不变。'
+  }
+  explain(scheme)
+  const options = el('div',{className:'read-scheme',role:'radiogroup','aria-label':'阅读检查配色'},
+    Object.entries({light:'浅色',dark:'深色',both:'两种都查'}).map(([value,name]) =>
+      el('label',{},el('input',{type:'radio',name:'reading-scheme-'+id,value,disabled,checked:value===scheme,
+        'aria-label':value==='both'?name:'按'+name+'检查',
+        onchange:()=>{ changed?.(value); explain(value) }}),name)))
+  const pick = value => {
+    options.querySelector('input[value="'+value+'"]').checked=true
+    explain(value)
+  }
+  return {options,hint,pick,value:()=>options.querySelector('input:checked').value}
+}
+function readingState(test, design) {
+  if (!test) return '缺记录'
+  if (!design) return test.findings.length?'需确认':'无新增'
+  if (!test.comparison) return '待核对'
+  const {matches,absent}=test.comparison
+  if (matches.some(m=>m.state==='actual')) return '有新增'
+  if (matches.some(m=>m.state==='worse')) return '加重'
+  if (matches.some(m=>m.state==='uncertain')) return '待核对'
+  if (matches.length) return '两边都有'
+  return absent.length?'仅设计稿':'无提示'
+}
+function readingMatch(match) {
+  if (!match) return null
+  const text={
+    actual:'仅在实际页检出', same:'设计稿同位置也有提示', uncertain:'设计稿有同类提示，位置待核对',
+    worse:'比设计稿更严重，原为 '+match.before, less:'比设计稿减轻，原为 '+match.before
+  }[match.state]
+  return el('small',{className:'read-match'+(['actual','worse'].includes(match.state)?' important':'')},text)
+}
+function readingBox(report, start, query, disabled, zoomButton, history=[], onPick, actions={}) {
   const header = start ? el('div', {className:'read-head'},
     el('button', {type:'button', disabled, onclick:start}, report ? '重新检查大字和间距' : '检查大字和间距'),
-    el('p', {className:'note'}, '分别模拟字号放大到 200% 和加宽文字间距。只用浏览器，不用 AI。')) : el('b', {}, '实际页面的大字和间距')
+    el('p', {className:'note'}, '检查原字号对比度，再分别模拟字号 200% 和加大间距。不用 AI。')) : el('b', {}, '实际页面的阅读检查')
   const box = el('div', {className:'reading'}, header)
   if (!report) return box
+  const records=[{report},...history]
+  const compareThemes = start ? (report,mode,title) => {
+    const pair = records.filter(({report:x})=>x.width===report.width && x.height===report.height && x.screen===report.screen)
+    const light = pair.find(x=>!x.report.dark), dark = pair.find(x=>x.report.dark)
+    if (!light || !dark) return null
+    const src = ({key,report}) => '/img?' + new URLSearchParams({kind:'reading',...query,mode,t:report.checkedAt,...(key?{record:key}:{})})
+    const caption = report.width+'×'+report.height+(report.screen>1?' 第 '+report.screen+' 屏':'')+' · '+title
+    const other = report.dark ? light.report : dark.report
+    const hash = report.imageHashes?.[mode]
+    return el('div',{className:'read-contrast'},
+      el('button',{type:'button',disabled,onclick:()=>compareSize(caption,report.width,
+        kind=>src(kind==='light'?light:dark),{light:'浅色',dark:'深色'})},'滑动对照浅色和深色'),
+      el('time',{},(other.dark?'深色':'浅色')+'记录 · '+new Date(other.checkedAt).toLocaleString('zh-CN',{hour12:false})),
+      hash && hash===other.imageHashes?.[mode] ? el('p',{className:'note'},'保存时两张截图相同。请确认网页是否跟随浏览器配色。') : null)
+  } : undefined
+  const result=el('div',{className:'read-result'})
+  let activeMode
+  const buttons=[]
+  const show=i=>{
+    const item=records[i]
+    buttons.forEach((button,j)=>button.setAttribute('aria-pressed',String(j===i)))
+    const origin=start ? (i===0?'最新':'历史') : '复查'
+    result.replaceChildren(readingResult(item.report,item.key?{...query,record:item.key}:query,
+      zoomButton,activeMode,mode=>{activeMode=mode},history.length ? origin : '',{...actions,compareThemes}))
+  }
+  if (history.length) {
+    const group=el('div',{className:'read-records',role:'group','aria-label':'已保存的阅读检查'})
+    const title=el('div',{className:'read-row','aria-hidden':'true'},
+      ...['尺寸与配色','字号 200%','加大间距'].map(label=>el('span',{},label)))
+    const pick=i=>{show(i);onPick?.(records[i].report)}
+    for (const [i,{report:r}] of records.entries()) {
+      const name=r.width+'×'+r.height+' '+(r.dark?'深色':'浅色')+(r.screen>1?' 第 '+r.screen+' 屏':'')
+      const line=el('button',{type:'button',className:'read-row',onclick:()=>pick(i)},
+        el('span',{},name,start && i===0?el('small',{},'最新'):null,
+          r.colorChecks?.length ? el('span',{className:'read-alert'+(r.colorChecks.every(c=>c.status==='match')?' ink-ok':'')},inkSummary(r)) : null,
+          r.contrast?.findings.length ? el('span',{className:'read-alert'},r.design && r.contrast.comparison ? '原字号对比度 · '+readingState(r.contrast,r.design) : '原字号对比度需确认') : null))
+      const labels=[]
+      for (const [mode,label] of [['large','字号 200%'],['spacing','加大间距']]) {
+        const test=r.tests.find(t=>t.mode===mode)
+        const state=readingState(test,r.design)
+        labels.push(label+' '+state)
+        line.append(el('span',{className:test?.findings.length?'read-risk':''},state))
+      }
+      line.setAttribute('aria-description',labels.join('，'))
+      line.onkeydown=e=>{
+        const target={ArrowUp:i-1,ArrowDown:i+1,Home:0,End:records.length-1}[e.key]
+        if (target===undefined) return
+        e.preventDefault()
+        const next=(target+records.length)%records.length
+        buttons[next].focus()
+        pick(next)
+      }
+      buttons.push(line)
+      group.append(line)
+    }
+    box.append(el('p',{className:'read-history-title'},(start?'已保存 ':'已复查 ')+records.length+' 组',el('span',{className:'note'},start?'选记录可查看截图并带入检查设置。':'选择一组查看本次提交的截图。')),title,group)
+  }
+  box.append(result)
+  show(0)
+  return box
+}
+
+function inkSummary(report) {
+  const n=report.colorChecks.filter(c=>c.status!=='match').length
+  return n ? n+' 处指定色需确认' : '指定色一致'
+}
+function appliedInk(check,shot,designImage) {
+  const label={match:'通过稿和实际页均采用指定色',different:'实际页与指定色不同',unknown:'证据不足，请核对原位置',
+    content:'原位置内容无法确认，请核对截图',contrast:'色值一致，实际页对比度不足',design:'实际页采用了指定色，与通过稿不同'}
+  const line=(title,row,source)=>{
+    if (!row) return el('div',{className:'ink-line'},title+'　未能测量')
+    const detail='背景 '+row.background+' · '+inkMath.label(row.ratio)
+    const threshold='（至少 '+row.minimum+':1）'
+    const locate=row.box && source ? locateIssue({rule:'ink-check',locations:[row],
+      message:title+'文字 '+row.text+'，'+detail+threshold},()=>shot('normal',source)) : null
+    const valid=[row.text,row.background].every(v=>/^#[0-9a-f]{6}$/i.test(v))
+    return el('div',{className:'ink-line read-palette'},
+      valid ? el('span',{className:'sample','aria-hidden':'true',style:'background:'+row.background+';color:'+row.text}) : null,
+      el('span',{className:'ink-data'},title+'　'+row.text,el('small',{},detail,el('span',{style:'display:inline-block'},threshold))),locate)
+  }
+  return el('div',{className:'read-ink'},
+    el('b',{className:check.status==='match'?'ink-same':'ink-diff'},label[check.status]),
+    '指定文字色 '+check.requested,
+    line('通过稿',check.design,designImage?'designReading':null),
+    line('实际页',check.actual,'actualReading'))
+}
+
+function readingPalette(sample) {
+  const next=sample?.suggestion
+  if (!next || ![sample.text,sample.background,next.text].every(v=>/^#[0-9a-f]{6}$/i.test(v))) return null
+  const swatch=(name,color)=>el('span',{},
+    el('span',{className:'sample','aria-hidden':'true',style:'background:'+sample.background+';color:'+color}),
+    el('span',{className:'ink'},name,el('code',{},color)))
+  return el('span',{className:'read-palette'},swatch('当前',sample.text),swatch('试色',next.text))
+}
+function readingResult(report,query,zoomButton,preferred,onMode,origin,{compare,select,compareThemes,ink}) {
+  const box=el('div',{})
   const tests = report.tests, count = tests.filter(t => t.findings.length).length
-  const suffix = report.width + '×' + report.height + (report.dark ? ' 深色' : '') + (report.screen > 1 ? ' 第 ' + report.screen + ' 屏' : '')
-  const status = count ? count + ' 种设置需确认' : '未发现新增问题'
-  const modes = [{mode:'normal',findings:[]}, ...tests]
+  const suffix = report.width + '×' + report.height + (report.dark ? ' 深色' : origin || compareThemes ? ' 浅色' : '') + (report.screen > 1 ? ' 第 ' + report.screen + ' 屏' : '')
+  const incomplete=report.design && tests.some(t=>!t.comparison)
+  const normal = {mode:'normal',findings:[],...report.contrast}
+  const layout = count ? count + ' 种设置需确认' : incomplete ? '对照不完整' : report.design ? '大字和间距未检出提示' : '未发现新增问题'
+  const checks=report.colorChecks ?? []
+  const status = normal.findings.length ? '原字号对比度需确认' + (count || incomplete?' · '+layout:'') : layout
+  const modes = [normal, ...tests]
   const titles = {normal:'原字号',large:'字号 200%',spacing:'加大间距'}
   const controls = el('div', {className:'read-set', role:'group', 'aria-label':'阅读设置对照'})
   const panel = el('div', {className:'read-panel'})
   const view = mode => {
-    const shot = setting => '/img?' + new URLSearchParams({kind:'reading',...query,mode:setting,t:report.checkedAt})
+    const {kind='reading',...params}=query
+    const shot = (setting,source=kind) => '/img?' + new URLSearchParams({kind:source,...params,mode:setting,t:report.checkedAt})
     for (const b of controls.children) b.setAttribute('aria-pressed', String(b.dataset.mode === mode))
     const test = modes.find(t => t.mode === mode)
     const pic = el('img', {src:shot(mode), loading:'lazy', alt:titles[mode] + '截图', style:'max-width:' + report.width + 'px'})
-    const caption = mode === 'normal' ? '本次检查的原始画面' : mode === 'large' ? '字号翻倍，画面宽度保持不变。' : '同时增大行距、段后距、字距和词距。'
-    const items = test.findings.map(f => el('p', {className:'finding warn'}, el('span', {}, f.message),
-      locateIssue(f, () => shot(f.locations?.[0]?.source ?? mode))))
+    const caption = mode === 'normal' ? (report.contrast?'原字号 · 文字与背景对比度':'此记录未检查原字号对比度') : mode === 'large' ? '字号翻倍，画面宽度保持不变。' : '同时增大行距、段后距、字距和词距。'
+    const design=report.design, diff=test.comparison
+    const proof=design && compare ? el('div',{className:'read-contrast'},
+      design.images.includes(mode) ? el('button',{type:'button',onclick:()=>compare(
+        suffix+' · '+titles[mode],report.width,kind=>kind==='expected'?shot(mode,'designReading'):shot(mode)
+      )},'与设计稿滑动对比') : el('span',{className:'note'},'缺少这张设计稿截图'),
+      el('time',{},'设计稿 · '+new Date(design.checkedAt).toLocaleString('zh-CN',{hour12:false}))) : null
+    const items = test.findings.map((f,i) => el('p', {className:'finding warn'}, el('span', {}, readingMatch(diff?.matches[i]), f.message),
+      readingPalette(f.colorSample),
+      mode==='normal' && f.colorSample?.suggestion ? el('button',{type:'button',className:'ink-open',
+        onclick:()=>inkPreview(f.colorSample,f.locations?.[0],()=>shot('normal'),suffix,f.issueKey && f.locations?.[0]?.path ? ink?.(f.issueKey) : null)},
+        f.colorSample.shared?'在 '+f.colorSample.shared.uses.length+' 组背景上试色':'自定义试色') : null,
+      locateIssue(f, () => shot(f.locations?.[0]?.source ?? mode), {normal:shot('normal'), title:titles[mode]}),
+      f.issueKey && select ? select(f.issueKey) : null))
     panel.replaceChildren(el('div', {}, el('div', {className:'read-pair'}, el('p', {className:'note'}, caption), zoomButton ? zoomButton(pic) : null),
-      ...items, mode !== 'normal' && !items.length ? el('p', {className:'finding pass'}, '未发现新增问题，请对照截图确认。') : null),
+      proof, compareThemes?.(report,mode,titles[mode]),
+      ...(mode==='normal'?checks.map(c=>appliedInk(c,shot,design?.images.includes('normal'))):[]), ...items,
+      mode==='normal' && !report.contrast ? null : design && !diff ? el('p',{className:'note'},'无法可靠对照，请核对两边的截图。')
+        : diff?.absent.length ? el('p',{className:'note'},'设计稿曾提示'+diff.absent.join('、')+'，实际页本次未检出。')
+        : !items.length ? el('p', {className:'finding pass'}, mode==='normal'?'未检出对比度提醒，仍请核对截图。':design?'两次检查均未发现提示，请对照截图确认。':'未发现新增问题，请对照截图确认。') : null),
       el('div', {className:'read-shot', tabIndex:0, role:'region', 'aria-label':pic.alt}, pic))
   }
-  for (const t of modes) controls.append(el('button', {type:'button','data-mode':t.mode,onclick:() => view(t.mode)},
-    titles[t.mode], t.findings.length ? el('strong', {}, '留意') : null))
-  box.append(el('p', {className:'read-status',role:'status'}, suffix + '　' + status), controls, panel)
-  view(tests.find(t => t.findings.length)?.mode ?? 'large')
+  for (const t of modes) controls.append(el('button', {type:'button','data-mode':t.mode,onclick:() => { onMode(t.mode); view(t.mode) }},
+    titles[t.mode], t.findings.length ? el('strong', {}, '留意') : t.mode==='normal' && checks.length ? el('strong',{},'指定色') : null))
+  const when=origin ? el('time',{},origin+'记录 · '+new Date(report.checkedAt).toLocaleString('zh-CN',{hour12:false})) : null
+  box.append(el('p', {className:'read-status',role:'status'}, suffix + '　' + status + (checks.length?' · '+inkSummary(report):''),when), controls, panel)
+  view(preferred && modes.some(t=>t.mode===preferred) ? preferred : checks.length ? 'normal' : tests.find(t => t.findings.length)?.mode ?? (normal.findings.length?'normal':'large'))
   return box
 }
 </script>

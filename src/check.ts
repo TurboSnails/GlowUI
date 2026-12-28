@@ -1,14 +1,24 @@
 // 硬性检查：对比原版与候选的渲染测量。fail 直接淘汰，warn 交人确认。
+import { colorMath } from './color-math.ts'
 import { optionExamples, type OptionDiff } from './select-options.ts'
 import type { Measurement, Node, Rect } from './measure.ts'
 import { currentValue, type ResolvedChange } from './patch.ts'
 
-export const locationLabels = {described:'原控件',hint:'原说明',target:'被挡控件',blocker:'拦截元素',ignored:'待查控件',ancestor:'外层元素',surface:'控件范围',hit:'命中区域'} as const
+export const locationLabels = {tabFrom:'上一步焦点',tabTo:'下一步焦点',described:'原控件',hint:'原说明',errorHint:'原错误提示',groupHint:'原分组标题',formLabel:'表单标签',labelTarget:'关联控件',imageA:'图片 A',imageB:'图片 B',panelA:'标题 A',panelB:'标题 B',radioA:'选项 A',radioB:'选项 B',opener:'改动按钮',sameOverlay:'同目标按钮',target:'被挡控件',blocker:'拦截元素',ignored:'待查控件',ancestor:'外层元素',surface:'控件范围',hit:'命中区域'} as const
 
 /** 位置框使用截图宽高的百分比，原点在左上角。 */
-type Annotation = 'described'|'hint'
+type Annotation = 'tabFrom'|'tabTo'|'described'|'hint'|'errorHint'|'groupHint'|'formLabel'|'labelTarget'|'imageA'|'imageB'|'panelA'|'panelB'|'radioA'|'radioB'|'opener'|'sameOverlay'
+export function secondaryAnnotation(annotation?:Annotation) {
+  return annotation!==undefined && !['tabFrom','described','formLabel','radioA','imageA','panelA','opener'].includes(annotation)
+}
 export type IssueLocation = {
   path: string; box?: Rect
+  /** 阅读检查中，同一元素在本次原字号截图上的坐标。 */
+  normalBox?: Rect
+  /** 缺名按钮在当前主文档所有原生按钮中的序号，从 1 开始。 */
+  buttonOrdinal?:number
+  /** 实际按 Tab 的次数。回跳两端都保留步数，便于逐键复查。 */
+  tabStep?:number
   /** 内容消失时，标回原字号或上次检查的截图。 */
   source?: 'normal' | 'previous'
   /** 同批次中仍有该操作的尺寸。 */
@@ -18,7 +28,13 @@ export type IssueLocation = {
 }
 type Dimensions = { width:number; height:number }
 export type HitArea = { kind:'child'|'edge'; center:boolean; target:Dimensions; hit:Dimensions }
-export type Finding = { rule: string; level: 'fail' | 'warn'; message: string; locations?: IssueLocation[]; options?:OptionDiff; hitArea?:HitArea }
+export type ColorUse = { background:string; minimum:number; ratio:number; location:IssueLocation }
+export type ColorSample = {
+  inkTextKey?:string
+  text:string; background:string; ratio:number; minimum:number; suggestion?:{text:string;ratio:number}
+  shared?:{uses:ColorUse[]; total:number; common?:string; incompatible:boolean}
+}
+export type Finding = { colorSample?:ColorSample; rule: string; level: 'fail' | 'warn'; message: string; testHint?:string; locations?: IssueLocation[]; options?:OptionDiff; hitArea?:HitArea; ordinal?:number }
 export function fitVerdict(findings: Finding[], original = false) {
   if (findings.some(f => f.rule === 'too-wide' || f.rule === 'unstable_page')) return '无法判断'
   if (findings.some(f => f.level === 'fail')) return '不通过'
@@ -41,16 +57,16 @@ const norm = (s: string) => s.replace(/\s+/g, '')
 /** 两个方向都压住多少像素，取较小值。 */
 const overlap = (a: Rect, b: Rect) => Math.min(Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x), Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y))
 
+const {light,ratio} = colorMath()
 export function luminance(color: string): number | null {
   const m = color.match(/^rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?\)$/)
   if (!m || (m[4] !== undefined && Number(m[4]) < 1)) return null
-  const [r, g, b] = [m[1], m[2], m[3]].map((v) => { const c = Number(v) / 255; return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4 })
-  return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!
+  return light([Number(m[1]),Number(m[2]),Number(m[3])])
 }
 export function contrast(node: Node): number | null {
   if (!node.backdrop) return null
   const a = luminance(node.style['color']!), b = luminance(node.backdrop)
-  return a === null || b === null ? null : (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05)
+  return a === null || b === null ? null : ratio(a,b)
 }
 
 /** 会影响该元素外观的样式。没有文字就不看字体，没有边框就不看边框色，避免继承值造成误报。 */
@@ -229,7 +245,12 @@ export function check(base: Measurement, next: Measurement, opt: CheckOptions = 
     const moved = [...bt.map((b, i) => [b, nt[i]!] as const), ...(bi.length === ni.length ? bi.map((b, i) => [b, ni[i]!] as const) : [])]
       .filter(([b]) => onScreen(base, b))
       .map(([b, n]) => ({ b, n, d: Math.max(Math.abs(b.rect.x - n.rect.x), Math.abs(b.rect.y - base.top - (n.rect.y - next.top))) })).filter((m) => m.d > opt.maxShift)
-    if (moved.length) { const worst = moved.sort((a, b) => b.d - a.d)[0]!; add('layout-shift', 'fail', `${moved.length} 个元素位移超过 ${opt.maxShift}px，最大 ${worst.d.toFixed(0)}px：${worst.b.text || worst.b.selector}`, worst.n) }
+    if (moved.length) {
+      const {b,n,d} = moved.sort((a, b) => b.d - a.d)[0]!
+      // 文件对照里沿用 Tab 路径的结构定位。保留原始选择器供页面内部匹配使用。
+      const target = n.structure ? {...n,selector:n.structure} : n
+      add('layout-shift', 'fail', `${moved.length} 个元素位移超过 ${opt.maxShift}px，最大 ${d.toFixed(0)}px：${b.text || b.structure || b.selector}`, target)
+    }
   }
   return out
 }

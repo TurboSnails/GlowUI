@@ -5,6 +5,7 @@ import { execFile, spawn } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import { chromium } from 'playwright-core'
+import { listDeliveryItems, saveDeliveryReport } from './delivery.ts'
 import { apply, gitState, mergeApplied, patchText } from './apply.ts'
 import { ownAgents, stopAgents, type AgentResult } from './agents.ts'
 import { probeMessage } from './doctor.ts'
@@ -15,10 +16,11 @@ import { image, inspectionPage, json, serve } from './serve.ts'
 import { exportRun } from './export.ts'
 import { saveReport } from './report.ts'
 import { toCss } from './patch.ts'
-import { recheckPlan, recheckResult, revisionChoices, revisionNotes, type Recheck } from './recheck.ts'
-import { loadReading, readingDir, readingImage, type ReadingReport } from './reading.ts'
-import { combinationPlan, sourceKey } from './combination.ts'
-import { fit, fitFix, planFit, reading, merge as mergeStyles } from './pipeline.ts'
+import type { Finding } from './check.ts'
+import { plannedReadings, readingLabel, recheckPlan, recheckResult, revisionChoices, revisionNotes, type PendingChecks, type Recheck } from './recheck.ts'
+import { loadReading, readingDir, readingEvidence, readingHistory, readingImage, readingKey, type ReadingReport } from './reading.ts'
+import { combinationPlan, selectedReadings, sourceKey } from './combination.ts'
+import { fit, fitFix, planFit, reading, readingBatch, merge as mergeStyles } from './pipeline.ts'
 import { loadCase, runDir, storedPath, saveRun, type Run } from './store.ts'
 
 const index = (i: unknown, length: number) => {
@@ -171,39 +173,77 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     if (!size) throw new Error('检查尺寸已失效，请重新检查')
     return size
   })
-  const checkSizes = async (r: Run, sizes: typeof targets, note?: string) => {
+  const inspectSizes = async (r: Run, sizes: typeof targets, progress?: () => void) => {
     const results = await fit(r.case, r.id, sizes, undefined, (done, total) => {
       if (halted || closing) throw new Error('已停止')
-      busy = `正在检查其他尺寸，已完成 ${done}/${total}`
+      if (progress) progress()
+      else busy = `正在检查其他尺寸，已完成 ${done}/${total}`
     })
-    r.fitNote = note
-    r.fit = results.map(({ size, findings, dir }) => ({
+    return results.map(({ size, findings, dir }) => ({
       size, findings: findings.map(f => ({ ...f, message: message(f.message, p.agent) })),
       shot: !findings.some(f => f.rule === 'unstable_page') && existsSync(join(dir, 'after.png')),
     }))
+  }
+  const checkSizes = async (r: Run, sizes: typeof targets, note?: string) => {
+    r.fit = await inspectSizes(r, sizes)
+    r.fitNote = note
     saveRun(r)
   }
   // 出稿和复查分开存。即使网页在复查时下线，重试也只需打开网页，不再请求模型。
-  const recheck = async (r: Run, plan: Recheck, sizesAlreadyChecked = false) => {
+  const recheck = async (r: Run, plan: Recheck, options: {sizesAlreadyChecked?: boolean; remaining?: PendingChecks} = {}) => {
+    const sizes = options.remaining?.sizes ?? (options.sizesAlreadyChecked ? [] : plan.sizes)
+    const groups = options.remaining?.readings ?? plannedReadings(plan)
+    const pending = { sizes: [...sizes], readings: [...groups] }
+    plan.pending = pending
+    if (options.remaining) plan.resumed = true
+    else delete plan.resumed
     r.recheck = plan
     plan.error = '上次复查未完成'
+    delete plan.failedReadings
     saveRun(r)
     try {
       readProgress('正在按原设置复查')
       if (!site) await prepare()
-      if (!sizesAlreadyChecked && plan.sizes.length) await checkSizes(r, savedSizes(plan.sizes), '沿用修改前检查的尺寸。')
-      if (plan.reading) {
-        const { width, height, screen, dark } = plan.reading
-        readProgress('正在复查大字和间距')
-        await reading(r.case, r.id, { size: { width, height }, screen, dark, progress: readProgress })
+      // 仍在共用浏览器中每批并行核对三个宽度，逐个保存完成的记录。退出前等同批检查收尾。
+      const records = new Map(r.fit?.map(f=>[f.size,f]))
+      const order = [...new Set([...plan.sizes,...records.keys()])]
+      const progress = () => readProgress(`正在检查其他尺寸，已完成 ${sizes.length - pending.sizes.length}/${sizes.length}`)
+      for (let i=0; i<sizes.length; i+=3) {
+        const batch = await Promise.allSettled(sizes.slice(i,i+3).map(async key => {
+          const [item] = await inspectSizes(r, savedSizes([key]), progress)
+          if (!item || item.size !== key) throw new Error('检查尺寸已失效，请重新检查')
+          records.set(key,item)
+          r.fit = order.flatMap(size => records.get(size) ?? [])
+          r.fitNote = '沿用修改前检查的尺寸。'
+          pending.sizes = pending.sizes.filter(s => s !== key)
+          saveRun(r)
+        }))
+        const failed = batch.find(result => result.status === 'rejected')
+        if (failed) throw failed.reason
       }
+      for (const [i, setting] of groups.entries()) {
+        const { width, height, screen, dark } = setting
+        const progress = (label:string) => readProgress(`${i+1}/${groups.length} ${readingLabel(setting)} · ${label}`)
+        progress('正在复查大字和间距')
+        try {
+          await reading(r.case, r.id, { size: { width, height }, screen, dark, progress })
+          pending.readings = pending.readings.filter(s => s !== setting)
+        } catch (e) {
+          if (halted || closing) throw e
+          const reason = message((e as Error).message, p.agent)
+          if (!plan.failedReadings) plan.failedReadings = []
+          plan.failedReadings.push({ setting, reason })
+        }
+        saveRun(r)
+      }
+      delete plan.pending
       delete plan.error
     } catch (e) {
       plan.error = halted || closing ? '复查已停止' : message((e as Error).message, p.agent)
     }
     saveRun(r)
   }
-  // 网页只接受预设、这版实测过的切换点，以及这版最近一次阅读检查的原设置。
+  // 网页只接受预设、这版实测过的切换点，以及这版已保存的阅读设置。
   const readingSizes = (r: Run, report?: ReadingReport) => {
     const options = new Map<string, { width: number; height: number; dark: boolean; screen: number }>()
     const add = ({ width, height }: typeof targets[number], dark = p.colorScheme === 'dark', screen = r.screen ?? 1) => {
@@ -212,26 +252,43 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       return key
     }
     const main = add(p.viewport)
+    add({ width: 320, height: 740 })
     for (const size of targets) add(size)
     for (const item of r.fit ?? []) {
       const size = item.shot && checkedSize(item.size)
       if (size) add(size)
     }
+    const history=report ? readingHistory(readingDir(r.case,r.id)) : []
+    for (const {report:item} of history) add(item,item.dark,item.screen)
     const selected = report ? add(report, report.dark, report.screen) : main
-    return { options, selected }
+    return { options, selected, history }
   }
   const inspections = (r: Run) => {
     const report = loadReading(r.case, r.id)
-    const choices = [...revisionChoices(r, report)].map(([key, { label, message }]) => ({ key, label, message }))
-    const { options, selected } = readingSizes(r, report)
-    return { sourceKey: sourceKey(r, report), reading: report, readingSizes: [...options.keys()], readingSize: selected, choices, recheck: recheckResult(r, report) }
+    const { options, selected, history } = readingSizes(r, report)
+    const older = history.map(item => item.report), keys = new Map<Finding,string>()
+    const choices = [...revisionChoices(r, report, older, keys)].map(([key, { label, message }]) => ({ key, label, message }))
+    // 选项键只给项目界面，用同一份结果同时生成清单和截图旁的勾选框。
+    const selections = (items:Finding[]) => items.map(f=>({...f,issueKey:keys.get(f)}))
+    const selectable = (entry: ReadingReport) => ({ ...entry,
+      contrast:entry.contrast && {...entry.contrast,findings:selections(entry.contrast.findings)},
+      tests:entry.tests.map(t=>({...t,findings:selections(t.findings)})) })
+    return { sourceKey: sourceKey(r, report, older), reading: report && selectable(report),
+      history: history.map(item => ({key:item.key, report:selectable(item.report)})),
+      readingSizes: [...options.keys()], readingSize: selected, choices, recheck: recheckResult(r, report, older) }
+  }
+  const olderReadings = (r:Run) => readingHistory(readingDir(r.case,r.id)).map(item => item.report)
+  const revision = (r:Run, keys:unknown) => {
+    const report = loadReading(r.case, r.id)
+    const older = report ? olderReadings(r) : []
+    return recheckPlan(r, report, keys, older)
   }
 
   /** 在哪一版上改的，跳过没有展示的中间版本。 */
   const origin = (all: Run[], r: Run) => { let y = all.find((z) => z.id === r.parent); while (y?.replaced) y = all.find((z) => z.id === y!.parent); return y?.id }
   const runName = (i: number) => `方案 ${LETTERS[i] ?? i + 1}`
   const combination = (x: PageState, picks: unknown) =>
-    combinationPlan(x.case, visibleRuns(pageRuns(x), x.approved), picks, r => loadReading(r.case, r.id))
+    combinationPlan(x.case, visibleRuns(pageRuns(x), x.approved), picks, r => loadReading(r.case, r.id), olderReadings)
   const view = async () => {
     const source = p.root ? await gitState(p).then((g) => ({ ok: true, dirty: g.dirty.length }), (e) => ({ ok: false, why: (e as Error).message })) : { ok: false, why: '只给了网址，没有源码可改。用本地项目文件夹重新开始，通过后就能直接改到项目里' }
     return {
@@ -301,19 +358,17 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       const selected = () => {
         const { picks, preview, readings } = combination(x, b.picks)
         if (preview.conflict) throw new Error('同一处选了不同的值，请先解决冲突')
-        const reading = readings.get(b.reading)
-        if (readings.size ? !reading : b.reading != null) throw new Error('请从原方案中选择一组阅读设置')
         savedSizes(preview.sizes)
-        return { picks, sizes: preview.sizes, reading }
+        return { picks, plan: {sizes:preview.sizes, targets:[], ...selectedReadings(readings,b)} }
       }
       selected()
       work('正在组合改动', async () => {
         if (!site) await prepare()
         say('正在组合改动，核对新画面')
-        const { picks, sizes, reading } = selected()
+        const { picks, plan } = selected()
         const r = await mergeStyles(x.case, picks, { stopped })
         if (r.status === 'failed') throw new Error(r.error?.message ?? '组合失败，请重新选择')
-        if (r.status === 'candidate' && (sizes.length || reading)) await recheck(r, { sizes, reading, targets: [] })
+        if (r.status === 'candidate' && (plan.sizes.length || plan.reading)) await recheck(r, plan)
         return { fixed: r.id }
       }, false)
     },
@@ -322,7 +377,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       const notes = feedback(from, b.notes === undefined ? '' : b.notes, b.marks === undefined ? [] : b.marks)
       if (b.issues !== undefined && !Array.isArray(b.issues)) throw new Error('请重新选择检查问题')
       if (!from && b.issues?.length) throw new Error('请选择要修改的方案')
-      const plan = from && (b.recheck === true || b.issues?.length) ? recheckPlan(from, loadReading(from.case, from.id), b.issues ?? []) : undefined
+      const plan = from && (b.recheck === true || b.issues?.length) ? revision(from, b.issues ?? []) : undefined
       const checks = plan && revisionNotes(plan)
       if (from && !notes && !checks) throw new Error('请写下意见或选择要修改的检查问题')
       const doing = b.from ? '正在按你的意见修改' : drafting(x)
@@ -342,16 +397,27 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     recheck(b) {
       const r = getRun(at(b.page), b.run), plan = r.recheck
       if (!plan) throw new Error('这版没有需要复查的记录')
-      work('正在按原设置复查', () => recheck(r, plan), false)
+      if (b.remaining === true) {
+        const report = loadReading(r.case,r.id)
+        const review = recheckResult(r,report,report ? olderReadings(r) : [])
+        if (!review?.remaining) throw new Error('补查范围已变，请刷新后重新查看')
+        work('正在补查未完成的设置', () => recheck(r, plan, {remaining:review.remaining}), false)
+      } else work('正在按原设置复查', () => recheck(r, plan), false)
     },
     reading(b) {
       const r = getRun(at(b.page), b.run)
       const setting = readingSizes(r, loadReading(r.case, r.id)).options.get(b.size)
-      if (b.size !== undefined && !setting) throw new Error('请从本方案的阅读检查尺寸中选择')
+      if ((b.size !== undefined || b.scheme !== undefined) && !setting) throw new Error('请从本方案的阅读检查尺寸中选择')
+      const size = setting && { width: setting.width, height: setting.height }
+      const batch = readingBatch(r.case, r.id, { size, screen: setting?.screen, scheme: b.scheme, dark: setting?.dark, progress: readProgress })
       work('正在检查阅读设置', async () => {
         if (!site) await prepare()
-        const size = setting && { width: setting.width, height: setting.height }
-        await reading(r.case, r.id, { size, screen: setting?.screen, dark: setting?.dark, progress: readProgress })
+        try {
+          await batch.check()
+        } catch (e) {
+          if (!batch.reports.length) throw e
+          throw new Error('浅色已保存。深色未完成，重试时只查深色。' + message((e as Error).message, p.agent))
+        }
       }, false)
     },
     fit(b) {
@@ -372,13 +438,21 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         say('正在去掉有问题的改动')
         const report = loadReading(r.case, r.id)
         const failures = [...revisionChoices(r, report)].filter(([, f]) => f.level === 'fail').map(([key]) => key)
-        const plan = recheckPlan(r, report, failures.slice(0, 12))
+        const plan = revision(r, failures.slice(0, 12))
         const checked = savedSizes(plan.sizes)
         const fixed = await fitFix(r.case, r.id, checked)
         if (fixed.status === 'failed') throw new Error(fixed.error?.message ?? '没有修好，请重试')
-        if (fixed.status === 'candidate') await recheck(fixed, plan, true)
+        if (fixed.status === 'candidate') await recheck(fixed, plan, {sizesAlreadyChecked:true})
         return { fixed: fixed.id }
       }, false)
+    },
+    async delivery(b) {
+      if (busy) throw new Error('请等当前操作完成再导出')
+      if (!p.applied || b.commit!==p.applied.commit || stale(p)) throw new Error('核对结果已失效，请刷新页面')
+      if (b.list===true) return {items:listDeliveryItems(p.id,b.commit)}
+      const path=saveDeliveryReport(p.id,b.images===true,b.commit,b.selection)
+      const shown=process.platform==='darwin' && await showFile(path,true).then(()=>true,()=>false)
+      return {path,shown}
     },
     async export(b) {
       const r = getRun(at(b.page), b.run)
@@ -386,7 +460,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       if (b.copyOnly === true) return { css: toCss(r.changes) + '\n' }
       if (b.report === true) {
         const scope = { ...r, fit: r.fit?.filter(s => checkedSize(s.size)) }
-        const path = saveReport(loadCase(r.case), scope, b.images === true, {project:true, changes:b.changes === true})
+        const path = saveReport(loadCase(r.case), scope, b.images === true, {project:true, changes:b.changes === true, readings:b.readings === true})
         const shown = process.platform === 'darwin' && await showFile(path, true).then(() => true, () => false)
         return { path, shown }
       }
@@ -418,7 +492,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       if (stale(p)) throw new Error('设计已经变了，请重新改到项目里')
       work('正在合并到当前分支', () => mergeApplied(p), false)
     },
-    apply(b) { work('正在改到项目里', async () => { await apply(p, { designMd: Boolean(b.designMd), say }) }) },
+    apply(b) { work('正在改到项目里', async () => { await apply(p, { designMd: Boolean(b.designMd), latestReadingOnly: b.latestReadingOnly === true, say }) }) },
     login() {
       if (login) return
       work('正在打开登录窗口', async () => {
@@ -460,14 +534,20 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       else if (q.has('other')) image(res, join(evidenceDir(p), `other-${index(q.get('other'), p.applied?.others?.length ?? 0)}.${kind === 'before' ? 'before' : 'after'}.png`))
       else {
         const x = at(q.get('page')), run = q.get('run')
-        if (kind === 'actual' || kind === 'expected' || kind === 'actualReading') {
+        if (kind === 'actual' || kind === 'expected' || kind === 'actualReading' || kind === 'designReading') {
           const result = p.applied, item = result?.pages.find(y => y.path === x.path)
           if (!result?.evidence || !item || stale(p) || result.approvals?.[x.case] !== x.approved || run !== null ||
               q.get('commit') !== result.commit) throw new Error('核对结果已失效，请刷新页面')
           const dir = evidenceDir(p), size = q.get('size')
-          if (kind === 'actualReading') {
-            if (!item.reading || size !== null) throw new Error('没有这份阅读检查')
-            image(res, storedPath(readingImage(join(dir, x.case + '.reading'), q.get('mode'))))
+          if (kind === 'actualReading' || kind === 'designReading') {
+            const key = q.get('record'), time = q.get('t')
+            const report = key === null ? item.reading : item.readingHistory?.find(r => r.key === key)?.report
+            if (!report || size !== null || (time !== null && time !== String(report.checkedAt))) throw new Error('没有这份阅读检查')
+            const folder = join(dir, x.case + '.reading'), mode = q.get('mode')
+            if (kind === 'designReading') {
+              if (!time || !mode || !report.design?.images.includes(mode)) throw new Error('没有这张设计稿截图')
+              image(res, storedPath(readingImage(join(folder, 'design', readingKey(report)), mode)))
+            } else image(res, readingEvidence(folder, mode, key, time))
           } else {
             if (!size || !checkedSize(size) || !item.sizes?.some(s => s.size === size && !s.skipped)) throw new Error('没有这个尺寸的核对结果')
             image(res, storedPath(join(dir, `${x.case}.${size}.${kind}.png`)))
@@ -477,8 +557,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         if (run !== null) {
           const r = getRun(x, run), size = q.get('size')
           if (kind === 'reading' && size === null) {
-            if (!loadReading(r.case, r.id)) throw new Error('请先检查大字和间距')
-            image(res, readingImage(readingDir(r.case, r.id), q.get('mode')))
+            image(res,readingEvidence(readingDir(r.case,r.id),q.get('mode'),q.get('record'),q.get('t')))
             return true
           }
           if (kind !== 'before' && kind !== 'after') throw new Error('请选改前或改后画面')

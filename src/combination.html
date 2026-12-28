@@ -27,7 +27,29 @@
 #mix .mix-warning{color:var(--bad)}
 #mix .mix-conflict{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
 #mix .mix-conflict button{max-width:100%;text-align:left;overflow-wrap:anywhere}
-#mix .read-size{margin:6px 0 0}
+#mix .mix-coverage{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:6px}
+#mix .mix-coverage button{font-size:13px;padding:4px 10px}
+#mix .mix-risk{color:var(--accent)}
+#mixReading{width:510px;overflow-wrap:anywhere}
+#mixReading[open]{display:flex;flex-direction:column}
+#mixReading header,#mixReading footer{padding:14px clamp(12px,4vw,20px)}
+#mixReading h2{font-size:18px}
+#mixReading .mix-tools,#mixReading footer{display:flex;align-items:center;justify-content:space-between;gap:6px 12px;flex-wrap:wrap}
+#mixReading .mix-tools{margin-top:8px}
+#mixReading input{width:16px;height:16px;accent-color:var(--accent);margin:0;flex:none}
+#mixReading label{display:flex;gap:10px;align-items:center;min-height:36px;cursor:pointer}
+#mixReading .mix-tools button{font-size:13px;padding-inline:10px}
+#mixReading .mix-options{min-height:64px;overflow:auto;overscroll-behavior:contain;scroll-padding-block:32px;border-block:1px solid var(--line)}
+#mixReading fieldset{min-width:0}
+#mixReading fieldset label{display:grid;grid-template-columns:16px minmax(0,1fr);padding:11px clamp(12px,4vw,20px)}
+#mixReading fieldset label+label{border-top:1px solid var(--line)}
+#mixReading fieldset label:has(:checked){box-shadow:inset 3px 0 var(--accent);background:color-mix(in srgb,var(--accent) 5%,var(--panel))}
+#mixReading fieldset label:hover{background:var(--hover)}
+#mixReading .mix-name{display:block;font-weight:600;font-variant-numeric:tabular-nums}
+#mixReading .mix-source{display:flex;flex-wrap:wrap;gap:2px 12px;justify-content:space-between;font-size:13px;color:var(--muted);margin-top:3px}
+#mixReading .mix-risk{color:var(--accent);font-weight:600}
+#mixReading footer>span{flex:1;min-width:7em;font-size:13px}
+#mixReading footer button{padding-inline:10px}
 @media(max-width:700px){
   #mix header,#mix footer,#mix .mix-list{padding:10px 12px}
   #mix .mix-list{grid-template-columns:minmax(0,1fr);gap:14px}
@@ -37,13 +59,64 @@
 }
 </style>
 <dialog id="mix" aria-labelledby="mix-title" aria-describedby="mix-help"></dialog>
+<dialog id="mixReading" aria-labelledby="mixReadingTitle" aria-describedby="mixReadingHelp"></dialog>
 <script>
+function mixAlert(source) {
+  return source.large !== false || source.spacing !== false || !!source.contrast
+}
+function chooseReadings(groups,choices,skipped,apply) {
+  const dlg=$('mixReading')
+  const all=el('input',{type:'checkbox',autofocus:true})
+  const count=el('span',{role:'status'})
+  const confirm=el('button',{className:'primary'},'应用选择')
+  const sourceLine = source => {
+    const notes=[]
+    if (source.contrast) notes.push('原字号对比度')
+    if (source.large) notes.push('大字')
+    if (source.spacing) notes.push('间距')
+    const text=notes.length ? notes.join('、')+'有提示' : '无提示'
+    const incomplete=source.large===null || source.spacing===null
+    return el('span',{className:'mix-source'},el('span',{},choices.get(source.run).r.name),
+      el('span',{className:mixAlert(source)?'mix-risk':''},incomplete?(notes.length?text+' · ':'')+'记录不完整':text))
+  }
+  const priority=g=>Number(g.sources.some(mixAlert))
+  const rows=[...groups].sort((a,b)=>priority(b)-priority(a)).map(({label,sources})=>{
+    const box=el('input',{type:'checkbox',checked:!skipped.has(label),onchange:sync})
+    const row=el('label',{},box,el('span',{},el('span',{className:'mix-name'},label),sources.map(sourceLine)))
+    return {label,box,row,alert:sources.some(mixAlert)}
+  })
+  function sync() {
+    const selected=rows.filter(r=>r.box.checked).length
+    all.checked=selected===rows.length
+    all.indeterminate=selected>0 && selected<rows.length
+    count.textContent=selected?'已选 '+selected+' / '+rows.length+' 组':'至少选一组'
+    confirm.disabled=!selected
+  }
+  all.onchange=()=>{for(const r of rows) r.box.checked=all.checked;sync()}
+  const focusIssues=rows.some(r=>r.alert) && rows.some(r=>!r.alert) && el('button',{onclick:()=>{
+    for (const r of rows) r.box.checked=r.alert
+    sync()
+  }},'只选需确认的组')
+  confirm.onclick=()=>{
+    for (const r of rows) r.box.checked ? skipped.delete(r.label) : skipped.add(r.label)
+    dlg.close()
+    apply()
+  }
+  dlg.replaceChildren(el('header',{},el('h2',{id:'mixReadingTitle'},'选择阅读复查范围'),
+    el('p',{id:'mixReadingHelp',className:'note'},'下方是原方案的结果。新稿每组检查字号 200% 和加大间距。'),
+    el('div',{className:'mix-tools'},el('label',{},all,'全选'),focusIssues)),
+    el('div',{className:'mix-options'},el('fieldset',{'aria-label':'阅读设置'},rows.map(r=>r.row))),
+    el('footer',{},count,el('button',{onclick:()=>dlg.close()},'取消'),confirm))
+  sync()
+  dlg.showModal()
+}
 function pickChanges(runs, current) {
   const dlg = $('mix'), pageIndex = S.page, choices = new Map()
   const save = el('button', {className:'primary',disabled:true}, '存成新方案')
   const status = el('div', {role:'status','aria-live':'polite'})
   const close = el('button', {onclick:()=>dlg.close(),autofocus:true}, '关闭')
-  let seq = 0, setting
+  let seq = 0
+  const skipped = new Set()
   function column(r) {
     const pic = img('after',r.id,r.name+' 改后'), count = el('small',{className:'note'})
     pic.loading = 'lazy'
@@ -83,7 +156,7 @@ function pickChanges(runs, current) {
     const result = await post('combination',{page:pageIndex,picks})
     if (seq !== n || !dlg.open) return
     if (!result) { status.textContent = S.msg; return }
-    const {conflict,sizes,settings,differentBases} = result
+    const {conflict,sizes,readingGroups:groups,differentBases} = result
     if (conflict) {
       const remove = ({run,index})=>{
         const {r,rows} = choices.get(run), x = rows[index]
@@ -96,26 +169,42 @@ function pickChanges(runs, current) {
         el('div',{className:'mix-conflict'},remove(conflict.a),remove(conflict.b)))
       return
     }
-    if (!settings.includes(setting)) setting = settings[0]
-    const select = el('select',{'aria-label':'复查阅读设置',onchange:e=>{setting=e.target.value}},
-      settings.map(s=>el('option',{value:s,selected:s===setting},s)))
-    const detail = el('div',{className:'note'},'重新检查主画面',sizes.length ? '和另外 '+sizes.length+' 个尺寸' : '',
-      settings.length === 1 ? '，复查 '+setting+' 的大字和间距' : '')
+    const detail = el('div',{className:'note'},'重新检查主画面',sizes.length ? '和另外 '+sizes.length+' 个尺寸' : '')
     detail.title = sizes.join('、')
     status.replaceChildren(el('b',{},'已选 '+total+' 条改动'),detail)
-    if (settings.length > 1) status.append(el('label',{className:'read-size'},'复查大字和间距，选一组',select))
+    const included=()=>groups.filter(g=>!skipped.has(g.label))
+    const edit=el('button',{'aria-haspopup':'dialog',onclick:()=>chooseReadings(groups,choices,skipped,refresh)})
+    const hint=el('span',{className:'note'})
+    if (groups.length) status.append(el('div',{className:'mix-coverage'},edit,hint))
+    function refresh() {
+      const selected=included()
+      const alerts=groups.filter(g=>g.sources.some(mixAlert))
+      const missed=alerts.filter(g=>skipped.has(g.label)).length
+      edit.textContent='阅读复查 '+selected.length+' / '+groups.length+' 组'
+      hint.className=alerts.length?'note mix-risk':'note'
+      hint.textContent=!selected.length?'至少选一组':missed?'跳过 '+missed+' 组需确认的记录':
+        alerts.length?'包含 '+alerts.length+' 组需确认的记录':groups.length===1?groups[0].label:'相同设置只查一次'
+      save.disabled=groups.length>0 && !selected.length
+    }
     if (differentBases) status.append(el('p',{className:'mix-warning'},'原方案的改前画面不同，请核对组合后的效果。'))
-    save.disabled = false
+    refresh()
     save.onclick = async ()=>{
       save.disabled = true
       dlg.querySelector('.mix-list').inert = true
       close.disabled = true
-      const ok = await post('combine',{page:pageIndex,picks,reading:setting})
+      edit.disabled = true
+      const ok = await post('combine',{page:pageIndex,picks,readings:included().map(g=>g.label)})
       if (seq !== n) return
       dlg.querySelector('.mix-list').inert = false
-      close.disabled = false
+      close.disabled = edit.disabled = false
       if (ok) dlg.close()
-      else { status.textContent=S.msg; save.disabled=false }
+      else {
+        const error=el('p',{className:'mix-warning'},S.msg)
+        status.querySelector('.mix-error')?.remove()
+        error.classList.add('mix-error')
+        status.append(error)
+        refresh()
+      }
     }
   }
   dlg.replaceChildren(el('header',{className:'mix-bar'},el('div',{},el('h2',{id:'mix-title'},'挑选改动'),

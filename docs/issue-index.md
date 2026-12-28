@@ -28,23 +28,23 @@ node src/cli.ts check "$dir/before.html" "$dir/after.html" --size 390x844,1440x9
 | 横向溢出 | 1200×900、1440×900 | 对照 1199×900，检查标题宽度 |
 | 对比度 | 320×900、390×844、639×900、640×900、767×900 | 检查窄屏导航链接的前景色和背景色 |
 
-每列代表一次实测，按宽度、再按高度升序排列。整条为不通过，半高条为需确认，细线表示该尺寸下没有这条提示。手机屏幕较窄时，每行直接列出命中的宽高。相邻两格不代表中间每个宽度都测过。
+每列代表一次实测，按宽度、再按高度升序排列。[两种配色都查](compare-sizes.md#一次查完浅色和深色)时，每个尺寸有两列，左侧浅色，右侧深色。整条为不通过，半高条为需确认，细线表示该尺寸下没有这条提示。手机屏幕较窄时，每行直接列出命中的宽高。相邻两格不代表中间每个宽度都测过。
 
-同一检查项在一个尺寸出现多次，只占一格。若同时出现两种级别，取较严重的一种。展开后仍能看到该尺寸报告中保留的各条提示。同一次改动可能触发“文字缺失”“链接变化”和“元素数量变化”。图里的 6 类指检查规则数，不代表需要修 6 个独立问题。全部通过时不显示这份汇总。
+同一检查项在同一尺寸和配色下出现多次，只占一格。若同时出现两种级别，取较严重的一种。展开后仍能看到该尺寸报告中保留的各条提示。同一次改动可能触发“文字缺失”“链接变化”和“元素数量变化”。图里的 6 类指检查规则数，不代表需要修 6 个独立问题。全部通过时不显示这份汇总。
 
 ## 命令行与自动化
 
-去掉 `--json` 和输出重定向可以看到文字汇总。加 `--json` 后，多尺寸结果的 `groups` 按不通过优先、再按命中尺寸数从多到少排列。每项含 `rule`、`label`、`level` 和 `matches`。每个匹配项的 `size` 对应一条 `results`，`level` 是该规则在这个尺寸的最严重级别，`indexes` 是这条结果中 `findings` 的从零开始的下标。原有 `results` 顺序和单尺寸格式不变。
+去掉 `--json` 和输出重定向可以看到文字汇总。加 `--json` 后，多尺寸结果的 `groups` 按不通过优先、再按命中尺寸数从多到少排列。每项含 `rule`、`label`、`level` 和 `matches`。单配色时每个匹配项的 `size` 对应一条 `results`，双配色时需同时匹配 `size` 和 `colorScheme`。`level` 是该规则在这个尺寸的最严重级别，`indexes` 是这条结果中 `findings` 的从零开始的下标。原有 `results` 顺序和单尺寸格式不变。
 
 下面的命令只列出与链接变化有关的尺寸和提示条数。
 
 ```sh
-node -e "const r=require(process.argv[1]); console.log(r.groups.find(g=>g.rule==='link-changed')?.matches.map(m=>[m.size,m.indexes.length]))" "$dir/output.json"
+node -e "const r=require(process.argv[1]); console.log(r.groups.find(g=>g.rule==='link-changed')?.matches.map(m=>[m.size,m.colorScheme??r.colorScheme,m.indexes.length]))" "$dir/output.json"
 ```
 
 分组不额外运行页面检查，不复制截图。离线文件仍包含完整截图，分享前请核对敏感内容。
 
-拿到修订版后，可以[按原来这批尺寸复查](comparison-recheck.md)，查看哪些检查项仍有问题。
+需要发给开发者时，可把这 6 类检查项[整理成 Markdown 待办清单](comparison-checklist.md)，直接贴到合并请求里。拿到修订版后，可以[按原来这批尺寸复查](comparison-recheck.md)，直接展开[新增或仍检出的位置](comparison-recheck.md#七个加号看起来都一样)。
 
 ## 设计参考
 

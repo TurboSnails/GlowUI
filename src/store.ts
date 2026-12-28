@@ -6,6 +6,7 @@ import type { AgentId, AgentResult } from './agents.ts'
 import type { Recheck } from './recheck.ts'
 import type { ChangePosition } from './positions.ts'
 import type { Finding } from './check.ts'
+import type { ImageName } from './image-names.ts'
 import type { Control } from './controls.ts'
 import type { FitComparison, Issue } from './fit-comparison.ts'
 import type { Mode } from './generate.ts'
@@ -76,7 +77,7 @@ export const storedPath = (path: string) => {
 
 export type FitRecord = {
   findings: Finding[]; screen: number; checkedAt: number; shot: boolean; positions?: ChangePosition[][]
-  issues?: Issue[]; controls?: Control[]; settings?: string; delta?: FitComparison
+  issues?: Issue[]; controls?: Control[]; imageNames?:ImageName[]; settings?: string; delta?: FitComparison
 }
 /** 早期单页工具只保存了问题列表。 */
 export function savedFit(dir: string, data: <T>(path: string) => T | undefined) {

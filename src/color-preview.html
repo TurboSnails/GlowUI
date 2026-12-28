@@ -1,0 +1,126 @@
+<style>
+#inkTrial{width:min(500px,95vw);max-height:93dvh;padding:0;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;overflow-wrap:anywhere;box-shadow:0 12px 55px #0002}
+#inkTrial::backdrop{background:#0f1319a6}
+#inkTrial .ink-top{position:sticky;top:0;background:var(--panel);border-bottom:1px solid var(--line);padding:14px 18px;z-index:1}
+#inkTrial header,#inkTrial .ink-entry,#inkTrial .ink-tabs,#inkTrial .ink-rule,#inkTrial .ink-summary{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px}
+#inkTrial h2{font-size:16px;margin:0 auto 0 0;flex:1 0 8em}
+#inkTrial button{font-size:13px;padding:5px 10px;margin:0;min-height:34px}
+#inkTrial .ink-entry{gap:7px;margin:12px 0 10px}
+#inkTrial input{border-radius:6px;border:1px solid var(--line);background:var(--panel);color:inherit;min-height:39px;min-width:0;margin:0}
+#inkTrial input[type=color]{cursor:pointer;width:44px;height:39px;padding:2px}
+#inkTrial input[type=text]{flex:1 0 6em;width:8em;padding:6px 9px;font:500 16px/1.4 ui-monospace,monospace}
+#inkTrial .ink-save{width:100%;min-height:39px;margin-top:9px;font-weight:600;background:var(--text);color:var(--panel);border-color:var(--text)}
+#inkTrial .ink-save:disabled{opacity:.6;cursor:not-allowed}
+#inkTrial .ink-copy{min-height:39px;background:var(--text);color:var(--panel);border-color:var(--text)}
+#inkTrial .ink-tabs{gap:5px}
+#inkTrial .ink-tabs [aria-pressed=true]{box-shadow:none;color:var(--accent);border-color:currentColor;font-weight:600}
+#inkTrial .ink-summary{justify-content:space-between;font-size:13px;font-weight:600;margin-top:10px}
+#inkTrial .ink-body{padding:12px 18px 18px}
+#inkTrial .ink-explain,#inkTrial .ink-context{font-size:13px;color:var(--muted);margin:0}
+#inkTrial .ink-explain{margin-top:6px;color:var(--text)}
+#inkTrial .ink-rule{justify-content:space-between;font-size:13px;margin:12px 0 8px;border-top:1px solid var(--line);padding-top:10px}
+#inkTrial .ink-rule code{display:block;max-width:100%;font-size:12px}
+#inkTrial .ink-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;text-align:center;font-size:13px;font-variant-numeric:tabular-nums}
+#inkTrial .sample{height:52px;justify-content:center;margin-bottom:5px}
+#inkTrial .sample::after{flex:0 1 68px}
+#inkTrial .ink-bad{color:var(--bad)}
+#inkTrial .ink-good{color:var(--ok)}
+@media(max-height:520px){#inkTrial .ink-top{position:relative}}
+@media(max-width:375px){#inkTrial .ink-top,#inkTrial .ink-body{padding-inline:12px}#inkTrial .ink-tabs button{padding-inline:7px}}
+</style>
+<dialog id="inkTrial" aria-labelledby="inkTitle"></dialog>
+<script>
+const inkMath = (/* colorMath */)()
+function inkPreview(sample,location,source,context,choice) {
+  const dialog=$('inkTrial')
+  const {text,background,minimum,shared,suggestion}=sample
+  const valid=value=>typeof value==='string' && /^#[\da-f]{6}$/i.test(value)
+  const common=shared?.common
+  const rows=(shared?.uses ?? [{background,minimum,location}]).filter(row=>valid(row.background) && [3,4.5].includes(row.minimum))
+  if (!rows.length || !valid(text) || !valid(suggestion.text)) return
+  const close=el('button',{type:'button',onclick:()=>dialog.close()},'关闭')
+  const picker=el('input',{type:'color','aria-label':'选择文字色'})
+  const input=el('input',{type:'text',spellcheck:false,autocomplete:'off','aria-label':'文字色 HEX','aria-describedby':'inkResult'})
+  const result=el('span',{id:'inkResult',role:'status'})
+  const note=el('span',{'aria-live':'polite'})
+  const copyButton=el('button',{type:'button',className:'ink-copy',onclick:async()=>{
+    const color=picker.value
+    try {
+      await navigator.clipboard.writeText(color)
+      note.textContent='已复制 '+color
+    } catch {
+      input.select()
+      note.textContent='请手动复制选中的色值'
+    }
+  }},'复制色值')
+  const choices=[['原色',text],['单处建议',suggestion.text]]
+  if (valid(common) && common!==suggestion.text) choices.push(['共用建议',common])
+  const buttons=choices.map(([title,value])=>el('button',{type:'button',title:value,onclick:()=>set(value)},title))
+  const save=choice && el('button',{type:'button',className:'ink-save',onclick:()=>{
+    const error=choice.save(picker.value)
+    if (error) note.textContent=error
+    else dialog.close()
+  }})
+  const draw=[]
+  const entries=rows.map((row,i)=>{
+    const bg=row.background
+    const current=inkMath.measure(text,bg)
+    const cell=color=>el('span',{className:'sample','aria-hidden':'true',style:'background:'+bg+';color:'+color})
+    const preview=cell(text), after=el('strong',{})
+    const position=row.location ? locateIssue({rule:'ink-preview',locations:[row.location],
+      message:'原字号文字 '+text+'，背景 '+bg+'。截图保留检查时的颜色。'},source) : null
+    if (position?.tagName==='BUTTON') position.setAttribute('aria-label','查看位置 · 第 '+(i+1)+' 组背景 '+bg)
+    draw.push(color=>{
+      preview.style.color=color ?? text
+      if (!color) {after.className='';after.textContent='等待输入';return false}
+      const ratio=inkMath.measure(color,bg), good=ratio>=row.minimum
+      after.className=good?'ink-good':'ink-bad'
+      after.textContent=inkMath.label(ratio)+(good?' 达标':' 不足')
+      return good
+    })
+    return el('div',{className:'ink-use'},
+      el('div',{className:'ink-rule'},el('span',{},'背景 '+bg+' · 至少 '+row.minimum+':1'),position),
+      el('div',{className:'ink-pair read-palette'},
+        el('div',{},cell(text),'原色 '+inkMath.label(current)),
+        el('div',{},preview,after)),i===0?save:null)
+  })
+  function set(value,typing=false) {
+    if (!typing) input.value=value
+    const raw=value.trim().replace(/^#/,'').toLowerCase()
+    const color='#'+(raw.length===3?[...raw].map(c=>c+c).join(''):raw)
+    const ok=valid(color)
+    if (ok) picker.value=color
+    input.setAttribute('aria-invalid',String(!ok))
+    copyButton.disabled=!ok
+    if (save) {
+      save.disabled=!ok || inkMath.measure(color,background)<minimum
+      save.textContent=!ok?'请先填写有效色值':save.disabled?'此处对比度不足':choice.color?'更新清单中此处的文字色':'用此色将这处加入修改清单'
+    }
+    note.textContent=''
+    buttons.forEach((b,i)=>b.setAttribute('aria-pressed',String(choices[i][1]===color)))
+    const passed=draw.filter(update=>update(ok?color:null)).length
+    result.className=ok && passed===rows.length?'ink-good':'ink-bad'
+    result.textContent=ok ? passed+' / '+rows.length+' 组达到门槛' : '请输入 3 位或 6 位十六进制色值'
+  }
+  picker.oninput=()=>set(picker.value)
+  input.oninput=()=>set(input.value,true)
+  const more=shared?.total>rows.length?'只列出 '+shared.total+' 组中的 '+rows.length+' 组。':''
+  const explain=shared?.incompatible?'没有一种不透明文字色能满足这些门槛。建议按背景分别设色。':
+    shared && !common?'没有找到合适的共用色，可继续尝试其他色值。':
+    shared?'同色文字可能来自不同样式，请先确认是否需要一起改色。':''
+  dialog.replaceChildren(el('div',{className:'ink-top'},
+    el('header',{},el('h2',{id:'inkTitle'},'文字试色'),close),
+    el('p',{className:'ink-context'},context+' · 原色 '+text),
+    el('div',{className:'ink-entry'},picker,input,copyButton),
+    el('div',{className:'ink-tabs'},buttons),
+    el('div',{className:'ink-summary'},result,note)),
+    el('div',{className:'ink-body'},
+      el('p',{className:'ink-context'},'按不透明纯色估算，原图不变。'+more),
+      explain?el('p',{className:'ink-explain'},explain):null,entries))
+  set(choice?.color ?? suggestion.text)
+  dialog.showModal()
+  dialog.scrollTop=0
+  input.focus({preventScroll:true})
+  input.select()
+}
+</script>

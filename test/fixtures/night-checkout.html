@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>确认订单 · 植物所</title>
+<style>
+  body { margin: 0; font: 16px/1.6 "PingFang SC", sans-serif; background: #faf9f2; color: #1b382d }
+  main { margin: 28px auto; width: calc(100% - 48px); max-width: 540px; container: receipt / inline-size }
+  header, p { display: flex; align-items: baseline; justify-content: space-between; gap: 12px }
+  header { font-weight: 600; border-bottom: 1px solid; padding-bottom: 12px }
+  small { font-size: 14px; font-weight: 400 }
+  h1 { font-size: 26px; margin: 30px 0 24px }
+  p { margin: 8px 0 }
+  footer { border-top: 1px dashed; margin: 20px 0; padding-top: 6px }
+  strong { font-size: 22px; font-variant-numeric: tabular-nums }
+  a { display: block; margin-top: 20px; text-align: center; font-weight: 600; background: #174d39; color: white; padding: 12px; border-radius: 6px; text-decoration: none }
+  @media (prefers-color-scheme: dark) {
+    body { background: #10251f; color: #f1f3df }
+    header, strong { color: #cee99f }
+    a { background: #cee99f; color: #10251f }
+    /* 回归样例，窄屏深色下支付入口意外消失。 */
+    @container receipt (max-width: 360px) { a { display: none } }
+  }
+</style>
+<main>
+  <header>植物所 <small>温室自提</small></header>
+  <h1>确认订单</h1>
+  <p>银叶桉 · 一束 <span>¥68</span></p>
+  <p>陶土花瓶 · 小号 <span>¥59</span></p>
+  <footer><p>合计 <strong>¥127.00</strong></p><a href="/pay">确认支付</a></footer>
+</main>
+</html>

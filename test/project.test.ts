@@ -2,7 +2,7 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 
@@ -30,7 +30,7 @@ let s = ''; process.stdin.on('data', (d) => (s += d)).on('end', () => {
 chmodSync(join(bin, 'claude'), 0o755)
 const P = await import('../src/project.ts')
 const { newRun, saveRun } = await import('../src/store.ts')
-const { apply, mergeApplied } = await import('../src/apply.ts')
+const { apply, gitState, mergeApplied } = await import('../src/apply.ts')
 const { studio } = await import('../src/studio.ts')
 const { devCommand, freePort, startDev } = await import('../src/devserver.ts')
 const { writeEdits } = await import('../src/agents.ts')
@@ -111,6 +111,17 @@ test('仅改页面保留通过和回答，改要求清除旧决定，历史设�
   assert.deepEqual([saved.settled, saved.answers, saved.questions, saved.feedback, saved.pages[0]!.approved], [false, [], [], undefined, undefined])
   assert.equal(existsSync(P.designFile(p)), false)
   assert.equal(P.pageRuns(saved.pages[0]!)[0]!.id, old.id)
+})
+
+test('项目轮询能识别未提交的文件，仅读取状态时不写回 Git 索引',async()=>{
+  const dir=site('read-only-status'), p=make(dir)
+  // 只改变时间戳，让普通 git status 有机会更新 stat 缓存，同时留下一个真实改动。
+  utimesSync(join(dir,'a.css'),1000000000,1000000000)
+  writeFileSync(join(dir,'more.html'),'改动')
+  const index=join(dir,'.git','index'), before=readFileSync(index)
+  const state=await gitState(p)
+  assert.deepEqual(state.dirty,['more.html'])
+  assert.ok(before.equals(readFileSync(index)),'状态查询不应写回索引')
 })
 
 test('合并只使用记录的提交，遇到真正的冲突才撤回，保留用户自己的合并', async () => {
@@ -286,12 +297,46 @@ test('改源码核对目标链接，跳转参数变化需要修正，动态签�
   })
 })
 
+test('项目修复失效的上传入口后保留文件筛选和软键盘提醒，关联页只提醒，不带筛选原文',async()=>{
+  const dir=site('upload-review')
+  for (const name of ['index.html','same.html']) {
+    const file=join(dir,name)
+    writeFileSync(file,readFileSync(file,'utf8')+
+      '<main><input hidden type="file" multiple id="private-photo" accept=".private-original">'+
+      '<label for="private-photo">选照片</label><input inputmode="numeric" aria-label="单号"></main>')
+  }
+  git(dir,'commit','-qam','售后入口')
+  process.env.PLAN=JSON.stringify({h1:{'font-size':'24px'}})
+  process.env.UNMET='[]'
+  const p=await ready(dir)
+  writeFileSync(log,'')
+  process.env.EDIT=JSON.stringify([
+    [['a.css','h1{font-size:16px','h1{font-size:24px'],['index.html','for="private-photo"','for="private-missing"'],
+      ['index.html','.private-original','.private-replacement'],['index.html','inputmode="numeric"','inputmode="text"'],
+      ['same.html',' multiple','']],
+    [['index.html','for="private-missing"','for="private-photo"']],
+  ])
+  const updated=await apply(p)
+  const edits=calls().filter(c=>c.kind==='edit')
+  assert.equal(edits.length,2)
+  assert.match(edits[1].text,/不再关联文件框.*main > label/)
+  const main=updated.pages[0]!.accessibility ?? []
+  for (const rule of ['field-accept','field-keyboard']) assert.ok(main.some(f=>f.rule===rule && f.level==='warn'))
+  const other=updated.others?.find(o=>o.path==='/same.html')
+  assert.equal(other?.pixels,0)
+  assert.ok(other?.accessibility?.some(f=>f.rule==='field-upload' && f.level==='warn'))
+  assert.doesNotMatch(JSON.stringify([edits,P.loadProject(p.id).applied]),/private-/)
+})
+
 test('改源码核对表单：不可见的选项变动阻止提交，修好后保留关联页提醒，核对信息不带原值', async t => {
   const dir = site('form-guard')
   for (const name of ['index.html','same.html']) {
     const file = join(dir,name)
     writeFileSync(file, readFileSync(file,'utf8') +
-      '<form id="private-delivery"></form><input id="private-street" name="private-key" form="private-delivery" aria-label="地址" value="private-address">' +
+      '<form id="private-delivery" method="post" action="/orders?id=private-order"></form><input id="private-street" name="private-key" form="private-delivery" aria-label="地址" value="private-address">' +
+      '<button id="private-confirm" form="private-delivery">预约</button>' +
+      '<textarea aria-label="备注" maxlength="120"></textarea>' +
+      '<script>document.forms[0].action+="&private-stamp="+crypto.randomUUID()</script>' +
       '<select aria-label="配送"><option>自提</option><option value="private-code">private-label</option></select>' +
       '<button role="combobox" aria-expanded="false" aria-controls="slots" aria-label="时间">早上</button>' +
       '<ul id="slots" hidden role="listbox"><li role="option">早上</li><li role="option">private-slot</li></ul>')
@@ -310,18 +355,24 @@ test('改源码核对表单：不可见的选项变动阻止提交，修好后�
   writeFileSync(log,'')
   process.env.EDIT = JSON.stringify([
     [style,['index.html','name="private-key"','readonly'],disable('same.html'),
+      ['index.html','id=private-order','id=private-wrong'],['same.html','/orders?','/draft?'],
+      ...['index.html','same.html'].map(name=>[name,'maxlength="120"','maxlength="6"']),
       ['same.html','form="private-delivery"',''],['index.html','id="slots"','id="slots" aria-busy="true"']],
-    [['index.html','readonly','name="private-key"']],
+    [['index.html','readonly','name="private-key"'],['index.html','id=private-wrong','id=private-order'],['index.html','maxlength="6"','maxlength="120"']],
   ])
   const done = await apply(p)
   const edits = calls().filter(c=>c.kind==='edit')
   assert.equal(edits.length,2)
   assert.match(edits[1].text,/第 1 个表单控件，变为只读/)
   assert.match(edits[1].text,/失去提交名称.*body > input/)
+  assert.match(edits[1].text,/提交地址查询参数变化.*body > button/)
+  assert.match(edits[1].text,/长度上限从 120 降至 6.*body > textarea/)
+  assert.ok(done.pages[0]!.accessibility?.some(f=>f.rule==='form-variable' && f.level==='warn'))
   assert.ok(done.pages[0]!.accessibility?.some(f=>f.rule==='field-options-incomplete' && f.level==='warn'))
   const other = done.others?.find(x=>x.path==='/same.html')
   assert.equal(other?.pixels,0)
   assert.ok(other?.accessibility?.some(f=>f.rule==='field-binding' && f.level==='warn' && f.message.includes('不再关联表单')))
+  assert.ok(other?.accessibility?.some(f=>f.rule==='form-destination' && f.level==='warn' && f.message.includes('提交路径变化')))
   const warning = other?.accessibility?.find(f=>f.rule==='field-changed')
   assert.equal(warning?.level,'warn')
   assert.match(warning!.message,/可选项从 2 项减至 1 项/)
@@ -338,6 +389,7 @@ test('改源码核对表单：不可见的选项变动阻止提交，修好后�
       await locate.waitFor()
       const affected = tab.locator('.related-page').filter({has:locate})
       assert.match(await affected.locator('.related-title').innerText(),/same.html\s*表单提醒/)
+      assert.match(await affected.innerText(),/复查方法.*7 个英文字母/)
       assert.match(await affected.locator('.choice-change').innerText(),/禁用.*改后第 2 项/)
       assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),390)
       assert.equal(await locate.locator('..').locator('b').innerText(),'表单')
@@ -658,10 +710,13 @@ test('自动找页面跳过可能执行操作的链接，保留列表、管理�
   })
 })
 
-test('源码只在 767px 溢出也要修正，大字检查复用已通过方案的设置，截图只来自最终一轮', { timeout: 100_000 }, async t => {
+test('源码只在 767px 溢出也要修正，大字检查复用已通过方案的设置，截图只来自最终一轮', { timeout: 150_000 }, async t => {
   const dir = site('checked-layout')
   const file = join(dir,'index.html')
   writeFileSync(file,readFileSync(file,'utf8')+'<select aria-label="配送"><option>自提</option><option>快递</option></select>')
+  // 使用随字号增大的行高，只在 320px 引入裁切，避免两组都有固定行高导致的重叠。
+  const css = join(dir,'a.css')
+  writeFileSync(css, readFileSync(css,'utf8') + 'body,h1{line-height:1.6}body{box-sizing:border-box;padding:12px}.bar a{margin-right:6px}')
   git(dir,'commit','-qam','配送方式')
   process.env.PLAN = JSON.stringify({ h1: { 'font-size': '24px' } })
   process.env.UNMET = '[]'
@@ -674,14 +729,15 @@ test('源码只在 767px 溢出也要修正，大字检查复用已通过方案�
     const checked = await fit(page.case, approved.id, [{ width:767, height:900 }])
     approved.fit = checked.map(({size,findings}) => ({ size, findings, shot:true }))
     saveRun(approved)
+    await reading(page.case, approved.id, { size: { width:320, height:740 }, dark:false })
     await reading(page.case, approved.id, { size: { width:390, height:700 }, dark:true })
   } finally { await source.stop() }
   const reviewDir = runDir(page.case, approved.id)
-  const review = () => ['run.json','fit/767x900/after.png','reading/report.json','reading/large.png'].map(f => readFileSync(join(reviewDir,f)))
+  const review = () => ['run.json','fit/767x900/after.png','reading/report.json','reading/large.png','reading/history/320x740-light-p1/large.png'].map(f => readFileSync(join(reviewDir,f)))
   const original = review()
   const size = ['a.css','h1{font-size:16px','h1{font-size:24px']
   const wrong = '@media(width:767px){body{width:900px}option+option{display:none}}'
-  const clip = 'p{white-space:nowrap;width:112px;overflow:hidden}'
+  const clip = '@media(width:320px){p{white-space:nowrap;width:112px;overflow:hidden}}'
   writeFileSync(log, '')
   process.env.EDIT = JSON.stringify([[size, ['a.css','', wrong + clip]], [['a.css',wrong,'']]])
   const result = await apply(p)
@@ -693,7 +749,14 @@ test('源码只在 767px 溢出也要修正，大字检查复用已通过方案�
   assert.deepEqual(result.pages[0]!.sizes?.map(s => [s.size,s.diffs,s.pixels]), [['767x900',[],0]])
   const read = result.pages[0]!.reading!
   assert.deepEqual([read.width, read.height, read.dark], [390,700,true])
-  assert.ok(read.tests[0]!.findings.some(f => f.rule === 'text-clipped' && f.message.includes('三笔待发货')), JSON.stringify(read.tests))
+  assert.ok(read.tests.every(t => !t.findings.length), JSON.stringify(read.tests))
+  assert.equal(result.pages[0]!.readingError, undefined)
+  const history = result.pages[0]!.readingHistory!
+  assert.deepEqual(history.map(r => r.key), ['320x740-light-p1'])
+  const narrow = history[0]!.report
+  assert.ok(narrow.tests[0]!.findings.some(f => f.rule === 'text-clipped' && f.message.includes('三笔待发货')), JSON.stringify(narrow.tests))
+  assert.deepEqual(narrow.tests[0]!.comparison?.matches,[{state:'actual'}])
+  assert.deepEqual(narrow.design?.images,['normal','large','spacing'])
   assert.deepEqual(review(),original)
   assert.equal(git(dir, 'status', '--porcelain'),'')
   assert.equal(git(dir, 'worktree', 'list').split('\n').length,1)
@@ -706,7 +769,22 @@ test('源码只在 767px 溢出也要修正，大字检查复用已通过方案�
   assert.equal(png.readUInt32BE(16),767)
   assert.deepEqual(png,Buffer.from(await (await image('kind=expected&size=767x900')).arrayBuffer()))
   assert.equal((await image(query,'old')).status,400)
-  for (const invalid of ['kind=actual&size=766x900','kind=actual&size=../','kind=actualReading&mode=wrong',query + '&run=' + approved.id]) {
+  const archived = 'kind=actualReading&mode=large&record=320x740-light-p1'
+  const shot = archived + '&t=' + narrow.checkedAt
+  assert.equal((await image(shot,'old')).status,400)
+  const designShot = shot.replace('actualReading','designReading')
+  const draft = join(reviewDir,'reading/history/320x740-light-p1/large.png')
+  // 同一版方案如果后来重新检查，提交时的左图仍须保持不变。
+  try {
+    writeFileSync(draft, original[3]!)
+    assert.deepEqual(Buffer.from(await (await image(designShot)).arrayBuffer()),original.at(-1))
+  } finally { writeFileSync(draft, original.at(-1)!) }
+  for (const invalid of [designShot.replace('light','dark'),designShot.replace('large','../'),designShot.split('&t=')[0]!,
+      designShot + '&run=' + approved.id,designShot.replace(String(narrow.checkedAt),'1')]) {
+    assert.equal((await image(invalid)).status,400)
+  }
+  for (const invalid of [archived, archived + '&t=1',shot.replace('light','dark'),shot + '&size=767x900',
+    shot + '&run=' + approved.id,shot.replace('320x740-light-p1','..'), 'kind=actualReading&mode=large&t=1','kind=actual&size=766x900','kind=actual&size=../','kind=actualReading&mode=wrong',query + '&run=' + approved.id]) {
     assert.equal((await image(invalid)).status,400)
   }
   await withBrowser(async b => {
@@ -724,11 +802,55 @@ test('源码只在 767px 溢出也要修正，大字检查复用已通过方案�
       assert.match(await pair.locator('img').first().getAttribute('src') ?? '', /kind=expected/)
       await tab.keyboard.press('Escape')
       assert.doesNotMatch(await tab.locator('aside').innerText(), /object HTML/)
+      assert.match(await tab.locator('aside').innerText(), /阅读设置需确认/)
+      const only = tab.getByLabel(/只复查每页最新一组阅读设置，跳过其余 1 组/)
+      assert.equal(await only.isChecked(), false)
+      const records = tab.getByRole('group',{name:'已保存的阅读检查'})
+      const pic = tab.locator('.reading img')
+      await tab.setViewportSize({width:320,height:820})
+      const columns = await tab.locator('.reading .read-row').evaluateAll(rows => rows.map(row =>
+        Array.from(row.children, el => Math.round(el.getBoundingClientRect().left))))
+      assert.equal(columns[0]!.length,3)
+      assert.deepEqual(columns[0],columns[1])
+      await tab.setViewportSize({width:1240,height:880})
+      await pic.evaluate((i:HTMLImageElement) => i.decode())
+      assert.equal(await pic.evaluate((i:HTMLImageElement) => i.naturalWidth),390)
+      await records.getByRole('button',{name:/390×700 深色/}).press('ArrowDown')
+      assert.equal(await records.getByRole('button',{name:/320×740 浅色/}).getAttribute('aria-pressed'),'true')
+      await tab.getByText('仅在实际页检出',{exact:true}).waitFor()
+      await tab.getByRole('button',{name:'与设计稿滑动对比'}).click()
+      const contrast = tab.getByRole('dialog',{name:/320×740 浅色.*字号 200%/})
+      await contrast.getByRole('slider').press('ArrowLeft')
+      assert.equal(await contrast.getByRole('slider').inputValue(),'49')
+      const shots=contrast.locator('img')
+      for (const [i,kind] of ['designReading','actualReading'].entries()) {
+        const picture=shots.nth(i)
+        await picture.evaluate((img:HTMLImageElement)=>img.decode())
+        assert.equal(await picture.evaluate((img:HTMLImageElement)=>img.naturalWidth),320)
+        assert.match(await picture.getAttribute('src') ?? '',new RegExp('kind='+kind+'.*record=320x740-light-p1.*mode=large'))
+      }
+      await tab.keyboard.press('Escape')
       await tab.getByRole('button',{name:/查看位置.*三笔待发货.*裁切/}).click()
       const overlay = tab.locator('#issueFrame')
       await overlay.locator('i').waitFor()
       assert.match(await overlay.locator('img').getAttribute('src') ?? '',/kind=actualReading.*mode=large/)
-      assert.equal(await overlay.locator('img').evaluate((i: HTMLImageElement) => i.naturalWidth),390)
+      assert.equal(await overlay.locator('img').evaluate((i: HTMLImageElement) => i.naturalWidth),320)
+      await tab.locator('#issuePair').getByRole('button',{name:'原字号'}).press('Space')
+      await overlay.locator('i').waitFor()
+      assert.match(await overlay.locator('img').getAttribute('src') ?? '',/kind=actualReading.*record=320x740-light-p1.*mode=normal/)
+      await tab.keyboard.press('Escape')
+      await only.check()
+      writeFileSync(log,'')
+      process.env.EDIT = JSON.stringify([[size]])
+      await tab.getByRole('button',{name:'重新改到项目里'}).click()
+      await tab.getByText('本次只复查了通过稿最新一组阅读设置。').waitFor({timeout:60000})
+      const last = P.loadProject(p.id).applied!.pages[0]!
+      assert.equal(last.reading?.width,390)
+      assert.equal(last.readingHistory,undefined)
+      assert.equal(await records.count(),0)
+      assert.equal((await image(shot)).status,400)
+      assert.equal((await image(designShot)).status,400)
+      assert.deepEqual(review(),original)
     } finally { await tab.close() }
   })
 })
@@ -769,14 +891,164 @@ test('补改中途失败时，按前一轮源码复查，无法判断的尺寸�
   approved.fit = [{size:'390x844',shot:false,findings:[{rule:'unstable_page',level:'fail',message:'一直在变'}]}]
   saveRun(approved)
   writeFileSync(log,'')
+  // 旧设置超出当前截图上限，仍需继续复查有效设置。
+  const { readingDir, saveReading } = await import('../src/reading.ts')
+  const images = new Map(['normal','large','spacing'].map(k => [k,Buffer.from('test')]))
+  for (const width of [9000,390]) saveReading(readingDir(page.case,approved.id),
+    {width,height:740,dark:false,screen:1,checkedAt:Date.now(),tests:[]},images)
+  rmSync(join(readingDir(page.case,approved.id),'spacing.png'))
   // 第二轮写完一个文件后因删除不存在的文件退出。
   process.env.EDIT = JSON.stringify([[['a.css','h1{font-size:16px','h1{font-size:23px']],
     [['same.html','没用公共样式','中断前的脏数据'], ['missing.html','',null]]])
   const ok = await apply(p)
   assert.equal(calls().filter(c => c.kind === 'edit').length,2)
   assert.ok(ok.pages[0]!.sizes![0]!.skipped)
+  assert.match(ok.pages[0]!.readingError ?? '', /9000×740 浅色 第 1 屏.*尺寸无效/)
+  assert.equal(ok.pages[0]!.reading?.width,390)
+  assert.deepEqual(ok.pages[0]!.reading?.design?.images,['normal','large'])
+  assert.equal(ok.pages[0]!.reading?.tests[0].comparison,undefined)
+  assert.equal(ok.pages[0]!.readingHistory,undefined)
   assert.ok(ok.pages[0]!.diffs.some(d => d.includes('font-size')))
   assert.ok(!ok.others?.some(o => o.path === '/same.html'))
   assert.match(git(dir,'show',ok.branch + ':a.css'),/font-size:23px/)
   assert.match(git(dir,'show',ok.branch + ':same.html'),/没用公共样式/)
+})
+
+test('源码指定色独立于对比度，复查同一页两组历史条件并定位两边的原图', {timeout:120000}, async t=>{
+  const dir=site('ink-delivery')
+  const css=join(dir,'a.css')
+  writeFileSync(css,readFileSync(css,'utf8').replace('#1890ff','#15569a')+'body,h1{line-height:1.6}')
+  git(dir,'commit','-qam','排版')
+  process.env.PLAN=JSON.stringify({p:{color:'#555555'}})
+  process.env.UNMET='[]'
+  const p=await ready(dir), x=p.pages[0]!
+  const {loadRun}=await import('../src/store.ts')
+  const {reading}=await import('../src/pipeline.ts')
+  const {revisionChoices,recheckPlan}=await import('../src/recheck.ts')
+  const approved=loadRun(x.case,x.approved!)
+  const from=newRun(x.case,'tune')
+  from.status='candidate'
+  from.changes=[{ref:'e1',property:'color',value:'#999999',from:'#999999',selectors:['p'],reason:'测试',label:'订单',region:'body'}]
+  saveRun(from)
+  const source=await P.connect(p)
+  P.pointTo(p,source.url)
+  try {
+    const small={size:{width:320,height:740},dark:false}, large={size:{width:390,height:700},dark:true}
+    const first=await reading(x.case,from.id,small), second=await reading(x.case,from.id,large)
+    const choices=[...revisionChoices(from,second,[first])].filter(([,v])=>v.paths[0]==='body > p' && v.rule==='axe-color-contrast')
+    assert.equal(choices.length,2)
+    approved.recheck=recheckPlan(from,second,choices.map(([key])=>({key,color:'#555555'})),[first])
+    saveRun(approved)
+    const design=await reading(x.case,approved.id,small)
+    assert.equal(design.contrast?.observed?.[0].text,'#555555')
+    assert.ok(design.contrast?.observed?.[0].inkTextKey)
+    await reading(x.case,approved.id,large)
+  } finally {await source.stop()}
+  writeFileSync(log,'')
+  process.env.EDIT=JSON.stringify([[['a.css','p{color:#999}','p{color:#555}@media(width:320px){p{color:#37495b}}']]])
+  const result=await apply(p)
+  assert.equal(calls().filter(c=>c.kind==='edit').length,1)
+  const item=result.pages[0]!
+  assert.equal(item.readingError,undefined)
+  assert.equal(item.reading?.colorChecks?.[0].status,'match')
+  const history=item.readingHistory![0]!.report
+  assert.equal(history.contrast?.findings.length,0)
+  const proof=history.colorChecks![0]
+  assert.equal(proof.status,'different')
+  assert.equal(proof.design?.text,'#555555')
+  assert.equal(proof.actual?.text,'#37495b')
+  assert.doesNotMatch(JSON.stringify(proof),/三笔待发货/)
+  assert.equal(git(dir,'status','--porcelain'),'')
+  assert.equal(git(dir,'worktree','list').split('\n').length,1)
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  const view=await (await fetch(s.url+'api/state')).text()
+  assert.doesNotMatch(view,/inkTextKey/)
+  await withBrowser(async browser=>{
+    const tab=await browser.newPage({viewport:{width:320,height:820}})
+    tab.setDefaultTimeout(6000)
+    try {
+      await tab.goto(s.url)
+      const panel=tab.locator('.reading')
+      await panel.getByText('通过稿和实际页均采用指定色').waitFor()
+      const delivery=tab.locator('.deliveryBox')
+      assert.ok(!await delivery.getByLabel('附上截图').isChecked())
+      const outdated=await fetch(s.url+'api/delivery',{method:'POST',headers:{origin:s.url.slice(0,-1)},body:JSON.stringify({commit:'old'})})
+      assert.equal(outdated.status,400)
+      await delivery.getByLabel('附上截图').check()
+      await delivery.getByRole('button',{name:'保存交付核对报告'}).click()
+      await delivery.getByText(/images\.html/).waitFor()
+      const report=join(P.projectDir(p.id),'delivery-'+result.commit+'-images.html')
+      const html=readFileSync(report,'utf8')
+      assert.doesNotMatch(html,/inkTextKey|截图缺失|截图不可用/)
+      assert.equal(html.match(/<img /g)?.length,14)
+      const scope=delivery.locator('summary')
+      await scope.press('Enter')
+      await delivery.getByRole('button',{name:'清空'}).click()
+      const save=delivery.getByRole('button',{name:'保存交付核对报告'})
+      assert.ok(await save.isDisabled())
+      await delivery.getByRole('button',{name:'只选需复核'}).press('Enter')
+      assert.match(await scope.innerText(),/1 \/ 3 项 · 最多 6 张图/)
+      assert.equal(await delivery.evaluate(e=>e.scrollWidth<=e.clientWidth),true)
+      await tab.route('**/api/delivery',route=>route.fulfill({status:400,json:{error:'截图总计超过 64 MB，请减少选中项或关闭附图'}}),{times:1})
+      await save.click()
+      await delivery.getByText(/超过 64 MB/).waitFor()
+      assert.match(await scope.innerText(),/1 \/ 3 项/)
+      await scope.press('Enter')
+      await save.click()
+      const saved=await delivery.getByText(/selection-.*images\.html/).innerText()
+      const excerpt=readFileSync(saved.replace(/^已保存到 /,''),'utf8')
+      assert.match(excerpt,/节选 · 仅包含 1 \/ 3 项/)
+      assert.match(excerpt,/#37495b/)
+      assert.doesNotMatch(excerpt,/390×700|主尺寸|未见异常<\/strong>/)
+      assert.equal(excerpt.match(/<img /g)?.length,6)
+      assert.equal(readFileSync(report,'utf8'),html)
+      const {pathToFileURL}=await import('node:url')
+      const {auditPage}=await import('../src/audit.ts')
+      const offline=await browser.newPage({offline:true,javaScriptEnabled:false,viewport:{width:320,height:820}})
+      try {
+        await offline.goto(pathToFileURL(report).href)
+        const section=offline.locator('section').filter({hasText:'实际页与指定色不同'})
+        assert.match(await section.innerText(),/320×740 浅色/)
+        assert.match(await section.innerText(),/指定 #555555/)
+        assert.match(await section.innerText(),/实际页原字号下未检出对比度提醒/)
+        assert.equal(await section.locator('.cmd .v2').count(),1)
+        assert.match(await section.innerText(),/#37495b/)
+        for (const side of ['通过稿','实际页']) {
+          const link=section.getByRole('link',{name:new RegExp('查看'+side+'位置')})
+          await link.press('Enter')
+          assert.equal(await section.locator('figure:has(:target) figcaption').innerText(),side)
+          await offline.keyboard.press('Enter')
+          assert.equal(await link.evaluate(e=>e===document.activeElement),true)
+        }
+        assert.equal(await offline.evaluate(()=>document.documentElement.scrollWidth),320)
+        assert.equal(await offline.locator('script').count(),0)
+      } finally {await offline.close()}
+      const audit=await browser.newPage({offline:true,viewport:{width:1100,height:800}})
+      try {
+        await audit.goto(pathToFileURL(report).href)
+        assert.deepEqual((await auditPage(audit)).map(i=>i.id),[])
+      } finally {await audit.close()}
+      assert.match(await tab.locator('aside').innerText(),/指定文字色需确认/)
+      const small=panel.getByRole('button',{name:/320×740 浅色.*1 处指定色需确认/})
+      await small.press('Enter')
+      const color=panel.locator('.read-ink')
+      assert.match(await color.innerText(),/实际页与指定色不同/)
+      assert.match(await color.innerText(),/#37495b/)
+      assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),320)
+      for (const [name,kind] of [['通过稿','designReading'],['实际页','actualReading']]) {
+        const button=color.getByRole('button',{name:new RegExp('查看位置.*'+name)})
+        await button.press('Enter')
+        const shot=tab.locator('#issueFrame img')
+        await tab.locator('#issueFrame i').waitFor()
+        await shot.evaluate((img:HTMLImageElement)=>img.decode())
+        const src=await shot.getAttribute('src') ?? ''
+        assert.match(src,new RegExp('kind='+kind))
+        assert.match(src,/record=320x740-light-p1/)
+        assert.match(src,/mode=normal/)
+        await tab.keyboard.press('Escape')
+        assert.ok(await button.evaluate(e=>document.activeElement===e))
+      }
+    } finally {await tab.close()}
+  })
 })

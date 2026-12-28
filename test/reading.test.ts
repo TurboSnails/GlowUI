@@ -101,3 +101,38 @@ test('容器切换后文字消失、跨元素遮挡和横向越界各自报告',
     } finally { await page.context().close() }
   })
 })
+
+test('阅读命令一次核对两种配色，浅色独有的提醒也影响退出码，单组输出仍兼容旧脚本', t=>{
+  const home=mkdtempSync(join(tmpdir(),'glowui-reading-both-'))
+  t.after(()=>rmSync(home,{recursive:true,force:true}))
+  const cli=(...args:string[])=>spawnSync(process.execPath,['src/cli.ts',...args],{encoding:'utf8',env:{...process.env,GLOWUI_HOME:home}})
+  const path=join(home,'shop.html')
+  writeFileSync(path,`<!doctype html><html lang="zh"><title>订单</title>
+    <style>button{width:104px;white-space:nowrap;overflow:hidden;font:16px/1.5 system-ui}
+    @media(prefers-color-scheme:dark){button{width:240px}}</style>
+    <main><button>确认收货</button></main></html>`)
+  const create=cli('new','shop','--html',path,'--size','390x844','--scale','1','--dark')
+  assert.equal(create.status,0,create.stderr)
+  const run=(...args:string[])=>cli('reading','shop','--size','320x740','--both-schemes',...args)
+  for(const flag of ['--dark','--light']) assert.match(run(flag).stderr,/--both-schemes.*不能/)
+  const pair=run('--json')
+  assert.equal(pair.status,3,pair.stderr)
+  const {colorScheme,results}=JSON.parse(pair.stdout)
+  assert.equal(colorScheme,'both')
+  assert.deepEqual(results.map((r:any)=>[r.width,r.height,r.dark,r.tests.length]),[[320,740,false,2],[320,740,true,2]])
+  assert.ok(results[0].tests[0].findings.length)
+  assert.deepEqual(results[1].tests.map((row:any)=>row.findings),[[],[]])
+  assert.doesNotMatch(pair.stdout,/imageHashes/)
+  const summary=run()
+  assert.equal(summary.status,3,summary.stderr)
+  const lines=summary.stdout.split('\n').filter(l=>l.startsWith('阅读检查'))
+  assert.equal(lines.length,2)
+  const dir=join(home,'runs','shop','.reading')
+  assert.ok(lines[0].endsWith('浅色  '+join(dir,'history','320x740-light-p1')))
+  assert.ok(lines[1].endsWith('深色  '+dir))
+  for (const line of lines) assert.ok(existsSync(join(line.split('  ').at(-1)!,'large.png')))
+  const single=cli('reading','shop','--json')
+  assert.equal(single.status,0,single.stderr)
+  assert.equal(JSON.parse(single.stdout).dark,true)
+  assert.doesNotMatch(single.stdout,/imageHashes|results/)
+})

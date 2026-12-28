@@ -3,9 +3,9 @@ import { positions } from './positions.ts'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
 import { accessSync, constants, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { delimiter, extname, join, resolve, sep } from 'node:path'
+import { delimiter, dirname, extname, join, resolve, sep } from 'node:path'
 import { AGENTS, BIN, ownAgents, stopAgents, type AgentId } from './agents.ts'
-import { withBrowser } from './browser.ts'
+import { assetExtensions, withBrowser } from './browser.ts'
 import { create } from './cases.ts'
 import { fitVerdict, trimmable, type Finding } from './check.ts'
 import { comparisonExamples, comparisonText, lastBatch } from './fit-comparison.ts'
@@ -13,11 +13,12 @@ import { changelog, exportRun } from './export.ts'
 import { saveReport } from './report.ts'
 import { saveScript } from './freeze.ts'
 import { BOOST, DIRECTIONS, toCss } from './patch.ts'
-import { accept, design, fit, fitFix, merge, planFit, reading, rebuild, repeatFit, snapshot, tune } from './pipeline.ts'
-import { readingDir, readingFiles, readingImage, type ReadingReport } from './reading.ts'
+import { accept, design, fit, fitFix, merge, planFit, readingBatch, rebuild, repeatFit, snapshot, tune } from './pipeline.ts'
+import { readingDir, readingFiles, readingEvidence, readingHistory, type ReadingReport } from './reading.ts'
 import { loadReview, serve as review } from './review.ts'
+import { comparisonChecklist } from './comparison-checklist.ts'
 import { comparisonView, visualReport } from './visual-report.ts'
-import { deltaView } from './comparison-recheck.ts'
+import { readComparisonFile, verifiedRecord } from './comparison-recheck.ts'
 import { compareFiles, compareSizes, type Report } from './scene.ts'
 import { optionExamples } from './select-options.ts'
 import { image, inspectionPage, json, serve } from './serve.ts'
@@ -119,7 +120,36 @@ function savedPage(dir: string, b: any) {
   }
   return file
 }
-function comparison(dir: string, side: string, input: any) {
+function checkRecordSize(record: any) {
+  // 单页工具最多选 4 个尺寸，另有 9 个切换点样本。双配色时每个尺寸有两行。
+  if (!Array.isArray(record?.rows) || !record.rows.length || record.rows.length>(record.version===3?26:13))
+    return fail('请使用上次比较的完整尺寸记录复查，单页工具最多复查 13 个尺寸')
+  for (const row of record.rows) size(row?.size)
+}
+
+// 两版可以有同名样式表。每一侧的 HTML 只能加载这一侧临时目录中的素材。
+function comparison(root: string, side: string, input: any, assets:unknown) {
+  const dir=join(root,side)
+  mkdirSync(dir)
+  const file=comparisonFile(dir,side,input)
+  if (assets===undefined) return file
+  if (!file.endsWith('.html') || !Array.isArray(assets) || !assets.length || assets.length>1000)
+    return fail('每份 HTML 最多附带 1000 个样式、图片和字体文件')
+  for (const asset of assets) {
+    if (typeof asset?.path!=='string' || !assetExtensions.includes(extname(asset.path).toLowerCase()))
+      return fail('比较网页时只支持样式表、图片和字体文件')
+    const parts=asset.path.split('/')
+    if (parts.length>64 || parts.some((part:string)=>part.startsWith('.'))) return fail('请检查素材文件夹的层级和文件名')
+    const path=join(dir,...parts.map((name:string)=>filename({name})))
+    const body=bytes(asset.data)
+    try {
+      mkdirSync(dirname(path),{recursive:true})
+      writeFileSync(path,body,{flag:'wx'})
+    } catch {return fail('素材路径重复或无法写入，请检查素材文件夹')}
+  }
+  return file
+}
+function comparisonFile(dir: string, side: string, input: any) {
   const list = Array.isArray(input) ? input : [input]
   if (list.length === 1 && !/\.uitree\.json$/i.test(filename(list[0]))) return upload(dir, side, list[0], 'compare')
   const tree = list.find((f) => /\.uitree\.json$/i.test(filename(f))), pic = list.find((f) => /\.png$/i.test(filename(f)))
@@ -167,8 +197,8 @@ function message(s: string) {
     .replace(/请先看 before.png/g, '请先看改前截图').replace(/另建案例/g, '新建记录')
     .replace(/glowui save-script 输出的脚本/g, '“登录后的页面怎么保存”里复制的脚本')
 }
-const findings = (all: Finding[]) => all.map(({ rule, level, message: s, locations, options, hitArea }) => ({
-  rule, level, message:message(s), locations, hitArea, ...(options ? {optionExamples:optionExamples(options)} : {}),
+const findings = (all: Finding[]) => all.map(({ rule, level, message: s, testHint, locations, options, hitArea }) => ({
+  rule, level, message:message(s), testHint, locations, hitArea, ...(options ? {optionExamples:optionExamples(options)} : {}),
 }))
 type Retry = { picks: { run: string; indexes: number[] }[] } | { fix: string; dark?: boolean }
 
@@ -260,7 +290,10 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     if (r.status === 'failed') writeJson(retryFile(r), retry)
     return { run: r.id }
   }
-  const report = (id: string, run?: string) => db.data<ReadingReport>(join(readingDir(id, run), 'report.json'))
+  const reports = (id:string,run?:string) => {
+    const dir=readingDir(id,run), reading=db.data<ReadingReport>(join(dir,'report.json'))
+    return reading ? {reading, history:readingHistory(dir,file=>db.data<ReadingReport>(file))} : {}
+  }
   const scanFile = (id: string, run?: string) => db.safe(join(fitDir(id, run), 'scan.json'))
   const fits = (id: string, r?: Run) => {
     const dir = db.safe(fitDir(id, r?.id))
@@ -283,7 +316,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     const list = db.runs(id).filter((r) => !r.replaced), dirs = directions(c)
     return {
       id, title: c.title, kind: src.kind, viewport: c.viewport, dark: c.colorScheme === 'dark', private: dir === join(ROOT, 'private', id),
-      now: existsSync(nowFile(id)), reading: report(id), ready: ready(c), accepted, hints, directions: dirs, url: src.kind === 'url' ? src.url : undefined,
+      now: existsSync(nowFile(id)), ...reports(id), ready: ready(c), accepted, hints, directions: dirs, url: src.kind === 'url' ? src.url : undefined,
       fits: fits(id), fitNote: db.data<string>(scanFile(id)),
       locked: c.locked, hide: c.hide ?? [], rewrite: src.kind !== 'url' && !list.some((r) => r.kind === 'tune' && r.status !== 'failed'),
       brief: src.kind === 'brief' ? db.read(join(dir, src.path), () => readFileSync(join(dir, src.path), 'utf8')) : undefined,
@@ -293,7 +326,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         name: `方案 ${i + 1} · ` + (r.kind === 'design' ? r.direction || '初稿' : r.kind === 'rebuild' ? '还原' : r.kind === 'merge' ? '组合' : dirs.find((x) => x.id === r.direction)?.title ?? '微调') + (r.mode === 'html' ? r.generator === 'openui' ? ' · OpenUI' : ' · 整页重写' : ''),
         retry: r.status === 'failed' && (r.kind !== 'merge' || existsSync(retryFile(r))),
         before: r.status !== 'failed' && existsSync(db.safe(join(runDir(id, r.id), 'before.png'))),
-        error: r.status === 'failed' ? message(r.error?.message ?? '没有得到结果，请点重试') : undefined, findings: findings(r.findings), fits: fits(id, r), reading: report(id, r.id), fitNote: db.data<string>(scanFile(id, r.id)),
+        error: r.status === 'failed' ? message(r.error?.message ?? '没有得到结果，请点重试') : undefined, findings: findings(r.findings), fits: fits(id, r), ...reports(id,r.id), fitNote: db.data<string>(scanFile(id, r.id)),
         changes: r.changes.map(({ label, property, from, value, reason }) => ({ label, property, from, value, reason })),
       }))
     }
@@ -360,13 +393,22 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       reviews.get(id)?.close(); reviews.delete(id); db.forget(id)
       rmSync(caseDir(id), { recursive: true }); rmSync(runsDir(id), { recursive: true, force: true })
     }),
+    importCheck(b: any) {
+      checkRecordSize(b.against)
+      if (typeof b.html!=='string' || !b.html.trim()) return fail('请选择改前 HTML 文件')
+      const allow=values(lines(b.allow ?? [], '允许变化的部分'))
+      return {recheck:verifiedRecord(b.against,b.html,allow)}
+    },
     compare: (b: any) => work('正在比较', () => temporary(async (dir) => {
-      const before = comparison(dir, 'before', b.before), after = comparison(dir, 'after', b.after)
+      const before = comparison(dir, 'before', b.before, b.beforeAssets), after = comparison(dir, 'after', b.after, b.afterAssets)
       if (extname(before) !== extname(after)) return fail('请选两张 PNG 图、两个 HTML 文件，或两组界面文件和截图')
+      const embed=b.embedRecheck===true
+      if (embed && (b.visual!==true || !before.endsWith('.html'))) return fail('只有比较两个 HTML 并显示带图对照时才能附带复查记录')
       const scan=b.breakpoints===true, repeat=b.against!==undefined
-      // 单页工具最多选 4 个尺寸，另有 9 个切换点样本。复查时不扩充这批尺寸。
-      if (repeat && (b.sizes!==undefined || b.size!==undefined || scan || !Array.isArray(b.against?.rows) ||
-          !b.against.rows.length || b.against.rows.length>13)) return fail('请使用上次比较的完整尺寸记录复查')
+      if (repeat) {
+        if (b.sizes!==undefined || b.size!==undefined || scan) return fail('请使用上次比较的完整尺寸记录复查')
+        checkRecordSize(b.against)
+      }
       const widths=repeat?[]:b.sizes===undefined?[b.size]:b.sizes
       if (!Array.isArray(widths) || (!widths.length && !scan && !repeat) || widths.length>4) return fail('请选一到四个尺寸，或勾选布局切换检查')
       const sizes=[...new Set(widths.map(x=>{size(x);return x as string}))]
@@ -377,16 +419,17 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         if (busy === '正在停止' || closed) throw new Error('已停止')
         busy=label
       }
-      const options={tabs:b.tabs,previews:b.previews===true,visual:b.visual===true,showFields:b.showFields===true}
+      const options={colorScheme:b.dark===true?'dark' as const:undefined,tabs:b.tabs,previews:b.previews===true,visual:b.visual===true,showFields:b.showFields===true}
       const verdict={pass:'通过',fail:'不通过',manual:'需要人看'}
-      const describe=(r:Report)=>({keyboard:r.keyboard,verdict:verdict[r.verdict],findings:findings(r.findings)})
-      if (repeat || scan || sizes.length>1) {
-        const result=await compareSizes(before,after,values(allow),sizes,{...options,against:b.against,breakpoints:scan,progress})
+      const describe=(r:Report)=>({colorScheme:r.colorScheme,keyboard:r.keyboard,verdict:verdict[r.verdict],findings:findings(r.visual?.findings ?? r.findings)})
+      if (repeat || scan || sizes.length>1 || b.bothSchemes===true) {
+        const result=await compareSizes(before,after,values(allow),sizes,{...options,bothSchemes:b.bothSchemes===true,against:b.against,breakpoints:scan,progress})
         progress('正在整理比较结果')
-        const {summary,selected,results,groups}=comparisonView(result)
-        return {summary,selected,groups,verdict:verdict[result.verdict],note:result.note,
-          recheck:result.recheck,delta:result.delta && deltaView(result.delta),
-          results:results.map(r=>({size:r.size,...describe(r)})),visual:options.visual?visualReport(result):undefined}
+        const {summary,selected,results,groups,delta}=comparisonView(result)
+        return {summary,selected,groups,checklist:comparisonChecklist(result),colorScheme:result.colorScheme,verdict:verdict[result.verdict],note:result.note,
+          recheck:result.recheck,delta,
+          results:results.map(r=>({size:r.size,caption:r.caption,...describe(r),
+            review:r.review && {added:findings(r.review.added),kept:findings(r.review.kept)}})),visual:options.visual?visualReport(result,embed):undefined}
       }
       let furthest=0
       const result=await compareFiles(before,after,values(allow),sizes[0]!,{...options,onStep(step){
@@ -394,7 +437,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         progress('正在比较键盘路径，Tab 第 '+furthest+' 步')
       }})
       progress('正在整理比较结果')
-      return {...describe(result),visual:result.visual && visualReport(result)}
+      return {...describe(result),checklist:comparisonChecklist(result),recheck:result.recheck,visual:result.visual && visualReport(result,embed)}
     })),
     accept: (b: any) => work('正在确认', async () => {
       const c = db.get(b.id), r = db.run(c.id, b.run)
@@ -419,10 +462,24 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       if (r) db.safe(join(runDir(c.id, r.id), 'candidate.html'))
       db.safe(join(caseDir(c.id), 'baseline.html'))
       for (const file of readingFiles) db.safe(join(readingDir(c.id, r?.id), file))
-      await reading(c.id, r?.id, { progress: label => {
+      const viewport = b.size === undefined ? undefined : size(b.size, c.viewport.scale)
+      if (b.dark !== undefined && typeof b.dark !== 'boolean') return fail('请选择浅色或深色')
+      if (b.screen!==undefined) {
+        const {reading:latest,history}=reports(c.id,r?.id)
+        const saved=[latest,...(history ?? []).map(x=>x.report)]
+        if (!saved.some(x=>x && x.screen===b.screen && x.width===viewport?.width && x.height===viewport.height && x.dark===b.dark))
+          return fail('阅读检查设置已变化，请重新选择')
+      }
+      const batch = readingBatch(c.id, r?.id, { size: viewport, dark:b.dark, screen:b.screen, scheme:b.scheme, progress: label => {
         if (busy === '正在停止' || closed) throw new Error('已停止')
         busy = label
       } })
+      try {
+        await batch.check()
+      } catch (e) {
+        if (!batch.reports.length || busy === '正在停止' || closed) throw e
+        return {partial:message((e as Error).message)}
+      }
     }),
     repeatFit: (b: any) => work('正在检查尺寸', async () => {
       const c = db.get(b.id), source = db.get(b.against)
@@ -463,7 +520,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     },
     report: (b: any) => work('正在保存检查报告', async () => {
       const c = db.get(b.id), r = b.run === undefined ? undefined : db.run(c.id, b.run)
-      const path = saveReport(c, r, b.images === true, {changes:b.changes === true})
+      const path = saveReport(c, r, b.images === true, {changes:b.changes === true, readings:b.readings === true})
       if (process.platform === 'darwin') spawn('open', ['-R', path], { stdio: 'ignore' }).on('error', () => {})
       return { path }
     }),
@@ -549,7 +606,8 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     return soon(n)
   }
   const server = await serve({
-    port, limit: 64e6, page: inspectionPage('lab'),
+    port, limit: 64e6, page: inspectionPage('lab').replace('/* asset extensions */',JSON.stringify(assetExtensions))
+      .replace('/* readComparisonFile */',()=>readComparisonFile.toString()),
     actions: Object.fromEntries(Object.entries({
       ...actions,
       design: (b: any) => generate('design', b), rebuild: (b: any) => generate('rebuild', b), tune: (b: any) => generate('tune', b),
@@ -600,8 +658,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       let file: string
       if (kind === 'reading' && key === null) {
         const run = q.has('run') ? db.run(c.id, q.get('run')!).id : undefined
-        if (!report(c.id, run)) return fail('请先检查大字和间距')
-        file = readingImage(readingDir(c.id, run), q.get('mode'))
+        file=readingEvidence(readingDir(c.id,run),q.get('mode'),q.get('record'),q.get('t'))
       } else if ((kind === 'original' || kind === 'previous') && !q.has('run') && key !== null) {
         const row = fits(c.id).find(f => f.key === key)
         if (!(kind === 'original' ? row?.shots : row?.delta?.shot)) return fail('没有这个尺寸的截图')

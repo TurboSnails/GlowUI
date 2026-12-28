@@ -43,6 +43,8 @@ textarea{min-height:88px;resize:vertical}
 .primary:hover{background:var(--accent);filter:brightness(1.08)}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;align-items:center}
 .finding{overflow-wrap:anywhere}
+.finding .testHint{display:block;color:var(--text);font-size:13px;line-height:1.7}
+.testHint strong{margin-right:.8em}
 .optionExamples{border-left:3px solid var(--accent);padding:6px 12px;background:var(--hover);margin:8px 0;font-variant-numeric:tabular-nums}
 .optionExamples div{display:flex;flex-wrap:wrap;gap:0 16px;padding:3px 0}
 .optionExamples dt{min-width:7em;font-weight:600}
@@ -62,29 +64,97 @@ section{padding:20px;background:var(--panel);border-radius:10px;border:1px solid
 main>div{max-width:1080px;margin:auto}
 /* comparison sizes */
 #new,#compare{max-width:760px}
+#compareAssets{margin-top:14px}
+#compareAssets summary{font-weight:600}
+#compareAssets summary small{font-size:13px;color:var(--muted);font-weight:400;margin-left:8px}
+#assetSides{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr));gap:10px;margin-top:10px}
+#assetSides>div{padding:12px;background:var(--hover);border-radius:6px;min-width:0}
+#assetSides .row{justify-content:space-between;margin-top:0}
+#assetSides .asset-picker{position:relative;display:inline-flex;align-items:center;gap:8px;border:1px solid var(--line);border-radius:6px;padding:6px 10px;background:var(--panel);font-weight:500}
+#assetSides .asset-picker::before{content:"";width:16px;height:11px;box-sizing:border-box;border:1.5px solid var(--accent);border-radius:2px;box-shadow:-3px -4px 0 -2.5px var(--accent);margin-top:3px}
+#assetSides .asset-picker:hover{border-color:var(--accent)}
+#assetSides .asset-picker:has(:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+#assetSides input[type=file]{position:absolute;inset:0;width:100%;height:100%;margin:0;opacity:0;cursor:pointer}
+#assetSides input::file-selector-button{cursor:pointer}
+#assetSides .note{display:block;margin-top:8px;overflow-wrap:anywhere}
+#assetSides button{font-size:13px;padding-inline:10px}
+#assetSides code{font-size:13px;display:block;overflow-wrap:anywhere;margin-top:6px}
+#assetSides .check{margin-top:8px}
+#compareAssets>p{margin-top:6px}
+#report .asset-help{margin-top:12px;display:flex;flex-wrap:wrap;align-items:center;gap:6px 12px}
 #checkRange{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)}
 #checkRange .row{margin-top:6px;gap:8px 16px}
 #checkRange .row:first-child{margin-top:0;justify-content:space-between}
+#schemePicker{display:flex;align-items:center;flex-wrap:wrap;gap:6px 16px;margin-top:14px}
+#schemePicker .choices{display:flex;flex-wrap:wrap;gap:4px;background:var(--hover);padding:3px;border-radius:8px}
+#schemePicker label{position:relative;display:flex;align-items:center;gap:8px;padding:5px 12px;min-height:36px;cursor:pointer;border-radius:6px;border:1px solid transparent}
+#schemePicker input{position:absolute;inset:0;margin:0;opacity:0;width:100%;height:100%;cursor:pointer}
+#schemePicker label:has(:checked){background:var(--panel);color:var(--accent);font-weight:600;border-color:currentColor}
+#schemePicker label:has(:focus-visible){outline:2px solid var(--accent);outline-offset:2px}
+#schemePicker svg{width:17px;height:17px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 #report:not(:empty){margin-top:20px;border-top:1px solid var(--line);padding-top:12px}
 #report .row:first-child{margin-top:0}
 #report .check-summary{justify-content:space-between;align-items:baseline}
-#report .check-summary h2{margin:0;text-wrap:balance}
+#report .check-summary h2{margin:0;text-wrap:balance;word-break:keep-all;overflow-wrap:anywhere}
 #report .check-summary .row{margin:0}
 #report .check-summary+.note{margin-top:8px}
+.revision-action{container:actions / inline-size;display:flex;align-items:center;flex-wrap:wrap;gap:8px;background:var(--hover);border-radius:6px;padding:10px 12px;margin-block:10px 14px}
+.checklist-dialog{width:min(630px,calc(100% - 24px));max-height:calc(100dvh - 32px);padding:clamp(16px,3vw,24px);border:1px solid var(--line);border-radius:12px;background:var(--panel);color:var(--text);box-shadow:0 18px 60px #0002}
+.checklist-dialog::backdrop{background:#10181f77}
+.checklist-dialog .row:first-child{justify-content:space-between;margin:0 0 10px}
+.checklist-dialog h2{font-size:18px;margin:0}
+.checklist-dialog textarea{display:block;background:var(--hover);font:14px/1.7 ui-monospace,monospace;height:clamp(132px,44dvh,400px);padding:12px;margin-top:14px;overflow-wrap:anywhere;resize:vertical}
+.checklist-dialog [role=status]{color:var(--ok);font-weight:600}
+.checklist-dialog [role=status]:not(:empty){margin-top:10px}
+.checklist-dialog [role=status].fallback{color:var(--text)}
+.checklist-dialog .row:last-child button{min-height:38px}
+@media(max-width:420px){.checklist-dialog .row:last-child button{flex:1;padding-inline:6px}}
+.revision-action .note{flex:1 1 210px}
+.revision-action button{color:var(--accent);font-weight:600}
+@container actions (max-width:540px){
+  .revision-action button{flex:1 0 auto;padding-inline:6px;min-height:38px}
+  .revision-action .note{flex-basis:100%}
+}
+@container actions (max-width:298px){
+  .revision-action button[aria-haspopup]{flex-basis:100%}
+}
 #report .compare-widths label{padding:0}
 #report .compare-widths input{margin:0}
+#report .check-delta li>button{font-weight:600;min-height:28px;padding:2px 4px;color:var(--accent-ink);background:none;border:0;text-decoration:underline;text-underline-offset:3px}
+#report .check-delta li>button:hover{background:var(--hover)}
 #repeatBox{margin-top:14px;border-inline-start:3px solid var(--accent);background:var(--hover);padding:12px 14px}
 #repeatBox .row{margin-top:0}
+#repeatHint,#importHint{margin-top:8px;text-wrap:pretty}
+#repeatCheck{font-weight:600;color:var(--accent);border-color:currentColor;padding-inline:8px;text-wrap:balance}
+#forgetCheck{color:var(--muted);background:none;border:0;padding-inline:4px;text-decoration:underline;text-underline-offset:3px}
+#importHint:has(+ #repeatBox:not([hidden])){display:none}
 #repeatSizes{display:flex;gap:4px 12px;flex-wrap:wrap;margin-top:6px;font-variant-numeric:tabular-nums}
 #repeatSizes b{color:var(--bad)}
+.tabScope{border-left:3px solid var(--accent);padding:12px 14px;margin:12px 0;background:var(--hover);font-variant-numeric:tabular-nums}
+.tabScope>div{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+.tabScope>div+p,.tabScope>p+p{margin-top:6px}
+.tabScope>p+div,.tabScope>small{margin-top:10px}
+.tabScope>div>span,.tabScope small{display:block;font-size:13px;color:var(--muted)}
+.tabScope small{flex:1 1 190px}
+.tabScope button{font-weight:600;min-height:40px;background:var(--text);color:var(--panel)}
+.tabScope button:hover{filter:brightness(1.2)}
 .tabWalk summary{font-variant-numeric:tabular-nums}
+.tabTools,.tabTools label,.tabStep{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.tabTools{justify-content:space-between;margin-top:10px}
+.tabTools button{padding-inline:10px}
+.tabTools label{min-height:34px;cursor:pointer}
+.tabTools input{margin:0;width:16px;height:16px;accent-color:var(--accent)}
+.tabStep{font-size:13px;gap:6px}
+.tabWalk:not(.paths) code{display:none}
 .tabWalk table{border-collapse:collapse;width:100%;table-layout:fixed;margin:8px 0;text-align:left}
 .tabWalk th,.tabWalk td{padding:10px 8px;vertical-align:top;border-bottom:1px solid var(--line)}
 .tabWalk th{background:var(--hover)}
 .tabWalk kbd{font:600 13px ui-monospace,monospace;border-bottom:2px solid var(--line);padding:2px 5px;background:var(--bg);border-radius:4px}
 .tabWalk small{display:block;color:var(--muted);font-size:13px;margin-top:4px}
-.tabWalk .risk small{color:var(--accent);font-weight:600}
-.tabWalk img{margin:8px 0 0;max-height:115px}
+.tabWalk .risk{box-shadow:inset 3px 0 var(--accent);background:color-mix(in srgb,var(--accent) 5%,transparent);padding-left:12px}
+.tabWalk .locate{margin:6px 0 0;padding-inline:8px}
+.tabWalk .risk small:not(.note){color:var(--accent);font-weight:600}
+.tabWalk img{margin:8px 0 0;max-height:115px;max-width:100%}
 .tabWalk code{display:block;font-size:12px;color:var(--muted);margin-top:4px}
 .cards{display:grid;grid-template-columns:repeat(2,1fr);gap:10px;margin:14px 0}
 .cards button{text-align:left;padding:12px}
@@ -94,10 +164,21 @@ input[type=number]{width:90px}
 input[type=file]{display:block;margin-top:8px;max-width:100%}
 input{accent-color:var(--accent)}
 .check{display:flex;align-items:center;gap:6px}
+#embedOption,#fieldsOption{min-height:32px;padding-block:3px;cursor:pointer}
+#embedOption{margin-top:6px}
 .row{margin-top:10px}
 summary{cursor:pointer;font-weight:500;padding:6px 0}
 details{margin-top:10px}
 pre{white-space:pre-wrap;font:inherit;margin:8px 0}
+.read-options{display:flex;flex-wrap:wrap;align-items:center;gap:8px 16px;margin-bottom:10px}
+.read-options label{min-width:0;flex-wrap:wrap}
+.read-options select{min-width:0;min-height:38px}
+.read-options .read-scheme{margin:0;max-width:100%}
+.read-options .note{flex-basis:100%;margin:0}
+.read-options .custom{display:flex;flex-wrap:wrap;gap:8px}
+.read-options .custom input{width:78px}
+.read-options+.read-head .note{margin:0}
+.read-options~.read-result .read-status{border-top:1px solid var(--line);padding-top:12px;font-weight:600}
 #name{font-size:18px;margin-right:auto}
 #rename{flex:1;min-width:160px}
 #rename input{margin:0}
@@ -227,17 +308,34 @@ input[type=range]{flex:1}
 <form id="check">
 <label class="field">改动前<input id="old" type="file" required multiple accept=".html,.png,.uitree.json"></label>
 <label class="field">改动后<input id="next" type="file" required multiple accept=".html,.png,.uitree.json"></label>
+<details id="compareAssets" hidden>
+<summary>补充样式、图片和字体<small id="assetSummary">可选</small></summary>
+<p class="note">例如网页引用 assets/main.css，可选 assets 文件夹。若选上一级，请勾选“HTML 在此文件夹内”。</p>
+<div id="assetSides"></div>
+<p class="note">只读取支持的 CSS、图片和字体。每侧最多 1000 个素材，网页和素材合计不超过 40 MB。</p>
+</details>
 <div id="checkRange">
 <div class="row"><b>检查尺寸</b><label class="check"><input type="checkbox" id="checkMany">多选尺寸</label></div>
 <div id="checkSize" role="group" aria-label="检查尺寸"></div>
 <label class="check" style="margin-top:8px"><input type="checkbox" id="checkEdges">补查两份网页的布局切换点</label>
 <p class="note">自动补查 320 像素窄屏和切换点两侧，最多增加 9 个尺寸。</p>
+<div id="schemePicker" role="radiogroup" aria-labelledby="schemeLabel" aria-describedby="schemeHint">
+<b id="schemeLabel">系统配色</b>
+<div class="choices">
+<label><input type="radio" name="checkScheme" value="light" checked><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5"/></svg>浅色</label>
+<label><input type="radio" name="checkScheme" value="dark" id="checkDark"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="M20.5 14A9 9 0 0 1 10 3.5 9 9 0 1 0 20.5 14Z"/></svg>深色</label>
+<label><input type="radio" name="checkScheme" value="both" id="checkBoth"><svg aria-hidden="true" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path fill="currentColor" d="M12 3a9 9 0 0 1 0 18Z"/></svg>都查</label>
+</div>
+<span class="note" id="schemeHint">每个尺寸按所选配色分别比较，实际颜色由网页决定。</span>
+</div>
 </div>
 <label class="check" style="margin-top:12px"><input type="checkbox" id="checkVisual">显示带图对照和变化区域</label>
-<p class="note">可下载一份离线报告，包含每个尺寸的两张完整截图。HTML 默认遮盖表单输入区。</p>
+<p class="note">离线报告含所有尺寸和配色的改前、改后完整截图。HTML 默认遮盖表单输入区。</p>
+<label class="check" id="embedOption" hidden><input type="checkbox" id="embedRecheck">在带图对照中附上复查记录，下次可直接导入这份 HTML</label>
 <label class="check" id="fieldsOption" hidden><input type="checkbox" id="showFields">在对照图中显示表单原文（密码框除外）</label>
 <fieldset id="tabOptions" hidden disabled>
-<p class="note">HTML 还会核对链接目标、字段名和提交设置。检查不会点击链接或提交表单。</p>
+<p class="note">HTML 会核对链接、输入限制、错误提示关联、软键盘和自动填充提示、上传入口及提交设置。检查不会点开链接、选择文件或提交表单。</p>
+<p class="note">截图会固定动画。若开启“减少动态效果”后仍有新增的持续动画，会提示你复核。</p>
 <div class="row"><label>每个网页最多检查 <input id="tabLimit" type="number" value="24" min="0" max="100" required> 个焦点</label><span class="note">设为 0 跳过键盘检查。</span></div>
 <label class="check"><input type="checkbox" id="tabPreview">显示按钮和链接获得焦点时的截图</label>
 <p class="note">截图可能包含周围的文字，仅在本次比较中展示。</p>
@@ -246,12 +344,15 @@ input[type=range]{flex:1}
 <label class="field">允许变化的部分<textarea id="allow" placeholder="例如：.subtitle"></textarea></label>
 <p class="note">一行写一项，网页填选择器，例如 .subtitle，Roborazzi 填元素标记，例如 subtitle。只有截图时请留空。</p>
 </details>
-<div class="row"><button class="primary" type="submit">开始比较</button><span class="note">只做检查，不用 AI。比较后会删除临时文件。</span></div>
+<div class="row"><button class="primary" type="submit">开始比较</button><button type="button" id="importCheck" hidden aria-describedby="importHint">导入复查记录</button><span class="note">只做检查，不用 AI。比较后会删除临时文件。</span></div>
+<p class="note" id="importHint" hidden>可导入复查 JSON 或带记录的对照 HTML。若上次指定了范围，请先在“更多选项”中填回。</p>
 <div id="repeatBox" hidden>
-<div class="row"><button type="button" id="repeatCheck" aria-describedby="repeatHint repeatSizes"></button><span class="note" id="repeatHint">沿用上次的尺寸，忽略上方尺寸选择，不重新查找切换点。</span></div>
+<div class="row"><button type="button" id="repeatCheck" aria-describedby="repeatHint repeatSizes"></button><button type="button" id="forgetCheck">移除记录</button></div>
+<p class="note" id="repeatHint"></p>
 <div class="note" id="repeatSizes"></div>
 </div>
 </form>
+<input hidden type="file" accept=".json,.html,.htm,application/json,text/html" id="recordFile" aria-label="选择复查记录">
 <div id="report" role="status"></div>
 </section>
 </div>
@@ -380,9 +481,11 @@ let id, c, r, mode = 'new', kind = 'html', view = 'after', pending = false, busy
 let listSig, agentsSig, resultSig, retry, elements = [], selectedRun, jump
 
 function status() {
-  $('repeatCheck').disabled=!!(pending || busy)
+  for (const id of ['repeatCheck','forgetCheck','importCheck']) $(id).disabled=!!(pending || busy)
+  if ($('extendTabs')) $('extendTabs').disabled=!!(pending || busy)
+  for (const control of document.querySelectorAll('.read-options input,.read-options select,.reading .read-head button')) control.disabled=!!(pending || busy)
   put('status', busy ? busy + '…' : pending ? '正在处理…' : notice)
-  show('stop', busy && busy !== '正在停止' && /初稿|微调|还原|检查尺寸|检查阅读|检查大字|检查文字间距|正在比较|正在查找改|比较键盘路径/.test(busy))
+  show('stop', busy && busy !== '正在停止' && /初稿|微调|还原|检查尺寸|检查阅读|检查原字号|检查大字|检查文字间距|正在比较|正在查找改|比较键盘路径/.test(busy))
   show('retry', retry && !pending && !busy)
   show('retryCost', retry?.ai && !pending && !busy)
   $('bar').classList.toggle('bad', !busy && !pending && !!notice)
@@ -420,7 +523,10 @@ $('script').onclick = async () => { try { await copy((await request('script')).t
 async function file(f, asset = false) {
   if (!f) throw new Error('请先选择文件')
   if (f.size > 40e6) throw new Error('文件太大，请选择小于 40 MB 的文件')
-  if (!asset && /\.(?:m?html|uitree\.json)$/i.test(f.name)) return { name:f.name, data:await f.text() }
+  // File.text() 会去掉 UTF-8 BOM。保留 HTML 的文件头，让复查摘要与命令行读取的内容一致。
+  if (!asset && /\.html$/i.test(f.name))
+    return {name:f.name,data:new TextDecoder('utf-8',{ignoreBOM:true}).decode(await f.arrayBuffer())}
+  if (!asset && /\.(?:mhtml|uitree\.json)$/i.test(f.name)) return { name:f.name, data:await f.text() }
   const data = await new Promise((resolve, reject) => {
     const reader = new FileReader()
     reader.onload = () => resolve(reader.result.split(',')[1])
@@ -490,13 +596,22 @@ $('create').onsubmit = e => {
 }
 let fileRevision = 0
 let previousCheck
+const schemeLabel=scheme=>scheme==='both'?'浅色和深色':scheme==='dark'?'深色':'浅色'
 function saveComparison(record) {
   previousCheck=record
   show('repeatBox',false)
   $('repeatSizes').replaceChildren()
 }
+// 原生 close 事件异步派发。换文件或立即重开时，先移除上次预览，避免重复标题和残留文本。
+function clearChecklist() {
+  const dialog=document.querySelector('.checklist-dialog')
+  if (!dialog) return
+  dialog.close()
+  dialog.remove()
+}
 function clearComparison() {
   fileRevision++
+  clearChecklist()
   $('report').replaceChildren()
   if (mode === 'compare') {
     $('issueDialog').close()
@@ -506,19 +621,66 @@ function clearComparison() {
     image.removeAttribute('src')
   }
 }
+const allowedAssets = new Set(/* asset extensions */)
+const assetInputs = {}
+function selectedAssets(key) {
+  const {folder,inside}=assetInputs[key]
+  const assets=[]
+  for (const f of folder.files) {
+    const parts=f.webkitRelativePath.split('/')
+    if (parts.length<2 || parts.some(p=>p.startsWith('.')) || !allowedAssets.has(f.name.slice(f.name.lastIndexOf('.')).toLowerCase())) continue
+    assets.push({file:f,path:parts.slice(inside.checked?1:0).join('/')})
+  }
+  return assets
+}
+function displayAssets(key) {
+  const {folder,controls,example,count,remove}=assetInputs[key], assets=selectedAssets(key)
+  remove.hidden=controls.hidden=!folder.files.length
+  const skipped=folder.files.length-assets.length
+  const name=folder.files[0]?.webkitRelativePath.split('/')[0]
+  count.textContent=name ? name+' · '+assets.length+' 个可用素材'+(skipped?'，跳过 '+skipped+' 个文件':'') : ''
+  example.textContent=assets[0] ? '示例路径　'+assets[0].path : ''
+  const total=selectedAssets('old').length+selectedAssets('next').length
+  put('assetSummary',total ? '已选 '+total+' 个素材' : '可选')
+}
+for (const [key,label] of [['old','改前'],['next','改后']]) {
+  const folder=el('input',{type:'file',id:key+'Assets',webkitdirectory:true,multiple:true,'aria-describedby':key+'AssetCount'})
+  const inside=el('input',{type:'checkbox','aria-label':label+' HTML 在此文件夹内'})
+  const count=el('span',{className:'note',id:key+'AssetCount','aria-live':'polite'}), example=el('code',{})
+  const changed=()=>{
+    clearComparison()
+    displayAssets(key)
+    repeatOptions(key==='old')
+    $('tabPreview').checked=false
+    resetFields()
+  }
+  const remove=el('button',{type:'button',hidden:true,'aria-label':'移除'+label+'素材',onclick:()=>{
+    folder.value='';inside.checked=false;changed();folder.focus()
+  }},'移除')
+  const controls=el('div',{hidden:true},count,field('HTML 在此文件夹内',inside),example)
+  assetInputs[key]={folder,inside,controls,count,example,remove}
+  const picker=el('label',{className:'asset-picker'},'选择'+label+'素材文件夹',folder)
+  $('assetSides').append(el('div',{},el('div',{className:'row'},picker,remove),controls))
+  folder.onchange=()=>{
+    const name=$(key).files[0]?.name
+    inside.checked=[...folder.files].some(f=>f.webkitRelativePath.split('/').length===2 && f.name===name)
+    changed()
+  }
+  inside.onchange=changed
+}
 $('old').onchange = $('next').onchange = e => {
   clearComparison()
+  const key=e.target.id
+  assetInputs[key].folder.value=''
+  assetInputs[key].inside.checked=false
+  displayAssets(key)
   $('tabPreview').checked = false
   const names = ['old','next'].map(key => [...$(key).files].map(f=>f.name))
   const html = names.every(files => files.length===1 && /\.html$/i.test(files[0]))
-  if(!html || e.target===$('old')) saveComparison()
-  else if(previousCheck) {
-    const rows=[...previousCheck.rows].sort((a,b)=>a.size.localeCompare(b.size,'en',{numeric:true}))
-    put('repeatCheck','复查上次的 '+rows.length+' 个尺寸')
-    $('repeatSizes').replaceChildren(...rows.map(r=>el(r.rules.length?'b':'span',{},
-      r.size.replace('x','×')+(r.rules.length?' · 上次检出 '+r.rules.length+' 项':''))))
-    show('repeatBox',true)
-  }
+  show('compareAssets',html)
+  show('importCheck',html)
+  show('importHint',html)
+  repeatOptions(!html || key==='old')
   $('tabOptions').hidden = $('tabOptions').disabled = !html
   $('checkVisual').checked = names.every(files => files.some(f=>/\.png$/i.test(f)))
   resetFields()
@@ -526,9 +688,26 @@ $('old').onchange = $('next').onchange = e => {
   for (const field of $('checkSize').querySelectorAll('input[type=number]'))
     field.disabled = $('checkRange').hidden || field.parentElement.parentElement.hidden
 }
+function repeatOptions(reset) {
+  if(reset) saveComparison()
+  else if(previousCheck) {
+    const rows=[...previousCheck.rows].sort((a,b)=>a.size.localeCompare(b.size,'en',{numeric:true}))
+    put('repeatCheck','复查上次的 '+new Set(rows.map(r=>r.size)).size+' 个尺寸 · '+schemeLabel(previousCheck.colorScheme))
+    const keyboard=previousCheck.tabs?'最多检查 '+previousCheck.tabs+' 个焦点':'跳过键盘检查'
+    put('repeatHint','复查沿用记录中的设置，'+keyboard+'。不补查新切换点。'+
+      (rows.some(r=>r.assets)?'将核对改前素材。':''))
+    $('repeatSizes').replaceChildren(...rows.map(r=>{
+      const targets=r.targets ?? []
+      const count=targets.length+r.rules.length-new Set(targets.map(t=>t.rule)).size
+      return el(count?'b':'span',{},r.size.replace('x','×')+(r.colorScheme?' '+schemeLabel(r.colorScheme):'')+(count?' · 上次检出 '+count+' 项':''))
+    }))
+    show('repeatBox',true)
+  }
+}
 function resetFields() {
   $('showFields').checked = false
-  $('fieldsOption').hidden = $('tabOptions').hidden || !$('checkVisual').checked
+  $('embedRecheck').checked = false
+  $('embedOption').hidden = $('fieldsOption').hidden = $('tabOptions').hidden || !$('checkVisual').checked
 }
 $('checkMany').onchange = () => {
   const inputs=[...$('checkSize').querySelectorAll('[name=checkSize]')]
@@ -542,17 +721,46 @@ $('check').addEventListener('input',e=>{
   clearComparison()
   if(e.target===$('tabLimit') || e.target===$('allow')) saveComparison()
 })
+/* readComparisonFile */
+$('importCheck').onclick=()=>$('recordFile').click()
+$('forgetCheck').onclick=()=>{
+  saveComparison()
+  $('importCheck').focus()
+}
+$('recordFile').onchange=async e=>{
+  const selected=e.target.files[0]
+  e.target.value=''
+  if (!selected || $('importCheck').hidden || pending || busy) return
+  const revision=fileRevision, original=$('old').files[0]
+  let imported=false
+  await act('importCheck',async()=>{
+    const against=await readComparisonFile(selected,40e6)
+    const {data:html}=await file(original)
+    if (revision!==fileRevision) throw new Error('比较设置已变化，请重新导入')
+    return {against,html,allow:$('allow').value}
+  },data=>{
+    if (revision!==fileRevision) return
+    clearComparison()
+    saveComparison(data.recheck)
+    $('tabPreview').checked=$('checkVisual').checked=false
+    resetFields()
+    repeatOptions(false)
+    imported=true
+  })
+  if (imported && !$('repeatBox').hidden) $('repeatCheck').focus()
+}
+function downloadFile(data,type,download) {
+  const url=URL.createObjectURL(new Blob([data],{type:type+';charset=utf-8'}))
+  el('a',{href:url,download}).click()
+  setTimeout(()=>URL.revokeObjectURL(url),30000)
+}
 function fileView(html) {
   // 只挂载服务端生成的图片、数字及固定控件。用户上传的 HTML 不会作为页面内容插入。
   const doc = new DOMParser().parseFromString(html,'text/html')
   const viewers = doc.querySelectorAll('.fileView')
-  const save = button('下载带图对照',()=>{
-    const url = URL.createObjectURL(new Blob([html],{type:'text/html;charset=utf-8'}))
-    const link = el('a',{href:url,download:'glowui-comparison.html'})
-    link.click()
-    setTimeout(()=>URL.revokeObjectURL(url),30000)
-  })
-  const download=el('div',{className:'row'},save,el('small',{className:'note'},'包含全部截图，分享前请核对内容。'))
+  const save = button('下载带图对照',()=>downloadFile(html,'text/html','glowui-comparison.html'))
+  const included=doc.querySelector('.record a[download]')
+  const download=el('div',{className:'row'},save,el('small',{className:'note'},included?'含全部截图和复查记录，分享前请核对。':'含全部截图，分享前请核对。'))
   function at(index) {
     const box=viewers[index]
     const shot=kind=>()=>box.querySelector('[id$="vd-'+kind+'"]').getAttribute('href')
@@ -560,23 +768,24 @@ function fileView(html) {
   }
   return {style:doc.querySelector('#vd-style'),download,at}
 }
-function issueIndex({groups,results},view,jump) {
-  const ticks=results.map(({size})=>{
+function issueIndex({groups,results,colorScheme},view,jump) {
+  const paired=colorScheme==='both'
+  const ticks=results.map(({size,colorScheme})=>{
     const [width,height]=size.split('x')
-    return el('span',{textContent:width},el('small',{},'×'+height))
+    return el('span',{textContent:width},el('small',{},'×'+height),paired?el('small',{},schemeLabel(colorScheme)):null)
   })
   const rows=groups.map(group=>{
-    const at=new Map(group.matches.map(m=>[m.size,m]))
-    const cells=results.map(({size})=>el('i',{className:at.get(size)?.level ?? '',title:size.replace('x','×')}))
+    const at=new Map(group.matches.map(m=>[m.position,m]))
+    const cells=results.map(({caption},i)=>el('i',{className:at.get(i)?.level ?? '',title:caption}))
     const row=el('details',{className:'issue-row'},
-      el('summary',{},group.label,el('span',{className:'issue-track','aria-hidden':'true'},cells),group.matches.length+' 个尺寸',el('small',{textContent:group.sizes},'，'+group.description)))
+      el('summary',{},group.label,el('span',{className:'issue-track','aria-hidden':'true'},cells),group.matches.length+(paired?' 项':' 个尺寸'),el('small',{textContent:group.sizes},'，'+group.description)))
     // 展开后才创建定位入口，按当前尺寸取图，不依赖下方正在查看的面板。
     row.addEventListener('toggle',()=>{
       if (!row.open || row.childElementCount>1) return
       results.forEach((item,i)=>{
-        const m=at.get(item.size)
+        const m=at.get(i)
         if (!m) return
-        const panel=view?.at(i), size=item.size.replace('x','×')
+        const panel=view?.at(i), size=item.caption
         const list={findings:m.indexes.map(j=>item.findings[j])}
         row.append(el('div',{className:'issue-sample'},
           el('strong',{className:'issue-size'},size),
@@ -588,35 +797,135 @@ function issueIndex({groups,results},view,jump) {
   })
   return el('details',{className:'issue-index'},
     el('summary',{},'按问题查看',groups.length+' 类'),
-    el('div',{className:'issue-key'},document.createTextNode('每格代表一个实测尺寸，从窄到宽'),'不通过','需确认'),
-    el('div',{className:'issue-axis','aria-hidden':'true'},'检查项',el('div',{},ticks),'涉及尺寸'),rows)
+    el('div',{className:'issue-key'},document.createTextNode(paired?'每个尺寸两格，左浅右深':'每格代表一个实测尺寸，从窄到宽'),'不通过','需确认'),
+    el('div',{className:'issue-axis','aria-hidden':'true'},'检查项',el('div',{},ticks),paired?'涉及项数':'涉及尺寸'),rows)
 }
-function recheckView({title,rows}) {
+function recheckView({title,note,rows},results,view,jump) {
   return el('div',{className:'check-delta'},el('strong',{},title),
-    el('p',{},'每个尺寸按检查项计数，未检出不代表已修复。'),
+    el('p',{},note),
     rows.map(({kind,label,count,items})=>{
       const n=[el('span',{textContent:label}),el('strong',{textContent:count})]
       return count ? el('details',{className:kind,open:true},el('summary',{},n),
-        el('ul',{},items.map(i=>el('li',{},el('b',{},i.size.replace('x','×')),i.text)))) : el('div',{},n)
+        el('ul',{},items.map(i=>{
+          const size=i.label, examples=results[i.position].review?.[kind]
+          const action=kind==='added'?'查看新增详情':'查看仍检出的详情'
+          const proof=examples?.length ? el('details',{className:'delta-proof'},
+            el('summary',{'aria-label':action+'，'+size},action)) : null
+          proof?.addEventListener('toggle',()=>{
+            if (!proof.open || proof.childElementCount>1) return
+            const panel=view?.at(i.position)
+            proof.append(...issues({findings:examples},panel?.source,()=>panel?.before))
+          })
+          return el('li',{},el('button',{type:'button',onclick:()=>jump(i.position),
+            'aria-label':'查看 '+size+'，'+label+'，'+i.text},size),i.text,proof)
+        }))) : el('div',{},n)
     }))
+}
+function shareChecklist(markdown) {
+  const trigger=button('分享检查清单',()=>{
+    clearChecklist()
+    const preview=el('textarea',{readOnly:true,spellcheck:false,value:markdown,'aria-label':'检查清单 Markdown 原文'})
+    const status=el('p',{role:'status'})
+    const copy=el('button',{type:'button',className:'primary',onclick:async()=>{
+      try {
+        await navigator.clipboard.writeText(markdown)
+        status.className=''
+        status.textContent='已复制，可粘贴到问题或合并请求中。'
+      } catch {
+        if (!dialog.open) return
+        preview.focus()
+        preview.select()
+        status.className='fallback'
+        status.textContent='无法访问剪贴板，已选中全文。请手动复制或下载文件。'
+      }
+    }},'复制 Markdown')
+    const save=button('下载 .md',()=>downloadFile(markdown,'text/markdown','glowui-checklist.md'))
+    const dialog=el('dialog',{className:'checklist-dialog','aria-labelledby':'checklistTitle','aria-describedby':'checklistNote'},
+      el('div',{className:'row'},el('h2',{id:'checklistTitle'},'分享检查清单'),button('关闭',()=>dialog.close())),
+      el('p',{id:'checklistNote',className:'note'},'按检查项整理，方便交给开发者核对。不含截图、页面原文和元素路径。'),
+      preview,status,el('div',{className:'row'},copy,save))
+    dialog.addEventListener('close',()=>dialog.remove(),{once:true})
+    document.body.append(dialog)
+    dialog.showModal()
+  })
+  trigger.setAttribute('aria-haspopup','dialog')
+  return trigger
+}
+function revisionAction(record,share) {
+  const sizes=[...new Set(record.rows.map(r=>r.size))]
+  const size=sizes.length===1 ? sizes[0].replace('x','×') : sizes.length+' 个尺寸'
+  const pick=button('选择修订版',()=>{
+    const input=$('next')
+    const cleanup=()=>{
+      input.removeEventListener('change',selected)
+      input.removeEventListener('cancel',cleanup)
+    }
+    const selected=()=>{
+      cleanup()
+      if (!$('repeatBox').hidden) $('repeatCheck').focus()
+    }
+    input.addEventListener('change',selected)
+    input.addEventListener('cancel',cleanup)
+    input.click()
+  })
+  const save=button('下载复查记录',()=>downloadFile(JSON.stringify({recheck:record}),'application/json','glowui-recheck.json'))
+  return el('div',{className:'revision-action'},pick,save,share,el('span',{className:'note'},
+    '按 '+size+' · '+schemeLabel(record.colorScheme)+' 复查。'+(record.rows.some(r=>r.assets)?'将核对改前素材。':'保留改前网页。')+
+    (assetInputs.next.folder.files.length?'改后素材需重选。':'')+'记录不含网页和截图。'))
+}
+function keyboardScope(data) {
+  const partial=(data.results ?? [data]).filter(row=>row.keyboard?.coverage)
+  if (!partial.length) return null
+  const longer=partial.filter(row=>row.keyboard.coverage.canExtend)
+  const first=partial[0].keyboard
+  const count=side=>first.rows.filter(row=>row[side]).length
+  const countText=partial.length===1 ? '改前 '+count('before')+' 处 · 改后 '+count('after')+' 处' : partial.length+' 组未走完'
+  const box=el('div',{className:'tabScope'},el('div',{},
+    el('strong',{},'Tab 路径未走完'),el('span',{},countText)))
+  const byNote=Map.groupBy(partial,row=>row.keyboard.coverage.note)
+  for(const [note,items] of byNote) {
+    const sizes=items.map(item=>item.caption).filter(Boolean).join('、')
+    box.append(el('p',{},sizes?sizes+'　'+note:note))
+  }
+  if(longer.length && !data.delta) {
+    const run=button('提高到 100 个焦点并重查',()=>runComparison(undefined,true))
+    run.id='extendTabs'
+    const scope=data.results?.length>1 ? '按当前设置重新比较全部尺寸和配色。' : '使用当前两份文件重新比较。'
+    box.append(el('div',{},run,el('small',{},scope+'完成后更新复查记录。')))
+  } else if (longer.length) {
+    box.append(el('small',{},'复查沿用上次的步数。需要提高上限时，请设置步数并点“开始比较”建立新记录。'))
+  }
+  return box
 }
 function comparisonResult(data) {
   const view=data.visual ? fileView(data.visual) : null
   const area=$('report')
   const content=(item,i)=>{
     const panel=view?.at(i)
-    return el('div',{},checks(item,panel?.source,panel?.before,item.size),panel?.box,item.keyboard ? tabWalk(item.keyboard) : null)
+    return el('div',{},checks(item,panel?.source,panel?.before,item.size),panel?.box,item.keyboard ? tabWalk(item.keyboard,item.findings,panel?.before) : null)
   }
   area.replaceChildren()
   if(view) area.append(view.style)
+  const scope=keyboardScope(data)
+  if(scope) area.append(scope)
+  if ((data.results ?? [data]).some(row=>row.findings.some(f=>f.rule.startsWith('asset-')))) {
+    area.append(el('div',{className:'asset-help'},button('补选素材',()=>{
+      $('compareAssets').open=true
+      assetInputs.old.folder.focus()
+      $('compareAssets').scrollIntoView({block:'center'})
+    }),el('span',{className:'note'},'网页没有完整加载。补齐素材后，请重新比较。')))
+  }
+  const share=shareChecklist(data.checklist)
   if(!data.results) {
+    if(data.recheck) area.append(revisionAction(data.recheck,share))
     area.append(content(data,0))
+    if(!data.recheck) (view?.download ?? area).append(share)
     if(view) area.append(view.download)
     return
   }
-  const results=data.results
-  const header=el('div',{className:'row check-summary'},el('h2',{},data.summary),view?.download)
-  const widths=el('div',{className:'compare-widths',role:'radiogroup','aria-label':'选择检查尺寸'})
+  const results=data.results, paired=data.colorScheme==='both'
+  const header=el('div',{className:'row check-summary'},el('h2',{},(paired?'':schemeLabel(data.colorScheme)+' · ')+data.summary),view?.download)
+  const widths=el('div',{className:'compare-widths',role:'radiogroup','aria-label':paired?'选择检查尺寸和配色':'选择检查尺寸'})
   const selected=el('div',{})
   const widest=Math.max(...results.map(r=>parseInt(r.size,10)))
   const panels=[]
@@ -626,32 +935,38 @@ function comparisonResult(data) {
   }
   results.forEach((item,i)=>{
     const input=el('input',{type:'radio',name:'viewport',checked:i===data.selected,onchange:()=>choose(i)})
+    if (paired) input.setAttribute('aria-label',item.caption+' '+item.verdict)
     const label=el('label',{className:{'不通过':'fail','需要人看':'manual','通过':'pass'}[item.verdict]},
-      input,el('span',{textContent:item.size.replace('x','×')},el('b',{textContent:item.verdict})))
+      input,el('span',{textContent:paired?schemeLabel(item.colorScheme):item.caption},el('b',{textContent:item.verdict})))
     label.style.setProperty('--ratio',String(parseInt(item.size,10)/widest))
-    widths.append(label)
+    if (paired && i%2===0) widths.append(el('div',{className:'scheme-pair'},el('strong',{textContent:item.size.replace('x','×')})))
+    const parent=paired ? widths.lastElementChild : widths
+    parent.append(label)
   })
-  area.append(header)
-  if(data.note) area.append(el('p',{className:'note'},data.note))
-  if(data.delta) area.append(recheckView(data.delta))
-  if(data.recheck) area.append(el('p',{className:'note'},'保留改动前文件，换一份改动后文件即可按这批尺寸复查。'))
-  if(results.length>1 && data.groups.length) area.append(issueIndex(data,view,i=>{
+  const jump=i=>{
     widths.querySelectorAll('input')[i].checked=true
     choose(i)
     const heading=selected.querySelector('h2')
     heading.tabIndex=-1
     heading.focus()
     heading.scrollIntoView({block:'start'})
-  }))
-  area.append(widths,selected)
+  }
+  area.append(header)
+  if(data.note) area.append(el('p',{className:'note'},data.note))
+  if(data.delta) area.append(recheckView(data.delta,results,view,jump))
+  if(data.recheck) area.append(revisionAction(data.recheck,share))
+  if(results.length>1 && data.groups.length) area.append(issueIndex(data,view,jump))
+  if (results.length>1) area.append(widths)
+  area.append(selected)
   choose(data.selected)
 }
 $('tabLimit').oninput = () => { $('tabPreview').disabled = !$('tabLimit').valueAsNumber }
 $('check').onsubmit = e => {e.preventDefault(); runComparison()}
 $('repeatCheck').onclick = () => {if(previousCheck) runComparison(previousCheck)}
-function runComparison(against) {
+function runComparison(against,extend=false) {
   if (pending || busy) return
-  clearComparison()
+  // 提高步数是重做一次普通比较。成功前保留旧结果，取消或失败仍可下载原记录。
+  if (!extend) clearComparison()
   const revision = fileRevision
   const side = key => {
     const files = [...$(key).files]
@@ -662,15 +977,39 @@ function runComparison(against) {
     const sizes=against ? [] : $('checkRange').hidden ? ['390x844'] : checkSize()
     const scan=!against && !$('checkRange').hidden && $('checkEdges').checked
     if (!against && !sizes.length && !scan) throw new Error('请选择检查尺寸或补查布局切换点')
-    const settings = {...(against?{against}:{sizes,breakpoints:scan}),allow:$('allow').value,
-      tabs:$('tabLimit').valueAsNumber,previews:$('tabPreview').checked,visual:$('checkVisual').checked,showFields:!$('fieldsOption').hidden && $('showFields').checked}
+    const settings = {...(against?{against}:{sizes,breakpoints:scan,dark:!$('checkRange').hidden && $('checkDark').checked,bothSchemes:!$('checkRange').hidden && $('checkBoth').checked}),allow:$('allow').value,
+      tabs:extend ? 100 : against?.tabs ?? $('tabLimit').valueAsNumber,previews:$('tabPreview').checked,visual:$('checkVisual').checked,
+      embedRecheck:!$('embedOption').hidden && $('embedRecheck').checked,showFields:!$('fieldsOption').hidden && $('showFields').checked}
+    if (!$('compareAssets').hidden) {
+      const folders=['old','next'].map(key=>({key,assets:selectedAssets(key)}))
+      let total=$('old').files[0].size+$('next').files[0].size
+      for (const {key,assets} of folders) {
+        if (assetInputs[key].folder.files.length && !assets.length) throw new Error('文件夹中没有支持的 CSS、图片或字体，请重新选择或移除')
+        if (assets.length>1000) throw new Error('每侧最多选择 1000 个素材')
+        total+=assets.reduce((sum,a)=>sum+a.file.size,0)
+      }
+      if (folders.some(f=>f.assets.length) && total>40e6) throw new Error('两份网页和素材合计不能超过 40 MB，请精简文件夹')
+      for (const {key,assets} of folders) if (assets.length) {
+        settings[key==='old'?'beforeAssets':'afterAssets']=await Promise.all(assets.map(async a=>({path:a.path,data:(await file(a.file,true)).data})))
+      }
+    }
     const [before,after] = await Promise.all([side('old'),side('next')])
     if (revision !== fileRevision) throw new Error('比较设置已变化，请重新比较')
     return {before,after,...settings}
   }, x => {
     if (revision !== fileRevision) return
+    if (extend) {
+      clearComparison()
+      $('tabLimit').value='100'
+    }
     saveComparison(x.recheck)
     comparisonResult(x)
+    if (extend) {
+      const heading=$('report').querySelector('h2')
+      heading.tabIndex=-1
+      heading.focus()
+      heading.scrollIntoView({block:'center'})
+    }
     if(against) {
       const summary=$('report').querySelector('.check-delta')
       summary.tabIndex=-1
@@ -801,32 +1140,72 @@ const issues = (x, source, alternate) => x.findings.map(f => {
   const place = f.locations?.[0]
   const picture = place?.neighbor || place?.source === 'previous' ? alternate?.(place) : source
   const finding = el('p', {className:'finding ' + f.level}, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message, locateIssue(f, picture))
+  // 弹窗只能轮看截图里的框，同组屏外元素另列路径。
+  if (picture && f.locations?.some(p=>p.box)) {
+    const missing=f.locations.filter(p=>!p.box && p.path)
+    if (missing.length) finding.append(el('small',{},'未在截图中标出',locateIssue({locations:missing})))
+  }
+  if (f.testHint) finding.append(el('span',{className:'optionExamples testHint'},el('strong',{},'复查方法'),f.testHint))
   if (!f.optionExamples) return finding
   return el('div',{},finding,el('dl',{className:'optionExamples','aria-label':'变化的选项'},
     f.optionExamples.map(e=>el('div',{},el('dt',{},e.label),el('dd',{},e.where)))),
     el('small',{className:'note'},'序号按选项在网页中的顺序计算，包含隐藏和禁用项。'))
 })
-const checks = (x, source, before, size) => [el('h2', {className:'row'}, size ? size.replace('x','×')+' ·' : null, verdict(x)), ...issues(x, source, () => before)]
-function tabWalk({ rows, beforeComplete, afterComplete }) {
+const checks = (x, source, before, size) => [el('h2', {className:'row'}, size ? size.replace('x','×')+' ·' : null, x.colorScheme ? schemeLabel(x.colorScheme)+' ·' : null, verdict(x)), ...issues(x, source, () => before)]
+function tabWalk({ rows, beforeComplete, afterComplete, coverage },findings,beforeImage) {
   const count = (key, complete) => rows.filter(r => r[key]).length + ' 处' + (complete ? '' : '（部分）')
   const status = {changed:'画面有变化',unchanged:'画面无变化',obscured:'可能被遮挡',manual:'请手动查看'}
-  const cell = (s, complete, risk) => {
-    const td = el('td', {className:risk ? 'risk' : ''})
-    if (!s) { td.append(el('small', {}, complete ? '路径中未找到' : '未采集到')); return td }
-    td.append(el('kbd', {}, s.step ? 'Tab ' + s.step : '初始焦点'), el('small', {}, status[s.status]))
+  const warnings = {'tab-order':'顺序变化','tab-backtrack':'焦点回跳','focus-invisible':'焦点可能不可见','focus-obscured':'焦点可能被遮挡'}
+  const cell = (s, complete, issues=[]) => {
+    const td = el('td', {className:issues.length ? 'risk' : ''})
+    if (!s) {
+      td.append(el('small', {}, issues.includes('tab-removed') ? '已移出路径' : complete ? '路径中未找到' : '未采集到'))
+      return td
+    }
+    const tag=s.path.split(' > ').at(-1).split(':')[0]
+    const kind={button:'按钮',a:'链接',input:'输入控件',select:'选择框',textarea:'文本框',summary:'折叠标题'}[tag]
+    const caption=typeof kind==='string' ? kind : null
+    td.append(el('div',{className:'tabStep'},el('kbd', {}, s.step ? 'Tab ' + s.step : '初始焦点'),caption),
+      el('small', {}, issues.length ? issues.map(rule=>warnings[rule]).join(' · ') : status[s.status]))
+    if (issues.length && s.status!=='obscured') td.append(el('small',{className:'note'},status[s.status]))
     if (s.preview) td.append(el('img', {src:'data:image/png;base64,' + s.preview,alt:'获得焦点时的局部截图'}))
-    const path = el('code', {}, s.path)
-    td.append(s.preview ? el('details', {}, el('summary', {className:'note'}, '元素路径'), path) : path)
+    td.append(el('code', {}, s.path))
     return td
   }
   const details = el('details', {className:'tabWalk',open:rows.some(r => r.issues.length)},
     el('summary', {}, 'Tab 路径　改前 ' + count('before',beforeComplete) + ' → 改后 ' + count('after',afterComplete)))
-  if (!beforeComplete || !afterComplete) details.append(el('p', {className:'note'}, '只检查了部分路径。遇到步数上限、初始焦点或重复控件时，无法确认完整顺序。'))
+  if (!beforeComplete || !afterComplete) details.append(el('p', {className:'note'}, '只检查了部分路径。'+(coverage?.note ?? '未采集到的控件仍可能在剩余步骤中。')))
   if (!rows.length) return el('p', {className:'note'}, '两份网页均未找到 Tab 焦点。')
-  details.append(el('table', {'aria-label':'改动前后的键盘路径'},
+  const removed=new Map(findings.filter(f=>f.rule==='tab-removed' && f.locations?.[0]?.box)
+    .map(f=>[f.locations[0].tabStep,f]))
+  const entries=rows.map(r=>{
+    const after=cell(r.after,afterComplete,r.issues)
+    const original=!r.after && removed.get(r.before?.step)
+    if (beforeImage && original) after.append(locateIssue(original,beforeImage))
+    return {step:r.after?.step ?? Infinity,row:el('tr',{},cell(r.before,beforeComplete),after)}
+  })
+  const byAfter=[...entries].sort((a,b)=>a.step-b.step)
+  const body=el('tbody',{},entries.map(e=>e.row))
+  const path=el('input',{type:'checkbox',onchange:()=>details.classList.toggle('paths',path.checked)})
+  const toolbar=el('div',{className:'tabTools'})
+  const guide=el('p',{className:'note'},'按改前顺序对齐。画面有变化时，仍需确认焦点提示足够清晰。')
+  if (byAfter.some((entry,i)=>entries[i]!==entry)) {
+    const order=el('div',{className:'seg',role:'group','aria-label':'Tab 路径排序'})
+    const sort=after=>{
+      const list=after ? byAfter : entries
+      body.replaceChildren(...list.map(e=>e.row))
+      order.children[0].setAttribute('aria-pressed',String(!after))
+      order.children[1].setAttribute('aria-pressed',String(after))
+      guide.textContent=after ? '按改后顺序排列。改后路径中未找到的控件列在最后。' : '按改前顺序排列。改前路径中未找到的控件列在最后。'
+    }
+    order.append(button('按改前顺序',()=>sort(false),true),button('按改后顺序',()=>sort(true),false))
+    toolbar.append(order)
+    sort(false)
+  }
+  toolbar.append(el('label',{},path,'显示元素路径'))
+  details.append(toolbar,el('table', {'aria-label':'改动前后的键盘路径'},
     el('thead', {}, el('tr', {}, el('th', {scope:'col'}, '改动前'), el('th', {scope:'col'}, '改动后'))),
-    el('tbody', {}, rows.map(r => el('tr', {}, cell(r.before,beforeComplete,false), cell(r.after,afterComplete,r.issues.length))))),
-    el('p', {className:'note'}, '按改前顺序对齐，新增焦点列在最后。画面有变化时，仍需确认焦点提示足够清晰。'))
+    body),guide)
   return details
 }
 function shotUrl(kind, size) {
@@ -933,15 +1312,70 @@ function changes() {
 }
 function saveChecks(run, hasChanges = false) {
   const status = el('p', {className:'note', role:'status', hidden:true})
-  const save = (images,changes) => act('report', {run, images, changes}, data => {
+  const save = (images,changes,readings) => act('report', {run, images, changes, readings}, data => {
     status.textContent = '已保存到 ' + data.path
     status.hidden = false
   })
-  return el('div', {}, reportBox(save, false, !run, hasChanges), status)
+  return el('div', {}, reportBox(save, false, !run, hasChanges, (run?r:c).history?.length), status)
 }
+let readingRequest
 function readingPanel(data, run) {
   const params = run ? {id, run} : {id}
-  return readingBox(data, () => act('reading', params, () => { stamp++ }), params, false)
+  const current = data ?? c.viewport
+  const key = ({width,height}) => width+'x'+height
+  const main = key(c.viewport), last = key(current)
+  const sizes = new Map([[main,'主尺寸']])
+  for (const [label,value] of Object.entries({窄屏:'320x740',...presets})) {
+    if (value && value!==main) sizes.set(value,label)
+  }
+  const fitted = (run ? r : c).fits.filter(f=>f.shots).map(f=>f.key.replace(/-dark$/,'')).sort((a,b)=>parseInt(a)-parseInt(b))
+  for (const size of fitted) if (!sizes.has(size)) sizes.set(size,'已检查')
+  const history=(run?r:c).history ?? []
+  if (!sizes.has(last)) sizes.set(last,'上次')
+  for (const {report} of history) if (!sizes.has(key(report))) sizes.set(key(report),'已保存')
+  const select = el('select',{},[...sizes].map(([value,label])=>
+    el('option',{value,textContent:label+' '+value.replace('x','×')})),el('option',{value:'',textContent:'自定义'}))
+  select.value=last
+  const dimension = value => el('input',{type:'number',min:1,max:8192,required:true,value})
+  const width=dimension(current.width), height=dimension(current.height)
+  const custom=el('div',{className:'custom',hidden:true},field('宽',width),field('高',height))
+  select.onchange=()=>{custom.hidden=!!select.value}
+  const colors=readingScheme(run?'run':'original',(data?.dark ?? c.dark)?'dark':'light',false)
+  let picked=data
+  const options=el('div',{className:'read-options'},field('阅读检查尺寸',select),custom,colors.options,colors.hint)
+  const check=async input=>{
+    const job={id:input.id,run:input.run,loading:true}
+    readingRequest=job
+    await act('reading',input,result=>{
+      stamp++
+      job.loading=false
+      if (result.partial) {
+        notice='浅色已保存。深色未完成，重试时只查深色。'+result.partial
+        retry={ai:false,send:()=>check({...input,scheme:'dark'})}
+      }
+    })
+    if (job.loading && readingRequest===job) readingRequest=undefined
+  }
+  const start=async()=>{
+    if (pending || busy || (!select.value && (!width.reportValidity() || !height.reportValidity()))) return
+    const size=select.value || width.value+'x'+height.value
+    // 保留原记录的配色和屏次用于服务端核对，scheme 指定本次想看的配色。
+    const source=picked && size===key(picked) ? {screen:picked.screen,dark:picked.dark} : {}
+    await check({...params,size,...source,scheme:colors.value()})
+  }
+  const box=readingBox(data,start,params,false,null,history,report=>{
+    picked=report
+    select.value=key(report)
+    colors.pick(report.dark?'dark':'light')
+    custom.hidden=true
+    width.value=report.width
+    height.value=report.height
+  })
+  box.prepend(options)
+  if (data) {
+    box.querySelector('.read-head .note').textContent='每个尺寸、配色和屏次保留最后一次成功的结果，不用 AI。'
+  }
+  return box
 }
 const fitRank = x => x.verdict === '不通过' ? 0 : x.verdict === '无法判断' ? 1 : x.findings.length ? 2 : 3
 const fitLabel = x => x.key.replace('x','×').replace('-dark',' 深色')
@@ -1088,11 +1522,21 @@ function workspace(data) {
     $('directions').replaceChildren(...c.directions.map(x => field(x.title, el('input', {type:'checkbox', value:x.id, checked:x.id === 'overall'}))))
   }
   show('draft',!c.ready); show('tune',c.ready)
-  const sig = JSON.stringify([c.runs,c.accepted,c.reading,c.fits,c.fitNote,stamp])
+  // 报告落盘后，轮询有可能比检查请求先返回。等待请求成功再替换控件和移动焦点。
+  if (!first && readingRequest?.loading) return
+  const sig = JSON.stringify([c.runs,c.accepted,c.reading,c.history,c.fits,c.fitNote,stamp])
   if (sig !== resultSig) {
     // 表单常驻，方案有变化时也等用户离开正在操作的控件再更新。
     if (!first && document.activeElement.matches('#results input, #preview [role=button], #scope, #element, #screen')) return
     resultSig = sig; results()
+    if (readingRequest && !readingRequest.loading) {
+      const job=readingRequest
+      readingRequest=undefined
+      if (job.id===id && (!job.run || r?.id===job.run)) {
+        const summary=$(job.run?'runReading':'nowReading').querySelector('.read-status')
+        if (summary) { summary.tabIndex=-1; summary.focus() }
+      }
+    }
     if (jump) { jump = false; $('results').scrollIntoView() }
   }
 }

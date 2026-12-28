@@ -1,5 +1,16 @@
 .compare-widths{--edge:#bac4bf;--active:#114f44;--error:#a1301b;--warn:#845217;--pass:#206548;--tint:#e4ede7;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,96px),1fr));gap:6px;margin:14px 0;font-variant-numeric:tabular-nums}
 @media(prefers-color-scheme:dark){.compare-widths{--edge:#56645f;--active:#96d9bd;--error:#ff9985;--warn:#ffd491;--pass:#91d7b1;--tint:#213932}}
+.compare-widths:has(.scheme-pair){container:schemes / inline-size;grid-template-columns:repeat(auto-fit,minmax(min(100%,160px),1fr));gap:10px 14px}
+.scheme-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+.scheme-pair strong{grid-column:1/-1;font-size:13px;font-weight:600;text-align:center}
+.scheme-pair label span{text-align:center}
+.scheme-pair label span::before{content:"";display:inline-block;width:9px;height:9px;margin-right:5px;border-radius:50%;border:1px solid currentColor;background:#fff}
+.scheme-pair label+label span::before{background:#18241d}
+@container schemes (max-width:333px){
+  .scheme-pair{grid-template-columns:repeat(3,minmax(0,1fr));align-items:center}
+  .scheme-pair strong{grid-column:auto;text-align:left}
+  .scheme-pair label span{padding:6px 3px}
+}
 .compare-widths label{position:relative;display:block;cursor:pointer;margin:0}
 .compare-widths input{position:absolute;opacity:0;inline-size:1px;block-size:1px}
 .compare-widths span{display:block;padding:8px 7px;border:1px solid var(--edge);border-radius:6px;font-size:13px;font-weight:600;line-height:1.45}
@@ -51,6 +62,8 @@
 .issue-sample{padding:12px 6px 12px 14px;border-left:3px solid var(--ii-line)}
 .issue-sample+.issue-sample{border-top:1px dashed var(--ii-line)}
 .issue-sample>.issue-size{color:var(--ii-ink);letter-spacing:.02em}
+/* 单独合成展开的局部图，切换下方视口时保持 SVG 缩放采样一致。 */
+.vd-batch .issue-sample details[open] svg{transform:translateZ(0)}
 .issue-sample>button{margin-left:12px;font-size:13px;min-height:32px}
 .issue-sample .vd-findings{margin:6px 0 0;padding-left:1.4em}
 @container issues (max-width:635px){
@@ -65,7 +78,7 @@
 @media(forced-colors:active){.issue-track i,.issue-key span:before{forced-color-adjust:none;background:CanvasText!important}}
 @media print{.issue-index{display:none}}
 
-.check-delta{--edge:#bccbc2;--accent-ink:#195444;--new:#a1301b;display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,max(215px,30%)),1fr));gap:4px 16px;align-items:start;margin:16px 0;font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.check-delta{--edge:#bccbc2;--accent-ink:#195444;--new:#a1301b;container:delta / inline-size;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:4px 16px;align-items:start;margin:16px 0;font-size:14px;line-height:1.55;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .check-delta>strong,.check-delta>p{grid-column:1/-1;margin:0}
 .check-delta>p{font-size:13px;margin-bottom:4px}
 .check-delta>div,.check-delta>details{border-top:1px solid var(--edge);margin:0;min-width:0}
@@ -74,7 +87,14 @@
 .check-delta .added summary{color:var(--new)}
 .check-delta summary strong,.check-delta>div strong{float:right}
 .check-delta ul{list-style:none;margin:0;padding:0 0 10px}
-.check-delta li{margin:0;display:flex;gap:4px 10px;flex-wrap:wrap;font-size:13px}
-.check-delta li b{font-weight:600}
-.check-delta li+li{margin-top:5px}
+.check-delta ul>li{margin:0;display:flex;gap:2px 8px;align-items:baseline;flex-wrap:wrap;font-size:13px}
+.check-delta ul>li>b{font-weight:600}
+.check-delta ul>li+li{margin-top:5px}
+.check-delta .delta-proof{flex:1 0 100%;min-width:0;margin:0}
+.check-delta .delta-proof>summary{padding:6px 0;font-size:13px}
+.check-delta .delta-proof[open]{border-bottom:1px solid var(--edge);padding-bottom:6px}
+.check-delta .delta-proof .vd-findings{margin:0;padding-left:1.4em}
+.check-delta .delta-proof code{display:block;margin:6px 0 12px;font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere}
+.check-delta .delta-proof[open]>summary{margin-bottom:5px}
+@container delta (max-width:650px){.check-delta>div,.check-delta>details{grid-column:1/-1}}
 @media(prefers-color-scheme:dark){.check-delta{--edge:#52665d;--accent-ink:#96d9bd;--new:#ff9985}}

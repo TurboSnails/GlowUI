@@ -1,5 +1,7 @@
 // 地址、查询参数和文件名只随本次测量存在。提示中仅输出变化类别与结构位置。
-import { align, issueLocation, type Finding } from './check.ts'
+import { issueLocation, type Finding } from './check.ts'
+import { fromOriginal, interactionPairs, reordered, repeatMatches } from './interaction-pairs.ts'
+import { onlyVariableValues, varyingParameters } from './query-comparison.ts'
 import type { Measurement, Node } from './measure.ts'
 
 const parts = {
@@ -18,18 +20,11 @@ export type ComparedLink = {
 export type Navigation = {m:Measurement; links:ComparedLink[]}
 
 const keys=Object.keys(parts) as Part[]
-const params=(query:string)=>query.split('&')
-const name=(entry:string)=>entry.split('=',1)[0]
-
 // 同一版项目会加载多次。动态签名的值不可靠，其他参数、链接路径和打开方式仍可独立判断。
 export function noteVariableLinks(sample:Navigation,other:Navigation,mode:'repeat'|'styled') {
-  const path=(s:Navigation,link:ComparedLink)=>{
-    const node=s.m.nodes[link.index]!
-    return node.structure ?? node.selector
-  }
-  const byPath=new Map(other.links.map(link=>[path(other,link),link]))
+  const matches=repeatMatches(sample.m,sample.links,other.m,other.links)
   sample.links.forEach(link=>{
-    const match=byPath.get(path(sample,link)), a=link.to, b=match?.to
+    const match=matches.get(link), a=link.to, b=match?.to
     if (!a || !b) return
     // 样式可能切换桌面与手机导航。只继承同一控件已有的波动，不把样式差异当作随机变化。
     if (mode==='styled') {
@@ -40,9 +35,9 @@ export function noteVariableLinks(sample:Navigation,other:Navigation,mode:'repea
     const variable=new Set<Part>()
     for (const k of keys) if (a[k]!==b[k]) {
       if (k==='query') {
-        const x=params(a.query), y=params(b.query)
-        if (x.length===y.length && x.every((v,j)=>name(v)===name(y[j]!))) {
-          link.varyingParams=x.flatMap((v,j)=>v!==y[j] ? [j] : [])
+        const varying=varyingParameters(a.query,b.query)
+        if (varying) {
+          link.varyingParams=varying
           continue
         }
       }
@@ -52,25 +47,24 @@ export function noteVariableLinks(sample:Navigation,other:Navigation,mode:'repea
   })
 }
 
-function changedQuery(a:ComparedLink,b:ComparedLink) {
-  const x=params(a.to!.query), y=params(b.to!.query)
-  return x.length!==y.length || x.some((v,i)=>v!==y[i] &&
-    (name(v)!==name(y[i]!) || !(a.varyingParams?.includes(i) || b.varyingParams?.includes(i))))
-}
-
 export function linkFindings(before:Navigation,after:Navigation):Finding[] {
   if (!before.links.length && !after.links.length) return []
   const anchors=(s:Navigation)=>({...s.m,nodes:s.links.map(l=>s.m.nodes[l.index]!)})
-  const pairs=align(anchors(before),anchors(after))
+  const a=anchors(before), b=anchors(after)
+  const {pairs,conflict}=interactionPairs(a,b,true)
+  const origins=new Map([...pairs].map(([old,node])=>[node,old]))
   const remaining=new Map(after.links.map(l=>[after.m.nodes[l.index]!,l]))
   const out:Finding[]=[]
+  if (conflict) out.push({rule:'identity-conflict',level:'warn',message:'链接的 ID 和测试标识指向不同元素，请人工核对对应关系。'})
+  if (reordered(a.nodes,b.nodes,pairs)) out.push({rule:'link-order',level:'warn',message:'链接顺序变化，请核对阅读和键盘顺序。'})
   function add(link:ComparedLink, node:Node|undefined, message:string, manual=false) {
     const anchor=node ?? before.m.nodes[link.index]!
     const position=issueLocation(node?after.m:before.m,anchor,anchor.shownRect ?? anchor.rect)
     position.path=anchor.structure ?? anchor.selector
     if (!node) position.source='previous'
+    else fromOriginal(position,origins.get(node))
     out.push({rule:manual?'link-variable':'link-changed',level:manual?'warn':'fail',
-      message:`第 ${link.ordinal} 个链接 · ${message}`,locations:[position]})
+      message:`第 ${link.ordinal} 个链接 · ${message}`,ordinal:link.ordinal,locations:[position]})
   }
   for (const old of before.links) {
     const node=pairs.get(before.m.nodes[old.index]!), fresh=node && remaining.get(node)
@@ -83,7 +77,7 @@ export function linkFindings(before:Navigation,after:Navigation):Finding[] {
     const a=old.to,b=fresh.to, changes:string[]=[], uncertain:string[]=[]
     for (const k of keys) {
       if (a[k]===b[k]) continue
-      if (old.variable?.includes(k) || fresh.variable?.includes(k) || (k==='query' && !changedQuery(old,fresh))) {
+      if (old.variable?.includes(k) || fresh.variable?.includes(k) || (k==='query' && onlyVariableValues(a.query,b.query,old.varyingParams,fresh.varyingParams))) {
         uncertain.push(parts[k])
       } else if (k==='download') {
         changes.push(b.download===null?'不再指定下载':a.download===null?'改为指定下载':'建议下载文件名变化')

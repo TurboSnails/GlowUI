@@ -1,0 +1,53 @@
+<style>
+.compare{position:relative;--split:50%;overflow:clip;touch-action:pan-y;cursor:ew-resize}
+.compare img+img{position:absolute;inset:0;clip-path:inset(0 0 0 var(--split))}
+.compare i{position:absolute;top:0;bottom:0;left:var(--split);width:3px;transform:translateX(-50%);background:var(--accent);box-shadow:0 0 0 1px var(--panel)}
+.compare i:after{content:'↔';position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);border-radius:50%;padding:6px 10px;background:var(--accent);color:var(--accent-ink)}
+#proof{padding:14px;max-width:96vw;max-height:94dvh;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--text)}
+#proof::backdrop{background:#0009}
+#proof input[type=range]{width:100%;accent-color:var(--accent)}
+#proof .row{position:sticky;top:0;left:0;background:var(--panel);margin:0;padding:0;width:100%;justify-content:space-between;z-index:1}
+#proof .row b{overflow-wrap:anywhere;min-width:0;flex:1}
+#proof figure{margin:12px 0 0}
+#proof img{display:block;width:100%;height:auto;margin:0;max-width:none}
+</style>
+<dialog id="proof" aria-labelledby="proofTitle">
+<div class="row"><b id="proofTitle"></b><button onclick="$('proof').close()">关闭</button></div>
+<div id="proofImages"></div>
+</dialog>
+<script>
+function compareSize(title, width, src, labels={expected:'设计稿',actual:'实际页面'}) {
+  const dlg = $('proof')
+  dlg.style.width = (width + 30) + 'px'
+  $('proofTitle').textContent = title
+  const missing = () => {
+    if (pair.isConnected) $('proofImages').replaceChildren(el('p',{role:'alert'},'截图已更新或无法读取，请关闭后刷新记录。'))
+  }
+  const [left,right] = Object.entries(labels).map(([kind,alt])=>el('img',{src:src(kind),alt,onerror:missing}))
+  const pair = compareImages(left,right)
+  $('proofImages').replaceChildren(pair)
+  dlg.showModal()
+  dlg.scrollTop = 0
+  pair.querySelector('input').focus({preventScroll:true})
+}
+function compareImages(before, after, {split=50, remember, zoom} = {}) {
+  const line = el('div', { className: 'compare' }, before, after, el('i',{'aria-hidden':'true'}))
+  const slider = el('input', { type: 'range', min: 0, max: 100, value: split, 'aria-label': before.alt + '画面占比，左右键调整' })
+  const move = (v) => {
+    slider.value = v
+    remember?.(Number(slider.value))
+    line.style.setProperty('--split', slider.value + '%')
+    line.lastChild.hidden = slider.value==='0' || slider.value==='100'
+  }
+  slider.oninput = () => move(slider.value)
+  line.onpointerdown = (e) => { line.setPointerCapture(e.pointerId); drag(e) }
+  const drag = (e) => {
+    const box = line.getBoundingClientRect()
+    move(100 * (e.clientX - box.left) / box.width)
+  }
+  line.onpointermove = (e) => { if (line.hasPointerCapture(e.pointerId)) drag(e) }
+  move(split)
+  return el('figure', {}, el('figcaption', {}, '左边' + before.alt + '，右边' + after.alt + '。拖动竖线或用左右键调整。',
+    zoom ? [zoom(before, '放大改前'), zoom(after, '放大改后')] : null), slider, line)
+}
+</script>

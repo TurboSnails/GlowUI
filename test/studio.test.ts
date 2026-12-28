@@ -23,7 +23,10 @@ process.stdin.on('data', (d) => data += d).on('end', () => {
     const result = { overview: '突出按钮', questions: [{ question: '谁在用？', options: ['店员', '老板'], recommended: 0 }] }
     return console.log(JSON.stringify({ type: 'result', result: JSON.stringify(result) }))
   }
-  const result = text.includes('实际效果') ? { changes: [] } : text.includes('请优先处理这些实测问题') ? { changes: [
+  const ink=text.match(/(e\\d+) 文字对比度不足.*指定文字色 (#[0-9a-f]{6})/)
+  const result = text.includes('实际效果') ? { changes: [] } : ink ? { changes:[
+    {ref:ink[1], property:'color', value:ink[2]}
+  ] } : text.includes('请优先处理这些实测问题') ? { changes: [
     { ref: text.match(/(e\\d+) <button>/)[1], property: 'font-size', value: '16px' },
     { ref: text.match(/(e\\d+) <button>/)[1], property: 'padding-left', value: '6px' },
     { ref: text.match(/(e\\d+) <h1>/)[1], property: 'color', value: '#b4421c' }
@@ -384,6 +387,7 @@ test('项目页在实际微调后模拟大字，原页面能容纳，改大字�
       const section = tab.locator('.reading')
       const size = tab.getByLabel('阅读检查尺寸')
       assert.equal(await size.inputValue(),'820x1180')
+      assert.equal(await size.locator('option[value="320x740"]').count(),1)
       await size.selectOption('390x844')
       await section.getByRole('button', {name:'检查大字和间距'}).click()
       await section.getByText(/确认收货.*裁切/).first().waitFor({ timeout: 30000 })
@@ -393,6 +397,17 @@ test('项目页在实际微调后模拟大字，原页面能容纳，改大字�
       assert.equal(await large.getAttribute('aria-pressed'), 'true')
       await section.getByRole('button',{name:'原字号'}).click()
       assert.match(await section.locator('img').getAttribute('src') ?? '', /mode=normal/)
+      await size.selectOption('820x1180')
+      await section.getByRole('button',{name:'重新检查大字和间距'}).click()
+      const history=section.getByRole('group',{name:'已保存的阅读检查'})
+      await history.getByRole('button',{name:/390×844/}).waitFor({timeout:30000})
+      await history.getByRole('button',{name:/820×1180/}).press('ArrowDown')
+      assert.equal(await size.inputValue(),'390x844')
+      const pic=section.locator('img')
+      await pic.evaluate((i:HTMLImageElement)=>i.decode())
+      assert.match(await pic.getAttribute('src') ?? '',/record=390x844-light-p1/)
+      assert.equal(await pic.evaluate((i:HTMLImageElement)=>i.naturalWidth),390*p.viewport.scale)
+      assert.equal((await state(s.url)).pages[0].runs[0].reading.width,820)
     } finally { await tab.close() }
   })
   const d = await state(s.url)
@@ -402,6 +417,173 @@ test('项目页在实际微调后模拟大字，原页面能容纳，改大字�
   assert.equal((await fetch(shot + 'large')).status, 200)
   assert.equal((await fetch(shot + '../after')).status, 400)
   assert.equal((await fetch(shot + 'large&size=390x844')).status, 400)
+})
+
+test('项目原字号试色、历史定位与修改清单共享同一处深色提醒', async t=>{
+  const html=readFileSync('test/fixtures/ticket-contrast.html','utf8')
+  const site=createServer((_,res)=>{res.setHeader('content-type','text/html; charset=utf-8');res.end(html)})
+  await new Promise<void>((ok,fail)=>site.once('error',fail).listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
+  const r=newRun(p.pages[0]!.case,'tune'), dir=runDir(r.case,r.id)
+  r.status='candidate'
+  r.changes=[{ref:'e0',property:'font-size',value:'26px',from:'28px',selectors:['h1'],reason:'测试',label:'周末导览',region:'main'}]
+  const png=PNG.sync.write(new PNG({width:100,height:100}))
+  for(const name of ['before.png','after.png']) writeFileSync(join(dir,name),png)
+  saveRun(r)
+  const {reading}=await import('../src/pipeline.ts')
+  for(const dark of [true,false]) await reading(r.case,r.id,{size:{width:390,height:844},dark})
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  await withBrowser(async browser=>{
+    const tab=await browser.newPage({viewport:{width:320,height:740},colorScheme:'dark'})
+    tab.setDefaultTimeout(10000)
+    try {
+      await tab.goto(s.url)
+      const panel=tab.locator('.reading')
+      const dark=panel.getByRole('button',{name:/390×844 深色.*原字号对比度需确认/})
+      assert.equal(await panel.locator('.read-palette').count(),0)
+      await dark.click()
+      const palette=panel.locator('.read-palette')
+      await palette.waitFor()
+      assert.deepEqual(await palette.locator('code').allTextContents(),['#657c76','#7f928d'])
+      assert.equal(await panel.getByRole('button',{name:/^原字号/}).getAttribute('aria-pressed'),'true')
+      assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),320)
+      const {auditPage}=await import('../src/audit.ts')
+      assert.deepEqual((await auditPage(tab)).filter(i=>i.id==='color-contrast'),[])
+      const trialButton=panel.getByRole('button',{name:'自定义试色'})
+      await trialButton.press('Enter')
+      const trial=tab.getByRole('dialog',{name:'文字试色'})
+      assert.equal(await trial.getByRole('status').innerText(),'1 / 1 组达到门槛')
+      await trial.getByRole('button',{name:'原色'}).click()
+      assert.equal(await trial.getByRole('status').innerText(),'0 / 1 组达到门槛')
+      await tab.keyboard.press('Escape')
+      assert.ok(await trialButton.evaluate(e=>e===document.activeElement))
+      const marker=panel.getByRole('checkbox',{name:/加入修改清单.*原字号对比度/})
+      await marker.check()
+      assert.ok(await tab.locator('.revise-list').getByRole('checkbox',{name:/3.31:1/}).isChecked())
+      await panel.locator('.locate').press('Enter')
+      const dialog=tab.locator('#issueDialog')
+      await dialog.locator('i').waitFor()
+      const shot=dialog.locator('img')
+      await shot.evaluate((img:HTMLImageElement)=>img.decode())
+      assert.match(await shot.getAttribute('src') ?? '',/mode=normal/)
+      assert.match(await shot.getAttribute('src') ?? '',/record=390x844-dark-p1/)
+      await tab.keyboard.press('Escape')
+      await dark.press('ArrowUp')
+      assert.equal(await palette.count(),0)
+      await dark.press('Enter')
+      assert.ok(await marker.isChecked())
+    } finally {await tab.close()}
+  })
+})
+
+test('项目同尺寸双配色检查能发现深色独有的截断，滑动对照只配对同屏同模式', {timeout:90000}, async t => {
+  const visits:string[]=[]
+  let offline=false
+  const html=readFileSync('test/fixtures/pickup-reading.html','utf8').replace('</style>',`
+    input,select,input[type=submit]{width:100%}
+    @media(prefers-color-scheme:dark){
+      body{background:#162522;color:#fcf6e7}
+      header{color:#e4b590}
+      select,input{color:inherit;background:#243832}
+      ::placeholder{color:#d2ccbd}
+      select{width:210px}
+      input[type=submit]{color:#163931;background:#a0dec2}
+    }
+    </style><script>fetch('/probe/'+innerWidth+'/'+(matchMedia('(prefers-color-scheme:dark)').matches?'dark':'light'))</script>`)
+  const site=createServer((req,res)=>{
+    if(req.url?.startsWith('/probe/')){
+      visits.push(req.url)
+      if(req.url==='/probe/320/light') offline=true
+      res.end('ok')
+    } else if(offline){res.writeHead(503);res.end('Service unavailable')}
+    else {res.setHeader('content-type','text/html; charset=utf-8');res.end(html)}
+  })
+  await new Promise<void>((ok,fail)=>site.once('error',fail).listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
+  const r=newRun(p.pages[0]!.case,'tune'), dir=runDir(r.case,r.id)
+  r.status='candidate'
+  r.changes=[{ref:'e0',property:'font-size',value:'26px',from:'28px',selectors:['h1'],reason:'测试',label:'到店取书',region:'main'}]
+  const png=PNG.sync.write(new PNG({width:100,height:100}))
+  for(const name of ['before.png','after.png']) writeFileSync(join(dir,name),png)
+  saveRun(r)
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  const calls=()=>existsSync(log)?readFileSync(log,'utf8'):''
+  const before=calls(), params={page:0,run:r.id}
+  for(const bad of [{size:'390x844',scheme:['dark']},{scheme:'both'},{size:'390x844-p2',scheme:'both'}])
+    assert.equal((await post(s.url,'reading',{...params,...bad})).status,400)
+  await withBrowser(async browser=>{
+    const tab=await browser.newPage({viewport:{width:390,height:844},colorScheme:'dark'})
+    try {
+      await tab.goto(s.url)
+      const size=tab.getByLabel('阅读检查尺寸'), section=tab.locator('.reading')
+      const light=tab.getByRole('radio',{name:'浅色'}),dark=tab.getByRole('radio',{name:'深色'})
+      assert.ok(await light.isChecked())
+      await size.selectOption('390x844')
+      await light.press('ArrowRight')
+      await dark.press('ArrowRight')
+      assert.ok(await tab.getByRole('radio',{name:'两种都查'}).isChecked())
+      assert.equal(visits.length,0)
+      await section.getByRole('button',{name:'检查大字和间距'}).press('Enter')
+      const history=section.getByRole('group',{name:'已保存的阅读检查'})
+      const compare=section.getByRole('button',{name:'滑动对照浅色和深色'})
+      await compare.waitFor({timeout:35000})
+      assert.equal(await size.locator('option[value="390x844"]').count(),1)
+      assert.deepEqual(visits.filter(x=>x.includes('/390/')),['/probe/390/light','/probe/390/dark'])
+      assert.match(await history.getByRole('button',{name:/390×844 深色/}).innerText(),/需确认/)
+      assert.doesNotMatch(await history.getByRole('button',{name:/390×844 浅色/}).innerText(),/需确认/)
+      await section.getByText(/下拉框收起/).first().waitFor()
+      const dialog=tab.getByRole('dialog',{name:/390×844/})
+      for(const [mode,name] of [['large','字号 200%'],['normal','原字号'],['spacing','加大间距']]){
+        await section.getByRole('button',{name:new RegExp('^'+name)}).click()
+        assert.equal(await section.getByText(/保存时两张截图相同/).count(),0)
+        await compare.press('Enter')
+        const slider=dialog.getByRole('slider',{name:/浅色画面占比/})
+        await slider.waitFor()
+        assert.match(await dialog.locator('b').innerText(),new RegExp(name))
+        for(const alt of ['浅色','深色']){
+          const pic=dialog.getByRole('img',{name:alt})
+          await pic.evaluate((img:HTMLImageElement)=>img.decode())
+          const url=new URL((await pic.getAttribute('src'))!,tab.url())
+          assert.equal(url.searchParams.get('mode'),mode)
+          assert.equal(url.searchParams.get('record'),alt==='浅色'?'390x844-light-p1':null)
+        }
+        await slider.press('End')
+        assert.equal(await slider.inputValue(),'100')
+        assert.equal(await dialog.locator('.compare i').isVisible(),false)
+        await slider.press('Home')
+        assert.equal(await slider.inputValue(),'0')
+        await slider.press('Escape')
+        await dialog.waitFor({state:'hidden'})
+        await history.getByRole('button',{name:/浅色/}).click()
+        assert.ok(await light.isChecked())
+      }
+      await history.getByRole('button',{name:/浅色/}).press('ArrowUp')
+      assert.ok(await dark.isChecked())
+      assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),390)
+    }finally{await tab.close()}
+  })
+  // 第二组失败，第一组保留。重试不能再访问浅色页面。
+  visits.length=0
+  assert.ok((await post(s.url,'reading',{...params,size:'320x740',scheme:'both'})).ok)
+  const failed=await state(s.url)
+  assert.match(failed.error,/浅色已保存.*重试时只查深色/)
+  assert.equal(failed.retryUsesAI,false)
+  const saved=failed.pages[0].runs[0].reading
+  assert.equal(saved.dark,false)
+  offline=false
+  assert.ok((await post(s.url,'retry',{})).ok)
+  const done=await state(s.url)
+  assert.equal(done.error,null)
+  assert.deepEqual(visits,['/probe/320/light','/probe/320/dark'])
+  const current=done.pages[0].runs[0]
+  assert.deepEqual(current.history[0].report,saved)
+  assert.equal(current.reading.dark,true)
+  assert.equal(current.history.length,3)
+  assert.equal(calls(),before)
 })
 
 test('勾选窄屏和大字问题后按原设置复查新稿，停止和重试不重做方案', {timeout: 100000}, async t => {
@@ -425,6 +607,7 @@ test('勾选窄屏和大字问题后按原设置复查新稿，停止和重试�
   saveRun(r)
   r.fit = (await fit(r.case, r.id, [{width:767,height:900},{width:768,height:900}])).map(({size,findings}) => ({size,findings,shot:true}))
   saveRun(r)
+  const narrow = await reading(r.case,r.id,{size:{width:320,height:740},dark:false})
   const prior = await reading(r.case, r.id, {size:{width:390,height:844},dark:true})
   let s = await studio(p.id,0)
   t.after(() => s.close())
@@ -441,13 +624,31 @@ test('勾选窄屏和大字问题后按原设置复查新稿，停止和重试�
       if (!await list.isVisible()) await tab.getByText('选择要修改的检查问题',{exact:false}).click()
       await list.getByRole('checkbox',{name:/767×900.*横向溢出/}).check()
       await list.getByRole('checkbox',{name:/390×844 深色.*字号 200%.*裁切/}).check()
+      const panel=tab.locator('.reading')
+      assert.ok(await panel.getByRole('checkbox',{name:/加入修改清单.*390×844 深色.*裁切/}).isChecked())
+      await panel.getByRole('button',{name:/320×740 浅色/}).click()
+      const issue=panel.getByRole('checkbox',{name:/加入修改清单.*320×740 浅色.*字号 200%.*裁切/})
+      await issue.check()
+      const entry=list.getByRole('checkbox',{name:/320×740 浅色.*字号 200%.*裁切/})
+      assert.ok(await entry.isChecked())
+      await entry.uncheck()
+      assert.equal(await issue.isChecked(),false)
+      await issue.press('Space')
+      await panel.getByRole('button',{name:/390×844 深色/}).press('ArrowDown')
+      assert.ok(await issue.isChecked())
+      assert.equal(await list.locator('input:checked').count(),3)
+      await tab.getByText('选择要修改的检查问题',{exact:false}).click()
+      await panel.getByRole('button',{name:'查看清单'}).press('Enter')
+      assert.ok(await entry.evaluate(el=>el===document.activeElement))
+      assert.ok(await list.isVisible())
+      assert.equal(read(),calls)
       assert.equal(await tab.getByRole('button',{name:'重新出一批'}).isVisible(),false)
       assert.ok(await tab.getByRole('checkbox',{name:/修改后复查/}).isChecked())
       assert.equal(await tab.evaluate(() => document.documentElement.scrollWidth),390)
       await tab.getByRole('button',{name:/在方案 A 上修改/}).click()
-      await tab.locator('.rechecked').getByText(/4\/4/).waitFor({timeout:55000})
-      assert.equal(await tab.locator('.rechecked li').count(),2)
-      assert.equal(await tab.locator('.rechecked .clear').count(),2,await tab.locator('.rechecked').innerText())
+      await tab.locator('.rechecked').getByText(/6\/6/).waitFor({timeout:55000})
+      assert.equal(await tab.locator('.rechecked li').count(),3)
+      assert.equal(await tab.locator('.rechecked .clear').count(),3,await tab.locator('.rechecked').innerText())
     } finally { await tab.close() }
   })
   const next = await state(s.url)
@@ -456,11 +657,22 @@ test('勾选窄屏和大字问题后按原设置复查新稿，停止和重试�
   assert.deepEqual(saved.fit.map((x:any) => x.size),['767x900','768x900'])
   assert.deepEqual([saved.reading.width,saved.reading.height,saved.reading.dark],[390,844,true])
   assert.ok(saved.reading.checkedAt > prior.checkedAt)
+  assert.deepEqual(saved.history.map((h:any)=>h.key),['320x740-light-p1'])
+  assert.ok(saved.history[0].report.checkedAt>prior.checkedAt)
+  assert.equal(next.pages[0].runs.find((x:any) => x.id===r.id).history[0].report.checkedAt,narrow.checkedAt)
+  const {saveReport}=await import('../src/report.ts')
+  const {loadCase,loadRun}=await import('../src/store.ts')
+  const exported=(readings:boolean)=>readFileSync(saveReport(loadCase(r.case),loadRun(r.case,saved.id),false,{project:true,readings}),'utf8')
+  const latest=exported(false)
+  assert.match(latest,/已复查 4\/4[\s\S]*另有 1 组阅读设置/)
+  assert.doesNotMatch(latest,/320×740/)
+  assert.match(exported(true),/已复查 6\/6[\s\S]*320×740 浅色 · 字号 200%[\s\S]*本次未检出/)
   assert.equal(next.pages[0].runs.find((x:any) => x.id === r.id).reading.checkedAt,prior.checkedAt)
   const after = read()
   const sent = after.slice(calls.length)
   assert.match(sent,/767×900，e2 横向溢出 11px.*768×900 未检出同类问题/)
   assert.match(sent,/390×844 深色 · 字号 200%，e2 文字裁切/)
+  assert.match(sent,/320×740 浅色 · 字号 200%，e2 文字裁切/)
   assert.equal(sent.split('请优先处理这些实测问题').length-1,2)
   const retry = {page:0,run:saved.id}
   assert.ok((await post(s.url,'recheck',retry)).ok)
@@ -484,5 +696,267 @@ test('勾选窄屏和大字问题后按原设置复查新稿，停止和重试�
   const second = final.find((x:any) => x.id === saved.id)
   assert.equal(second.recheck.error,undefined)
   assert.ok(second.reading.checkedAt > saved.reading.checkedAt)
+  assert.ok(second.history[0].report.checkedAt > saved.history[0].report.checkedAt)
+  assert.equal(second.recheck.covered,6)
   assert.equal(read(),after)
+})
+
+test('按原设置复查时只标记失败的组，不拿已有结果充当本次成功，继续检查后面的组', {timeout:30000}, async t => {
+  const site=createServer((_,res)=>{
+    res.setHeader('content-type','text/html; charset=utf-8')
+    res.end('<!doctype html><title>小店</title><main><h1>订单</h1></main>')
+  })
+  await new Promise<void>((ok,fail)=>site.once('error',fail).listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
+  const run=newRun(p.pages[0]!.case,'tune')
+  run.status='candidate'
+  run.changes=[{ref:'e0',property:'color',value:'#2648ab',from:'#000',selectors:['h1'],reason:'测试',label:'订单',region:'main'}]
+  const {readingDir,saveReading}=await import('../src/reading.ts')
+  const {revisionChoices,recheckPlan}=await import('../src/recheck.ts')
+  const makeReport=(width:number)=>({width,height:740,dark:false,screen:1,checkedAt:10,
+    tests:[{mode:'large' as const,findings:[{rule:'text-clipped',level:'warn' as const,message:'文字被裁切 2px'}]},
+      {mode:'spacing' as const,findings:[]}]})
+  const latest=makeReport(390), old=makeReport(9000)
+  const keys=[...revisionChoices(run,latest,[old]).keys()]
+  run.recheck=recheckPlan(run,latest,keys,[old])
+  saveRun(run)
+  saveReading(readingDir(run.case,run.id),old,new Map(['normal','large','spacing'].map(k=>[k,Buffer.from('test')])))
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  const captured=()=>existsSync(log)?readFileSync(log,'utf8'):''
+  const before=captured()
+  assert.ok((await post(s.url,'recheck',{page:0,run:run.id})).ok)
+  const fresh=(await state(s.url)).pages[0].runs.find((r:any)=>r.id===run.id)
+  assert.equal(fresh.reading.width,390)
+  assert.equal(fresh.history[0].report.checkedAt,10)
+  assert.equal(fresh.recheck.covered,2)
+  assert.equal(fresh.recheck.total,4)
+  assert.match(fresh.recheck.error,/9000×740 浅色.*尺寸无效/)
+  assert.deepEqual(fresh.recheck.results.map((r:any)=>r.status),['本次未检出','复查未完成'])
+  assert.equal(captured(),before)
+})
+
+test('第二组阅读检查中途停止，重开项目只补查这一组，保留前面两种宽度和第一组的截图时间', {timeout:70000}, async t=>{
+  const visits:number[]=[]
+  let interrupt=true
+  const site=createServer((req,res)=>{
+    if(req.url?.startsWith('/probe/')){
+      const width=Number(req.url.slice(7))
+      visits.push(width)
+      if(interrupt && width===390){
+        interrupt=false
+        void post(s.url,'stop',{}).then(()=>res.end('stopped'))
+      }else res.end('ok')
+      return
+    }
+    res.setHeader('content-type','text/html; charset=utf-8')
+    res.end('<!doctype html><html lang="zh"><title>小店</title><script>fetch("/probe/"+innerWidth)</script><main><h1 id="orders">订单</h1><p>三笔待发货</p></main></html>')
+  })
+  await new Promise<void>((ok,fail)=>site.once('error',fail).listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
+  const run=newRun(p.pages[0]!.case,'tune'), dir=runDir(run.case,run.id)
+  run.status='candidate'
+  run.changes=[{ref:'e0',property:'color',value:'#2648ab',from:'#000',selectors:['#orders'],reason:'测试',label:'订单',region:'main'}]
+  const png=PNG.sync.write(new PNG({width:100,height:100}))
+  for (const name of ['before.png','after.png']) writeFileSync(join(dir,name),png)
+  const {revisionChoices,recheckPlan}=await import('../src/recheck.ts')
+  const makeReport=(width:number,height:number,dark:boolean)=>({width,height,dark,screen:1,checkedAt:10,
+    tests:[{mode:'large' as const,findings:[{rule:'text-clipped',level:'warn' as const,message:'文字被裁切 2px'}]},
+      {mode:'spacing' as const,findings:[]}]})
+  const first=makeReport(320,740,false),second=makeReport(390,844,true)
+  run.recheck=recheckPlan(run,second,[...revisionChoices(run,second,[first]).keys()],[first])
+  run.recheck.sizes=['767x900','768x900']
+  saveRun(run)
+  let s=await studio(p.id,0)
+  t.after(()=>s.close())
+  const calls=()=>existsSync(log)?readFileSync(log,'utf8'):''
+  const before=calls(), params={page:0,run:run.id}
+  assert.ok((await post(s.url,'recheck',params)).ok)
+  const stopped=(await state(s.url)).pages[0].runs.find((r:any)=>r.id===run.id)
+  assert.match(stopped.recheck.error,/停止/)
+  assert.deepEqual(stopped.recheck.remaining,{sizes:[],readings:[{width:390,height:844,dark:true,screen:1}]})
+  assert.equal(stopped.recheck.covered,4)
+  assert.equal(stopped.recheck.partial,true)
+  assert.deepEqual(stopped.recheck.results.map((x:any)=>x.status),['复查未完成','本次未检出'])
+  const saved=()=>run.recheck!.sizes.flatMap(k=>['after.png','result.json'].map(name=>readFileSync(join(dir,'fit',k,name))))
+  const copy=saved(), previous=readFileSync(join(dir,'reading','large.png'))
+  await s.close()
+  visits.length=0
+  s=await studio(p.id,0)
+  await withBrowser(async b=>{
+    const tab=await b.newPage({viewport:{width:320,height:740},colorScheme:'dark'})
+    try{
+      await tab.goto(s.url)
+      const review=tab.locator('.rechecked')
+      await review.getByText(/4\/6/).waitFor({timeout:6000})
+      assert.match(await review.innerText(),/大字和间距 · 390×844 深色/)
+      assert.equal(await tab.evaluate(()=>document.body.scrollWidth),320)
+      await review.getByRole('button',{name:'只补查未完成项'}).press('Enter')
+      await review.getByText(/6\/6/).waitFor({timeout:30000})
+      assert.equal(await review.locator('.clear').count(),2)
+      assert.equal(await review.getByRole('button',{name:'只补查未完成项'}).count(),0)
+      assert.ok(await review.getByRole('button',{name:'重新复查，不用 AI'}).isVisible())
+    }finally{await tab.close()}
+  })
+  assert.deepEqual(visits.filter(w=>[767,768,320,390].includes(w)),[390])
+  const current=(await state(s.url)).pages[0].runs.find((r:any)=>r.id===run.id)
+  assert.equal(current.history[0].report.checkedAt,stopped.reading.checkedAt)
+  assert.deepEqual(saved(),copy)
+  const {loadCase,loadRun}=await import('../src/store.ts')
+  const {saveReport}=await import('../src/report.ts')
+  const report=saveReport(loadCase(run.case),loadRun(run.case,run.id),false,{project:true,readings:true})
+  assert.match(readFileSync(report,'utf8'),/已复查 6\/6[\s\S]*沿用了部分已完成的记录/)
+  assert.deepEqual(readFileSync(join(dir,'reading/history/320x740-light-p1/large.png')),previous)
+  assert.equal((await post(s.url,'recheck',{...params,remaining:true})).status,400)
+  assert.equal(calls(),before)
+})
+
+test('只补查布局不完整的宽度，沿用其余尺寸及原顺序', {timeout:50000}, async t=>{
+  let broken=true
+  const site=createServer((_,res)=>{
+    res.setHeader('content-type','text/html; charset=utf-8')
+    res.end(`<!doctype html><html lang="zh"><title>小店</title>
+      <style>@media(width:768px){main{margin-left:${broken?1100:0}px;width:500px}}</style>
+      <main><h1 id="title">订单</h1><p>早上好</p><p>待付款</p><p>待发货</p><p>已发货</p><p>签收</p></main></html>`)
+  })
+  await new Promise<void>((ok,fail)=>site.once('error',fail).listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
+  const run=newRun(p.pages[0]!.case,'tune'),dir=runDir(run.case,run.id)
+  run.status='candidate'
+  run.changes=[{ref:'e0',property:'color',value:'#2648ab',from:'#000',selectors:['#title'],reason:'测试',label:'订单',region:'main'}]
+  run.recheck={sizes:['767x900','768x900','390x844'],targets:[]}
+  saveRun(run)
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  const check=async(remaining:boolean)=>{
+    assert.ok((await post(s.url,'recheck',{page:0,run:run.id,remaining})).ok)
+    return (await state(s.url)).pages[0].runs.find((r:any)=>r.id===run.id)
+  }
+  const saved=()=>run.recheck!.sizes.map(size=>readFileSync(join(dir,'fit',size,'result.json'),'utf8'))
+  const first=await check(false),old=saved()
+  assert.equal(first.recheck.covered,2)
+  assert.deepEqual(first.recheck.remaining,{sizes:['768x900'],readings:[]})
+  broken=false
+  const next=await check(true),revised=saved()
+  assert.equal(next.recheck.covered,3)
+  assert.equal(next.recheck.remaining,undefined)
+  assert.deepEqual(next.fit.map((f:any)=>f.size),run.recheck.sizes)
+  assert.deepEqual(revised.map((data,i)=>data!==old[i]),[false,true,false])
+})
+
+test('试色只指定当前一处，提交后按原条件核对实测文字色并写入报告', {timeout:90000}, async t=>{
+  const html=readFileSync('test/fixtures/receipt-contrast.html','utf8')
+  const site=createServer((_,res)=>{res.setHeader('content-type','text/html; charset=utf-8');res.end(html)})
+  await new Promise<void>((ok,fail)=>site.once('error',fail).listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
+  const r=newRun(p.pages[0]!.case,'tune')
+  r.status='candidate'
+  r.changes=[{ref:'e0',property:'font-size',value:'28px',from:'30px',selectors:['h1'],reason:'测试',label:'周末导览',region:'main'}]
+  for (const name of ['before.png','after.png']) writeFileSync(join(runDir(r.case,r.id),name),PNG.sync.write(new PNG({width:100,height:100})))
+  saveRun(r)
+  const {reading}=await import('../src/pipeline.ts')
+  await reading(r.case,r.id,{size:{width:390,height:844}})
+  await reading(r.case,r.id)
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  const read=()=>existsSync(log)?readFileSync(log,'utf8'):''
+  const before=read()
+  const original=(await state(s.url)).pages[0].runs[0]
+  const key=original.history[0].report.contrast.findings[0].issueKey
+  for (const color of ['#888888','#111111;display:none','#123',null]) {
+    assert.equal((await post(s.url,'draft',{page:0,from:r.id,issues:[{key,color}]})).status,400)
+  }
+  await withBrowser(async browser=>{
+    const tab=await browser.newPage({viewport:{width:320,height:740},colorScheme:'dark'})
+    tab.setDefaultTimeout(8000)
+    try {
+      await tab.goto(s.url)
+      const panel=tab.locator('.reading')
+      await panel.getByRole('button',{name:/390×844 浅色/}).click()
+      const open=panel.getByRole('button',{name:'在 2 组背景上试色'})
+      await open.press('Enter')
+      const trial=tab.getByRole('dialog',{name:'文字试色'})
+      const input=trial.getByRole('textbox',{name:'文字色 HEX'})
+      const save=trial.locator('.ink-save')
+      await input.fill('bad input')
+      assert.ok(await save.isDisabled())
+      await input.fill('#888')
+      assert.ok(await save.isDisabled())
+      await input.fill('456')
+      assert.equal(await trial.getByRole('status').innerText(),'1 / 2 组达到门槛')
+      assert.ok(await save.isEnabled())
+      assert.equal(await trial.evaluate(e=>e.scrollWidth<=e.clientWidth),true)
+      await save.press('Enter')
+      assert.ok(await open.evaluate(e=>e===document.activeElement))
+      const marker=panel.getByRole('checkbox',{name:/加入修改清单/})
+      assert.ok(await marker.isChecked())
+      assert.equal(await panel.locator('.ink-choice').innerText(),'指定文字色 #445566')
+      await open.click()
+      assert.equal(await input.inputValue(),'#445566')
+      await input.fill('#37495B')
+      await save.click()
+      const list=tab.locator('.revise-list')
+      await panel.getByRole('button',{name:'查看清单'}).click()
+      assert.equal(await list.locator('input:checked').count(),1)
+      assert.ok(await list.getByRole('checkbox',{name:/390×844.*指定文字色 #37495b/}).isChecked())
+      await marker.uncheck()
+      assert.equal(await list.locator('.ink-choice:not(:empty)').count(),0)
+      await open.click()
+      assert.equal(await input.inputValue(),'#767676')
+      await input.fill('#37495b')
+      await save.click()
+      await panel.getByRole('button',{name:/820×1180 浅色/}).click()
+      assert.equal(await panel.locator('input:checked').count(),0)
+      assert.equal(await list.locator('input:checked').count(),1)
+      assert.equal(read(),before)
+      await tab.getByRole('button',{name:/在方案 A 上修改/}).click()
+      const result=tab.locator('.rechecked')
+      await result.getByText(/5\/5/).waitFor({timeout:55000})
+      assert.match(await result.innerText(),/指定 #37495b，实测 #37495b，与指定色一致/)
+      assert.match(await result.innerText(),/另有 1 组原字号对比度需确认/)
+      assert.equal(await tab.evaluate(()=>document.documentElement.scrollWidth),320)
+    } finally {await tab.close()}
+  })
+  const sent=read().slice(before.length)
+  assert.match(sent,/390×844 浅色.*e\d+ 文字对比度不足.*指定文字色 #37495b.*仅修改这个位置/)
+  assert.doesNotMatch(sent,/指定文字色 #445566/)
+  const next=await state(s.url)
+  const saved=next.pages[0].runs.find((x:any)=>x.id===next.done.fixed)
+  assert.equal(saved.reading.contrast.observed,undefined)
+  assert.equal(saved.history[0].report.contrast.observed.length,1)
+  const {saveReport}=await import('../src/report.ts')
+  const {loadCase,loadRun}=await import('../src/store.ts')
+  const exported=(readings:boolean)=>readFileSync(saveReport(loadCase(r.case),loadRun(r.case,saved.id),false,{project:true,readings}),'utf8')
+  assert.doesNotMatch(exported(false),/指定文字色|与指定色一致/)
+  assert.match(exported(true),/指定 #37495b，实测 #37495b，与指定色一致/)
+})
+
+test('同一结构位置换了内容不能沿用指定色结论，文字标记按案例隔离且不会写入公开 JSON',async()=>{
+  const a=newRun('ink-first','tune'), b=newRun('ink-second','tune')
+  const {readingContrast}=await import('../src/reading-contrast.ts')
+  const {measure}=await import('../src/measure.ts')
+  const {publicReadingField}=await import('../src/reading.ts')
+  await withBrowser(async browser=>{
+    const tab=await browser.newPage()
+    try {
+      const capture=async(id:string,content:string,fg='#555555')=>{
+        await tab.setContent(`<!doctype html><html lang="zh"><title>订单</title>
+          <p id="private" style="color:${fg};background:white">${content}</p></html>`)
+        const result=await readingContrast(tab,await measure(tab,true),['body > p'],id)
+        assert.doesNotMatch(JSON.stringify(result),/private|笔待发货/)
+        assert.doesNotMatch(JSON.stringify(result,publicReadingField),/inkTextKey/)
+        return result
+      }
+      const original=await capture(a.case,'三笔待发货','#999999')
+      const key=original.findings[0].colorSample?.inkTextKey
+      assert.ok(key)
+      assert.equal((await capture(a.case,'  三笔待发货 ')).observed?.[0].inkTextKey,key)
+      assert.notEqual((await capture(a.case,'四笔待发货')).observed?.[0].inkTextKey,key)
+      assert.notEqual((await capture(b.case,'三笔待发货')).observed?.[0].inkTextKey,key)
+    } finally {await tab.close()}
+  })
 })

@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
-import { extname, resolve, sep } from 'node:path'
+import { extname, relative, resolve, sep } from 'node:path'
 import { chromium, type Browser, type BrowserContextOptions, type Page, type Response } from 'playwright-core'
 
 /** macOS 上多个 Chrome 同时启动和退出时，临时签名副本（code_sign_clone）会被互相清掉，启动偶发崩溃。只重试启动。 */
@@ -38,6 +38,10 @@ export const SCROLL = 'data-glowui-scroll'
 const ORIGIN = 'http://glowui.invalid'
 const TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.avif': 'image/avif', '.ico': 'image/x-icon', '.gif': 'image/gif', '.svg': 'image/svg+xml', '.css': 'text/css', '.woff2': 'font/woff2', '.woff': 'font/woff', '.ttf': 'font/ttf' }
 
+export const assetExtensions = Object.keys(TYPES)
+export type ObserveAsset = (path:string,contentType:string,bytes:Buffer|undefined)=>void
+export type MissingAssets = {image:string[]; stylesheet:string[]}
+
 const context = (size: Size, scale: number, extra: BrowserContextOptions): BrowserContextOptions =>
   ({ viewport: size, deviceScaleFactor: scale, reducedMotion: 'reduce', locale: 'zh-CN', ...extra })
 
@@ -45,17 +49,28 @@ const context = (size: Size, scale: number, extra: BrowserContextOptions): Brows
 const CSP = "script-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; base-uri 'none'"
 
 /** 打开静态或生成的 HTML：禁止脚本，只放行素材目录内的文件，其余请求全部拦截并记录。 */
-export async function openStatic(browser: Browser, html: string, size: Size, scale = 1, assetRoot?: string, colorScheme: ColorScheme = 'light'): Promise<{ page: Page; blocked: string[] }> {
+export async function openStatic(browser: Browser, html: string, size: Size, scale = 1, assetRoot?: string, colorScheme: ColorScheme = 'light', observe?:ObserveAsset): Promise<{ page: Page; blocked: string[]; missing:MissingAssets }> {
   const page = await (await browser.newContext(context(size, scale, { colorScheme }))).newPage()
   const blocked: string[] = []
+  const missing:MissingAssets={image:[],stylesheet:[]}
   const root = assetRoot && resolve(assetRoot)
   await page.route('**/*', async (route) => {
     const url = new URL(route.request().url())
     if (url.origin === ORIGIN && url.pathname === '/') return route.fulfill({ headers: { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP }, body: patient(html) })
     if (url.origin === ORIGIN && root) {
-      const file = resolve(root, '.' + decodeURIComponent(url.pathname)), type = TYPES[extname(file).toLowerCase()]
-      if (type && file.startsWith(root + sep)) try { const body = await readFile(file); return await route.fulfill({ contentType: type, body: type === 'text/css' ? patient(body.toString('utf8')) : body }) } catch { /* 落到拦截 */ }
+      let file: string|undefined
+      try { file = resolve(root, '.' + decodeURIComponent(url.pathname)) } catch { /* 地址编码有误，按缺失资源处理。 */ }
+      if (file && file.startsWith(root + sep)) {
+        const type = TYPES[extname(file).toLowerCase()]
+        if (type) {
+          const body = await readFile(file).catch(()=>undefined)
+          observe?.(relative(root,file),type,body)
+          if (body) return route.fulfill({ contentType: type, body: type === 'text/css' ? patient(body.toString('utf8')) : body })
+        }
+      }
     }
+    const kind=route.request().resourceType()
+    if (kind==='image' || kind==='stylesheet') missing[kind].push(url.href)
     blocked.push(url.origin === ORIGIN ? url.pathname : url.href)
     return route.abort()
   })
@@ -63,7 +78,7 @@ export async function openStatic(browser: Browser, html: string, size: Size, sca
   // 冻结的页面用这个属性记下内部滚动区的位置。
   if (html.includes(SCROLL)) await page.evaluate((k) => { for (const e of document.querySelectorAll(`[${k}]`)) { const [x, y] = e.getAttribute(k)!.split(',').map(Number); e.scrollTo({ left: x, top: y, behavior: 'instant' }) } }, SCROLL)
   await settle(page)
-  return { page, blocked }
+  return { page, blocked, missing }
 }
 
 /**

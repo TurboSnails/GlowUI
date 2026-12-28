@@ -76,7 +76,7 @@ export function parseHtml(text: string): string {
   return html
 }
 
-const PAGE_RULES = '输出一份完整的静态 HTML 文档，放在一个 ```html 代码块里。CSS 写在 <style> 内，不用脚本、表单提交、外部链接、远程字体或远程图片。文字必须是真实文字节点。用语义标签，主要区域加 data-region="英文短名"。'
+const PAGE_RULES = '输出一份完整的静态 HTML 文档，放在一个 ```html 代码块里。CSS 写在 <style> 内，不用脚本、表单提交、外部链接、远程字体或远程图片。文字必须是真实文字节点。为有信息的图片提供与上下文相符的替代文字，保留已有含义，纯装饰图片用空 alt，图标按钮提供操作名称。用语义标签，主要区域加 data-region="英文短名"。'
 
 export function rebuildPrompt(size: { width: number; height: number }, regions: { id: string; x: number; y: number; w: number; h: number }[], notes?: string) {
   return {
@@ -102,7 +102,12 @@ ${o.design ? `\n必须遵守的设计规范（DESIGN.md）：\n${o.design}\n` : 
 - ${o.dark ? '按深色模式设计。' : ''}根据题材确定 4 到 6 个按用途命名的基础色，用 CSS 变量复用。选一到两种本地字体，明确标题、正文、辅助文字的字号、字重和行高。中文可回退到 "PingFang SC", "Noto Sans SC", system-ui, sans-serif。长段正文每行一般少于 80 个字符。
 - 复核每个视觉选择的用途。没有需求依据时，避免渐变大数字、等大的圆角卡片、全大写小标题和标题单词变色。只给有先后关系的步骤编号。删掉会分散注意力的装饰。
 - 沿用用户熟悉的词。按钮说清动作和对象，同一操作前后同名。需求涉及空白或错误状态时，说明原因和下一步。
-设置文档语言、页面标题和适配设备宽度的 viewport。正文不小于 12px，正文对比度不低于 4.5:1，可点区域不小于 44×44px。使用带有明确名称的原生控件，键盘焦点清晰可见。避免自动播放的动画，有动效时尊重 prefers-reduced-motion。检查选择器优先级，给定宽度和手机窄屏都能读全内容，不横向溢出。
+- 常见问题等页内折叠内容用 details 和 summary。需要对比多段内容时允许同时展开，只有要求互斥时才设相同的非空 name。
+- 需要点击打开浮层时，可以用 type="button" 的按钮和原生 popover，确保 popovertarget 指向对应浮层的唯一 id，提供关闭入口。
+- 表单标签与控件分开排版时，label 的 for 指向对应控件的唯一 id，确保点文字也能选对选项或聚焦输入框。
+- 同一道题的单选框或复选框用 fieldset 分组，legend 写明题目，保留每个选项自己的 label。同一题的单选框共用非空 name，不同题分别命名。
+- 表单字段用 label 标明用途，填写说明用 aria-describedby 关联。仅当需求明确展示校验失败时，给出错字段加 aria-invalid="true"，用 aria-errormessage 指向相邻、可见且 ID 唯一的错误提示，说明如何改正。
+设置文档语言、页面标题和适配设备宽度的 viewport。正文不小于 12px，正文对比度不低于 4.5:1，可点区域不小于 44×44px。使用带有明确名称的原生控件，键盘焦点清晰可见。避免自动播放的动画。可选动效只在 prefers-reduced-motion: no-preference 下启用，静止时内容和操作也要完整可见。检查选择器优先级，给定宽度和手机窄屏都能读全内容，不横向溢出。
 ${PAGE_RULES}`,
   }
 }

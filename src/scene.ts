@@ -3,11 +3,16 @@ import { existsSync, readFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import pixelmatch from 'pixelmatch'
 import { PNG } from 'pngjs'
-import { comparisonRecord, comparisonDelta, verifiedRecord, type ComparisonRecord, type ComparisonDelta } from './comparison-recheck.ts'
+import { comparisonRecord, comparisonRow, comparisonDelta, verifiedRecord, type CheckRow, type ReviewExamples, type ComparisonRecord, type ComparisonDelta } from './comparison-recheck.ts'
+import { auditOrigins } from './interaction-pairs.ts'
+import { sampleKey, schemeName, type SchemeMode } from './comparison-issues.ts'
+import { motionFindings } from './motion.ts'
+import { assetFindings, assetHistory, missingAssets, type AssetStamp } from './comparison-assets.ts'
+import { collectImageNames, imageNameFindings } from './image-names.ts'
 import { collectControls, semanticFindings } from './controls.ts'
 import { pointerBlocks, pointerFindings } from './pointer.ts'
-import { auditFindings, auditPage } from './audit.ts'
-import { openStatic, withBrowser } from './browser.ts'
+import { auditFindings, auditPage, distinctAudit } from './audit.ts'
+import { openStatic, withBrowser, type ColorScheme } from './browser.ts'
 import { check, condense, DEFAULT_CHECK, guard, unexplained, type Finding } from './check.ts'
 import { compareKeyboard, DEFAULT_TABS, walkKeyboard, type KeyboardOptions, type KeyboardReport } from './keyboard.ts'
 import { visualDiff, type VisualDiff } from './visual-diff.ts'
@@ -15,9 +20,10 @@ import { scanPlan, widthEvidence, type Size } from './breakpoints.ts'
 import { measureComparison } from './measure.ts'
 import { linkFindings } from './link-comparison.ts'
 import { fieldFindings, coverFields } from './form-comparison.ts'
+import { fixedButtons } from './fixed-buttons.ts'
 
 export type Verdict = 'pass' | 'fail' | 'manual'
-export type Report = { verdict: Verdict; findings: Finding[]; keyboard?: KeyboardReport; visual?:VisualDiff }
+export type Report = { review?:ReviewExamples; colorScheme?:ColorScheme; recheck?:ComparisonRecord; verdict: Verdict; findings: Finding[]; keyboard?: KeyboardReport; visual?:VisualDiff & {findings?:Finding[]} }
 export type SceneNode = { tag: string | null; text: string; box: { x: number; y: number; w: number; h: number }; allowed: boolean }
 
 const report = (findings: Finding[]): Report => ({ findings: condense(findings), verdict: findings.some((f) => f.level === 'fail') ? 'fail' : findings.length ? 'manual' : 'pass' })
@@ -82,8 +88,9 @@ function png(p:string, visual=false) {
   if (bytes.length<24 || (visual && bytes.readUInt32BE(16)*bytes.readUInt32BE(20)>32e6)) throw new Error('PNG 无效或超过 3200 万像素，请换一张小图')
   return PNG.sync.read(bytes)
 }
-type CompareOptions = KeyboardOptions & { visual?:boolean; showFields?:boolean }
+type CompareOptions = KeyboardOptions & { colorScheme?:ColorScheme; visual?:boolean; showFields?:boolean }
 function checkOptions(options:CompareOptions, html:boolean) {
+  if (options.colorScheme && !html) throw new Error('--dark 仅适用于 HTML 文件，截图已固定配色')
   if (options.showFields && (!html || !options.visual)) throw new Error('--show-fields 仅用于 HTML 文件的带图对照')
   const tabs = options.tabs ?? DEFAULT_TABS
   if (html && (!Number.isInteger(tabs) || tabs < 0 || tabs > 100)) throw new Error('--tabs 需为 0 到 100 的整数')
@@ -94,7 +101,13 @@ export async function compareFiles(before: string, after: string, allow: string[
   const kind = (f: string) => (/\.uitree\.json$/i.test(f) ? 'uitree' : /\.html?$/i.test(f) ? 'html' : /\.png$/i.test(f) ? 'png' : null)
   const k = kind(before)
   if (!k || k !== kind(after)) throw new Error('前后两个文件需为同一类型：.html、.uitree.json 或 .png')
-  checkOptions(options,k==='html')
+  if (k==='html') {
+    // 单尺寸沿用原有的顶层结果，同时保留完整的复查记录。
+    const {results,recheck}=await compareSizes(before,after,allow,[size],options)
+    const {size:_,...one}=results[0]!
+    return {...one,recheck}
+  }
+  checkOptions(options,false)
   if (k === 'uitree') {
     const scene = (f: string) => { const image = f.replace(/\.uitree\.json$/i, '.png'); if (!existsSync(image)) throw new Error(`缺少同名截图 ${image}`); return { nodes: readUiTree(JSON.parse(readFileSync(f, 'utf8')), allow), image: png(image, options.visual) } }
     const a = scene(before), b = scene(after)
@@ -102,21 +115,17 @@ export async function compareFiles(before: string, after: string, allow: string[
     if (options.visual) result.visual = visualDiff(a.image,b.image,k)
     return result
   }
-  if (k === 'png') {
-    const a = png(before,options.visual), b = png(after,options.visual)
-    const visual = options.visual ? visualDiff(a,b,k) : undefined
-    const pixels = a.width !== b.width || a.height !== b.height ? undefined :
-      visual?.pixels ?? pixelmatch(a.data,b.data,undefined,a.width,a.height,{threshold:0,includeAA:true})
-    const result = report(pixels === undefined ? [{rule:'image-size',level:'warn',message:'截图尺寸不同，无法逐像素对齐'}] :
-      pixels ? [{rule:'pixels-only',level:'warn',message:`${pixels} 像素不同。只有截图时读不到文字和结构，内容是否改变需要人确认`}] : [])
-    if (visual) result.visual = visual
-    return result
-  }
-  const viewport=compareSize(size)
-  return compareHTML(webFile(before),webFile(after),allow,viewport,options)
+  const a = png(before,options.visual), b = png(after,options.visual)
+  const visual = options.visual ? visualDiff(a,b,k) : undefined
+  const pixels = a.width !== b.width || a.height !== b.height ? undefined :
+    visual?.pixels ?? pixelmatch(a.data,b.data,undefined,a.width,a.height,{threshold:0,includeAA:true})
+  const result = report(pixels === undefined ? [{rule:'image-size',level:'warn',message:'截图尺寸不同，无法逐像素对齐'}] :
+    pixels ? [{rule:'pixels-only',level:'warn',message:`${pixels} 像素不同。只有截图时读不到文字和结构，内容是否改变需要人确认`}] : [])
+  if (visual) result.visual = visual
+  return result
 }
 
-const webFile=(file:string)=>({html:readFileSync(file,'utf8'),root:dirname(file)})
+const webFile=(file:string,side:'改前'|'改后')=>({html:readFileSync(file,'utf8'),root:dirname(file),track:assetHistory(side)})
 type WebFile=ReturnType<typeof webFile>
 function compareSize(text:string):Size {
   if (!/^[1-9]\d*x[1-9]\d*$/.test(text)) throw new Error('--size 格式为 390x844 或 390x844,1280x800')
@@ -125,19 +134,23 @@ function compareSize(text:string):Size {
   return {width,height}
 }
 
-async function compareHTML(before:WebFile,after:WebFile,allow:string[],viewport:Size,options:CompareOptions):Promise<Report> {
+async function compareHTML(before:WebFile,after:WebFile,allow:string[],viewport:Size,options:CompareOptions,capture:(all:Finding[],stamp?:AssetStamp)=>void):Promise<Report> {
   const tabs = options.tabs ?? DEFAULT_TABS
   return withBrowser(async (b) => {
     const shot = async (f: WebFile) => {
-      const { page } = await openStatic(b, f.html, viewport, 1, f.root)
+      const trace=f.track()
+      const { page,missing } = await openStatic(b, f.html, viewport, 1, f.root, options.colorScheme, trace.observe)
       try {
         const snapshot = await measureComparison(page), {m} = snapshot
         const inside = await page.evaluate(({ l, all }) => ({ missing: l.filter((s) => !document.querySelector(s)), hit: all.filter((s) => l.some((r) => document.querySelector(s)?.closest(r))) }), { l: allow, all: m.nodes.map((n) => n.selector) })
         const image = PNG.sync.read(await page.screenshot({ animations: 'disabled' }))
-        const audit = await auditPage(page), pointer = await pointerBlocks(page)
+        const assets=await missingAssets(page,missing)
+        const audit = await auditPage(page,m), pointer = await pointerBlocks(page)
         const controls = await collectControls(page,m)
+        const imageNames=await collectImageNames(page,m,audit)
+        const restoreButtons=options.visual && !options.showFields ? await fixedButtons(page,snapshot,image) : undefined
         const walk = tabs ? await walkKeyboard(page, options) : undefined
-        return { ...snapshot, image, inside, audit, pointer, controls, walk }
+        return { ...snapshot, imageNames, image, restoreButtons, inside, audit:distinctAudit(audit,controls), pointer, controls, walk, assets, trace }
       } finally { await page.context().close() }
     }
     // 两边共用进度回调和临时目录，停止时要等两边都释放页面，避免旧任务继续改写状态。
@@ -150,28 +163,44 @@ async function compareHTML(before:WebFile,after:WebFile,allow:string[],viewport:
     const same = x.image.width === y.image.width && x.image.height === y.image.height
     const compare = () => same ? pixelmatch(x.image.data, y.image.data, undefined, x.image.width, x.image.height, { threshold: 0.02 }) : 0
     const changes = [...fieldFindings(x,y), ...linkFindings(x,y)]
-    findings.push(...changes)
+    findings.push(...assetFindings(x.assets,y.assets),...changes)
     // 保留原始检查结果，带图报告的像素统计只使用分享版本。
     const original = options.visual && (x.fields.length || y.fields.length) ? compare() : undefined
     let visual:VisualDiff|undefined
     if (options.visual) {
       const before=coverFields(x,y,x.image,options.showFields===true), after=coverFields(y,x,y.image,options.showFields===true)
+      x.restoreButtons?.()
+      y.restoreButtons?.()
       visual=visualDiff(x.image,y.image,'html')
       if (before || after) visual.covered={before,after}
       if (options.showFields && (x.fields.length || y.fields.length)) visual.showFields=true
     }
     const d = original ?? visual?.pixels ?? compare()
-    findings.push(...auditFindings(y.audit, x.audit), ...pointerFindings(y.pointer,x.pointer), ...semanticFindings(x.controls,y.controls), ...(changes.length ? [] : unexplained(x.m, y.m, d / (x.image.width * x.image.height))))
-    const focus = x.walk && y.walk ? compareKeyboard(y.walk,x.walk) : undefined
+    const origins=auditOrigins(x.m,y.m)
+    const audit=auditFindings(y.audit,x.audit,Infinity,origins)
+    findings.push(...motionFindings(y.m,x.m.motion), ...audit, ...pointerFindings(y.pointer,x.pointer), ...semanticFindings(x.controls,y.controls), ...imageNameFindings(x.imageNames,y.imageNames))
+    // 原始字段内容和顺序在测量正文里被遮盖。软键盘、链接和提交配置等变化不能解释像素差异。
+    const changedFields=changes.some(f=>['field-changed','field-count','field-order'].includes(f.rule))
+    if (!changedFields) findings.push(...unexplained(x.m, y.m, d / (x.image.width * x.image.height)))
+    const focus = x.walk && y.walk ? compareKeyboard(y.walk,x.walk,{before:x.m,after:y.m,origins}) : undefined
     if (focus) findings.push(...focus.findings)
+    y.trace.finish()
+    capture(findings,x.trace.finish())
     const result = report(findings)
+    // 带图查看保留全部无障碍位置，终端和 JSON 仍只列前三处。复查分组在截取前已经完成。
+    if (visual) result.visual=visual
+    if (audit.some(f=>(f.locations?.length ?? 0)>3)) {
+      if (result.visual) result.visual.findings=result.findings
+      result.findings=result.findings.map(f=>f.rule.startsWith('axe-') ? {...f,locations:f.locations?.slice(0,3)} : f)
+    }
+    result.colorScheme = options.colorScheme ?? 'light'
     if (focus) result.keyboard = focus.keyboard
-    if (visual) result.visual = visual
     return result
   })
 }
 
 export type ComparisonSet = {
+  colorScheme:SchemeMode
   results:(Report & {size:string})[]
   verdict:Verdict
   recheck:ComparisonRecord
@@ -180,24 +209,30 @@ export type ComparisonSet = {
 }
 
 type SetOptions = CompareOptions & {
+  bothSchemes?:boolean
   against?:unknown
   breakpoints?: boolean
   progress?:(label:string)=>void
 }
 
-async function planComparison(files:WebFile[],requested:Size[],progress:SetOptions['progress']) {
+async function planComparison(files:WebFile[],requested:Size[],schemes:ColorScheme[],progress:SetOptions['progress']) {
   return withBrowser(async browser=>{
     const media={queries:[] as string[],inaccessible:0}, containers={edges:[] as number[],partial:false}
-    for(const [i,file] of files.entries()){
-      progress?.('正在查找改'+(i?'后':'前')+'页面的布局切换点')
-      const {page}=await openStatic(browser,file.html,requested[0] ?? {width:390,height:844},1,file.root)
-      try {
-        const probe=await widthEvidence(page)
-        media.queries.push(...probe.media.queries)
-        media.inaccessible+=probe.media.inaccessible
-        containers.edges.push(...probe.found.edges)
-        containers.partial ||= probe.found.partial
-      } finally {await page.context().close()}
+    // 合并两份文件在每种配色下的断点，保证每个抽样宽度都能成对核对。
+    for (const colorScheme of schemes) {
+      for (const [i,file] of files.entries()) {
+        progress?.('正在查找改'+(i?'后':'前')+'页面的布局切换点 · '+schemeName(colorScheme))
+        const trace=file.track()
+        const {page}=await openStatic(browser,file.html,requested[0] ?? {width:390,height:844},1,file.root,colorScheme,trace.observe)
+        try {
+          const probe=await widthEvidence(page)
+          media.queries.push(...probe.media.queries)
+          media.inaccessible+=probe.media.inaccessible
+          containers.edges.push(...probe.found.edges)
+          containers.partial ||= probe.found.partial
+        } finally {await page.context().close()}
+        trace.finish()
+      }
     }
     return scanPlan(media,requested,containers)
   })
@@ -207,31 +242,47 @@ async function planComparison(files:WebFile[],requested:Size[],progress:SetOptio
 export async function compareSizes(before:string,after:string,allow:string[],sizes:string[],options:SetOptions={}):Promise<ComparisonSet> {
   if (![before,after].every(path=>/\.html?$/i.test(path))) throw new Error('多尺寸和布局切换检查只适用于两个 HTML 文件')
   checkOptions(options,true)
-  const a=webFile(before), b=webFile(after)
+  const a=webFile(before,'改前'), b=webFile(after,'改后')
   if (options.against!==undefined && sizes.length) throw new Error('复查使用上次的实测尺寸，--against 不能和 --size 同时使用')
   const prior=options.against===undefined ? undefined : verifiedRecord(options.against,a.html,allow,options.tabs)
+  if (options.bothSchemes && options.colorScheme) throw new Error('--both-schemes 不能和 --dark 同时使用')
+  const mode=options.bothSchemes?'both':options.colorScheme
+  const colorScheme=prior?.colorScheme ?? mode ?? 'light'
+  if (mode && mode!==colorScheme) throw new Error('复查配色与上次不同，请去掉配色选项（--dark、--both-schemes）后重试')
+  const schemes:ColorScheme[]=colorScheme==='both'?['light','dark']:[colorScheme]
   const tabs=prior?.tabs ?? options.tabs ?? DEFAULT_TABS
-  const requested=(prior ? prior.rows.map(row=>row.size) : [...new Set(sizes)]).map(compareSize)
+  const requested=[...new Set(prior ? prior.rows.map(row=>row.size) : sizes)].map(compareSize)
   if (!requested.length && !options.breakpoints) throw new Error('请选择尺寸或检查布局切换点')
-  const plan=options.breakpoints ? await planComparison([a,b],requested,options.progress) : {sizes:requested,note:undefined}
-  if (options.visual && plan.sizes.reduce((sum,s)=>sum+s.width*s.height,0)>32e6)
+  const plan=options.breakpoints ? await planComparison([a,b],requested,schemes,options.progress) : {sizes:requested,note:undefined}
+  if (options.visual && schemes.length*plan.sizes.reduce((sum,s)=>sum+s.width*s.height,0)>32e6)
     throw new Error('带图对照的尺寸合计超过 3200 万像素，请减少尺寸或分批比较')
-  const results:ComparisonSet['results']=[]
-  for(const [i,viewport] of plan.sizes.entries()){
+  const results:ComparisonSet['results']=[], rows:CheckRow[]=[]
+  const previous=new Map(prior?.rows.map(row=>[sampleKey(row),row]))
+  const samples=plan.sizes.flatMap(viewport=>schemes.map(scheme=>({viewport,scheme})))
+  for(const [i,{viewport,scheme}] of samples.entries()){
     const size=viewport.width+'x'+viewport.height
-    const label=`正在比较 ${i+1}/${plan.sizes.length} · ${size.replace('x','×')}`
+    const sample=colorScheme==='both'?{size,colorScheme:scheme}:{size}
+    const label=`正在比较 ${i+1}/${samples.length} · ${size.replace('x','×')} · ${schemeName(scheme)}`
     options.progress?.(label)
     let furthest=0
     try {
-      const result=await compareHTML(a,b,allow,viewport,{...options,tabs,onStep(step){
+      const baseline=previous.get(sampleKey(sample))
+      const review:ReviewExamples|undefined=baseline?{added:[],kept:[]}:undefined
+      const result=await compareHTML(a,b,allow,viewport,{...options,colorScheme:scheme,tabs,onStep(step){
         furthest=Math.max(furthest,step)
         options.progress?.(label+' · 比较键盘路径，Tab 第 '+furthest+' 步')
         options.onStep?.(step)
-      }})
-      results.push({size,...result})
-    } catch (e) {throw new Error(size+' · '+(e as Error).message,{cause:e})}
+      }},(all,assets)=>{
+        const row=comparisonRow(size,all,baseline,review)
+        rows.push({...row,...sample,...(assets?{assets}:{})})
+      })
+      results.push({size,...result,...(review?{review}:{})})
+    } catch (e) {
+      if (samples.length===1) throw e
+      throw new Error(size+' · '+schemeName(scheme)+' · '+(e as Error).message,{cause:e})
+    }
   }
   const verdict=results.some(r=>r.verdict==='fail')?'fail':results.some(r=>r.verdict==='manual')?'manual':'pass'
-  const recheck=comparisonRecord(a.html,allow,tabs,results)
-  return {results,verdict,note:plan.note,recheck,delta:prior && comparisonDelta(prior,recheck)}
+  const recheck=comparisonRecord(a.html,allow,tabs,rows,colorScheme)
+  return {results,colorScheme,verdict,note:plan.note,recheck,delta:prior && comparisonDelta(prior,recheck)}
 }

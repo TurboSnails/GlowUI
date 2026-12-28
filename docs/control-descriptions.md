@@ -36,6 +36,8 @@ node src/cli.ts check "$sample" "$dir/disconnected.html" --size 390x844,820x1180
 
 **定位时要看对版本。** 文件对比、静态页面整页重写、按原尺寸复查和改源码后抽查关联页时，标记使用改前截图。项目已选页保存的是套用样式后的设计稿，原坐标可能已经移动，因此只在改后实拍图上定位控件。隐藏节点也能提供说明，但不会在图上虚构位置。多段说明按引用顺序最多标出三处可见位置，使用“下一处”查看。
 
+校验失败时，还要核对输入框是否仍能找到错误原因。普通说明和错误提示可以同时存在。[看取件码过期后错误关联断开的例子](control-errors.md)
+
 ## 范围和依据
 
 - [W3C 表单填写说明](https://www.w3.org/WAI/tutorials/forms/instructions/#using-aria-describedby)介绍了如何把说明关联到字段。[名称与说明计算规范](https://www.w3.org/TR/accname-1.2/#mapping_additional_nd_description)列出了说明来源的优先级。GlowUI 检查带有 `aria-describedby`、`aria-description` 或 `title` 的可用控件，通过 [Chrome DevTools 协议](https://github.com/ChromeDevTools/devtools-protocol/blob/master/pdl/domains/Accessibility.pdl)读取对应节点的实际说明。未用于说明的备用文字变化不会单独触发本规则。

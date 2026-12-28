@@ -35,3 +35,5 @@
 .vd-findings dt{min-width:7em;font-weight:600}
 .vd-findings dd{margin:0}
 .vd-findings small{display:block;margin-bottom:10px}
+.vd-test{display:block;margin:8px 0 10px;border-left:3px solid var(--accent,#50867a);padding:8px 12px;background:rgba(72,141,123,.09);font-size:.94em;line-height:1.65;font-variant-numeric:tabular-nums}
+.vd-test strong{display:inline-block;margin-right:.8em}

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { PNG } from 'pngjs'
-import { compareFiles } from '../src/scene.ts'
+import { compareFiles, compareSizes } from '../src/scene.ts'
 import { withBrowser, openStatic } from '../src/browser.ts'
 import { measure } from '../src/measure.ts'
 
@@ -26,6 +26,19 @@ const files = (a:string,b:string) => {
   return {dir,before,after,clean:()=>rmSync(dir,{recursive:true,force:true})}
 }
 const size='390x600'
+test('按位置复查表单，区分新增、保留和未检出的字段，不保留控件 ID 和输入值',async t=>{
+  const base=form(1)
+  const {before,after,clean}=files(base,base.replace('account-1','account-2').replace('password-1','password-2'))
+  t.after(clean)
+  const first=await compareSizes(before,after,[],[size,'390x844'],{tabs:0})
+  writeFileSync(after,base.replace('password-1','password-2').replace('note-1','note-2'))
+  const next=await compareSizes(before,after,[],[],{against:first.recheck,visual:true})
+  for(const [kind,ordinal] of [['added',3],['kept',2],['absent',1]] as const) {
+    assert.deepEqual(next.delta![kind].filter(h=>h.rule==='field-changed').map(h=>h.ordinals),[[ordinal],[ordinal]])
+  }
+  assert.doesNotMatch(JSON.stringify([first.recheck,next.recheck,next.delta]),/private-|账号|密码|备注|textarea|input/)
+})
+
 test('HTML 比较保留字段变动、结构路径和位置，终端、离线文件与 JSON 都不写表单原文',async t=>{
   const {dir,before,after,clean}=files(form(1),form(2))
   t.after(clean)

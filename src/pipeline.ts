@@ -3,14 +3,16 @@ import { execFileSync } from 'node:child_process'
 import { extname, join } from 'node:path'
 import { changeBoxes } from './positions.ts'
 import { compareKeyboard, walkKeyboard } from './keyboard.ts'
-import { auditFindings, auditPage, type AuditItem } from './audit.ts'
+import { motionFindings, type MotionSample } from './motion.ts'
+import { auditFindings, auditPage, distinctAudit, type AuditItem } from './audit.ts'
 import type { Browser, Page } from 'playwright-core'
 import pixelmatch from 'pixelmatch'
 import { PNG } from 'pngjs'
 import { runAgent, type AgentId } from './agents.ts'
 import { planWidths, type Size } from './breakpoints.ts'
 import { pointerBlocks, pointerFindings, type PointerBlock } from './pointer.ts'
-import { collectControls, noteVariableControls, semanticFindings, type Control } from './controls.ts'
+import { collectImageNames, imageNameFindings, noteVariableImages } from './image-names.ts'
+import { brokenControlErrors, collectControls, noteVariableControls, semanticFindings, type Control } from './controls.ts'
 import { issueIndex, lastBatch, reviewOriginal } from './fit-comparison.ts'
 import { coveredBy, hideOn, holdClock, openStatic, markRestless, openUrl, runClock, withBrowser, navLinks } from './browser.ts'
 import { check, condense, cutOff, DEFAULT_CHECK, designOverlaps, findingText, guard, offDirection, onScreen, issueLocation, overflowFinding, splitEffective, trimmable, unexplained, type Finding, misfit, mismatches, offRight } from './check.ts'
@@ -18,9 +20,12 @@ import { designPrompt, parseHtml, rebuildPrompt, tunePrompt, type Mode } from '.
 import { viaOpenUI } from './openui.ts'
 import { linkFindings, noteVariableLinks } from './link-comparison.ts'
 import { fieldFindings } from './form-comparison.ts'
+import { noteVariableSubmissions } from './form-submission.ts'
 import { markScroller, measure, measurePage, screens, scrollPage, type ComparedPage, type Measurement } from './measure.ts'
 import { DIRECTIONS, groupNodes, mergeChanges, parseChanges, parseUnmet, resolveChanges, toCss, currentValue, type Direction, type ResolvedChange } from './patch.ts'
-import { adjustText, readingDir, readingFindings, readingModes, type ReadingReport } from './reading.ts'
+import { watchedColors, type Recheck } from './recheck.ts'
+import { readingContrast } from './reading-contrast.ts'
+import { adjustText, readingDir, readingFindings, readingModes, readingSchemes, saveReading, type ReadingReport } from './reading.ts'
 import { baselineHtml, caseDir, fitDir, loadCase, loadRun, newRun, runDir, saveExchange, saveRun, sha256, storedPath, writeJson, type Case, type FitRecord, type Run } from './store.ts'
 
 const BIN: Record<AgentId, string> = { claude: 'claude', codex: 'codex', cursor: 'cursor-agent' }
@@ -28,7 +33,7 @@ export function agentVersion(a: AgentId): string {
   try { return execFileSync(BIN[a], ['--version'], { encoding: 'utf8', timeout: 20_000 }).trim().split('\n')[0]! } catch { return '未安装' }
 }
 
-type Comparison = 'project'|'links'
+type Comparison = 'project'|'rewrite'
 type Shot = ComparedPage & { pointer: PointerBlock[]; controls?: Control[]; png: Buffer; blocked: string[]; lockedSelectors: string[]; audit: AuditItem[]; focus: Finding[]; doubts: Finding[]; plain: Measurement | null; /** 最后停在哪个地址，可能被页面自己跳转过。 */ at: string }
 
 /** 页面自己在变，差异无法归因给补丁。 */
@@ -41,7 +46,9 @@ const ATTEMPTS = 4
 // 比较同一页面的多次加载，避免把随机生成的选项、默认值等归因给源码改动。
 function stability(before: ComparedPage, after: ComparedPage) {
   const changes = check(before.m, after.m, STILL)
-  if (before.fields.length || after.fields.length || before.submission.bindings.length || after.submission.bindings.length) {
+  if (before.fields.length || after.fields.length || before.submission.bindings.length || after.submission.bindings.length ||
+      before.submission.uploads.length || after.submission.uploads.length || before.submission.native || after.submission.native) {
+    noteVariableSubmissions(after,before,'repeat')
     changes.push(...fieldFindings(before, after, 'project').filter(f => f.level === 'fail'))
   }
   return changes
@@ -115,9 +122,11 @@ async function render(b: Browser, c: Case, o: { css?: string; changes?: Resolved
   if (style && live) await calm(page)
   const snapshot = await measureAt(page, o.ref?.m, { withPaths: o.withPaths || o.controls, compare: o.compare })
   const { m } = snapshot
-  const audit = o.audit ? await auditPage(page) : [], unsure = o.audit && !css ? await doubts(page, c, m) : []
+  const audit = o.audit ? await auditPage(page,m) : [], unsure = o.audit && !css ? await doubts(page, c, m) : []
   const pointer = o.audit ? await pointerBlocks(page) : []
-  const controls = o.audit && (o.controls || o.compare) ? await collectControls(page,m) : undefined
+  const compareSemantics=o.audit && (o.controls || o.compare)
+  const controls = compareSemantics ? await collectControls(page,m) : undefined
+  const imageNames = compareSemantics ? await collectImageNames(page,m,audit) : undefined
   const lockedSelectors = o.locked?.length ? await page.evaluate(({ list, nodes }) => {
     const roots = list.flatMap((s) => [...document.querySelectorAll(s)])
     return nodes.filter((s) => { const el = document.querySelector(s); return el && roots.some((r) => r.contains(el)) })
@@ -139,7 +148,7 @@ async function render(b: Browser, c: Case, o: { css?: string; changes?: Resolved
   }
   try {
     const focus = o.keyboard && o.html ? compareKeyboard(await walkKeyboard(page)).findings : []
-    return { ...snapshot, png, blocked, pointer, controls, lockedSelectors, audit, focus, doubts: unsure, plain, at }
+    return { ...snapshot, png, blocked, pointer, controls, imageNames, lockedSelectors, audit:distinctAudit(audit,controls), focus, doubts: unsure, plain, at }
   } finally { await page.context().close() }
 }
 
@@ -183,7 +192,9 @@ async function renderBase(b: Browser, c: Case, options: { controls?: boolean; co
       const f = stability(s, last)
       if (!f.length) {
         noteVariableLinks(s,last,'repeat')
+        noteVariableSubmissions(s,last,'repeat')
         noteVariableControls(s.controls,last.controls)
+        noteVariableImages(s.imageNames,last.imageNames)
         const d = diffPng(s.png, last.png), part = d ? d.ratio * 100 : 0
         return part < 0.3 ? s : { ...s, doubts: [...s.doubts, { rule: 'restless', level: 'warn', message: `同一页面两次打开，画面有 ${part.toFixed(1)}% 不同，多半是视频、动画或随机生成的图表。前后对比会混进这些差异，加 --freeze 重建可以避免` }] }
       }
@@ -279,7 +290,7 @@ function prune(run: Run, next: Shot): Finding[] {
 /** 所有候选共用的检查：内容、几何、锁定元素的最终外观。 */
 function verify(c: Case, base: Shot, next: Shot): Finding[] {
   const locked = new Set(base.lockedSelectors)
-  return [...check(base.m, next.m, { ...DEFAULT_CHECK, ...c.check }), ...auditFindings(next.audit, base.audit), ...pointerFindings(next.pointer, base.pointer), ...(locked.size ? guard(base.m, next.m, (n) => locked.has(n.selector), 'locked-changed') : [])]
+  return [...check(base.m, next.m, { ...DEFAULT_CHECK, ...c.check }), ...motionFindings(next.m,base.m.motion), ...auditFindings(next.audit, base.audit), ...pointerFindings(next.pointer, base.pointer), ...(locked.size ? guard(base.m, next.m, (n) => locked.has(n.selector), 'locked-changed') : [])]
 }
 
 const failed = (run: Run, kind: string, message: string) => { run.status = 'failed'; run.error = { kind, message }; saveRun(run); return run }
@@ -319,7 +330,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
   const run = newRun(caseId, 'tune')
   Object.assign(run, { direction: direction.id, mode, concept: o.concept, notes: o.notes, scope: o.scope, parent: o.parent, generator: via, pairId: o.pairId, ...(screen > 1 ? { screen } : {}) })
   return stably(run, async (b) => {
-    const base = await renderBase(b, c, { compare: mode==='html' ? 'links' : undefined })
+    const base = await renderBase(b, c, { compare: mode==='html' ? 'rewrite' : undefined })
     const from = parent ? await render(b, c, { css: toCss(parent.changes, true), locked: c.locked, ref: base, withPaths: o.notes?.includes('⟦body') }) : base
     run.baselineSha = sha256(base.png)
     const image = join(runDir(caseId, run.id), 'input.png')
@@ -349,8 +360,8 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
       if (mode === 'html') {
         const html = parseHtml(upstream ?? res.text)
         writeFileSync(join(runDir(caseId, run.id), 'candidate.html'), html)
-        const next = await render(b, c, { html, audit: true, compare: 'links' })
-        finish(run, base, next, [...verify(c, base, next), ...linkFindings(base,next), ...semanticFindings(base.controls,next.controls), ...offDirection(base.m, next.m, direction.properties)])
+        const next = await render(b, c, { html, audit: true, compare: 'rewrite' })
+        finish(run, base, next, [...verify(c, base, next), ...linkFindings(base,next), ...fieldFindings(base,next,'project'), ...semanticFindings(base.controls,next.controls), ...imageNameFindings(base.imageNames,next.imageNames), ...offDirection(base.m, next.m, direction.properties)])
       } else {
         const { accepted, rejected } = resolveChanges(from.m, direction, parseChanges(res.text), locked)
         run.rejectedChanges = rejected
@@ -435,17 +446,18 @@ export async function carry(caseId: string, approved: ResolvedChange[]): Promise
 }
 
 /** 设计稿在这个地址上还原得出来吗；还原得出来就给出目标画面，供改完源码后比对。 */
-export async function target(caseId: string, url: string, changes: ResolvedChange[], size?: Size): Promise<ComparedPage & { png: Buffer; baseAudit: AuditItem[]; basePointer: PointerBlock[]; baseControls?:Control[]; dead: string[]; misfit: boolean }> {
+export async function target(caseId: string, url: string, changes: ResolvedChange[], size?: Size): Promise<ComparedPage & { png: Buffer; baseAudit: AuditItem[]; basePointer: PointerBlock[]; baseControls?:Control[]; baseMotion?:MotionSample[]; dead: string[]; misfit: boolean }> {
   const c0 = loadCase(caseId)
   if (c0.source.kind !== 'url') throw new Error('只能核对运行中的页面')
   const c: Case = { ...c0, viewport: { ...c0.viewport, ...size }, source: { ...c0.source, url } }
   return withBrowser(async (b) => {
     const base = await renderBase(b, c, { compare: 'project' }), next = await render(b, c, { changes, ref: base, compare: 'project' })
     noteVariableLinks(next,base,'styled')
+    noteVariableSubmissions(next,base,'styled')
     // 原值已经不是出设计稿时的那个，或者改了不生效，都说明页面变过。
     const now = new Map(base.m.nodes.map((n) => [n.selector, n])), dead = new Set(splitEffective(next.m, changes).dead.map((x) => x.property + x.selectors[0]))
     const off = changes.filter((x) => dead.has(x.property + x.selectors[0]) || x.selectors.some((s) => { const n = now.get(s); return !n || currentValue(n.style, x.property) !== x.from }))
-    return { m: next.m, fields: next.fields, submission: next.submission, links: next.links, png: next.png, baseAudit: base.audit, basePointer:base.pointer, baseControls:base.controls, misfit: misfit(base.m), dead: off.map((x) => `${x.label} 的 ${x.property}`) }
+    return { m: next.m, fields: next.fields, submission: next.submission, links: next.links, png: next.png, baseAudit: base.audit, basePointer:base.pointer, baseControls:base.controls, imageNames:base.imageNames, baseMotion:base.m.motion, misfit: misfit(base.m), dead: off.map((x) => `${x.label} 的 ${x.property}`) }
   })
 }
 
@@ -468,11 +480,11 @@ export async function glance(caseId: string, url: string): Promise<ComparedPage 
   if (c0.source.kind !== 'url') return null
   const c: Case = { ...c0, source: { ...c0.source, url } }
   // 打不开、不稳定的页面不影响主流程，当作没看。
-  return withBrowser(async (b) => { const s = await renderBase(b, c, { compare: 'project' }); return { m: s.m, fields: s.fields, submission: s.submission, links: s.links, png: s.png, audit: s.audit, pointer:s.pointer, controls:s.controls, at: s.at } }).catch(() => null)
+  return withBrowser(async (b) => { const s = await renderBase(b, c, { compare: 'project' }); return { m: s.m, fields: s.fields, submission: s.submission, links: s.links, png: s.png, audit: s.audit, pointer:s.pointer, controls:s.controls, imageNames:s.imageNames, at: s.at } }).catch(() => null)
 }
 
 /** 打开改完源码的页面，逐个元素和目标画面比对。 */
-export async function compareWith(caseId: string, url: string, want: ComparedPage & { png: Buffer; baseAudit: AuditItem[]; basePointer:PointerBlock[]; baseControls?:Control[] }): Promise<{ png: Buffer; broken: string[]; diffs: string[]; pixels: number; accessibility: Finding[] }> {
+export async function compareWith(caseId: string, url: string, want: ComparedPage & { png: Buffer; baseAudit: AuditItem[]; basePointer:PointerBlock[]; baseControls?:Control[]; baseMotion?:MotionSample[] }): Promise<{ png: Buffer; broken: string[]; diffs: string[]; pixels: number; accessibility: Finding[] }> {
   const c0 = loadCase(caseId)
   if (c0.source.kind !== 'url') throw new Error('只能核对运行中的页面')
   const c: Case = { ...c0, viewport: { ...c0.viewport, width: want.m.width, height: want.m.height }, source: { ...c0.source, url } }
@@ -480,9 +492,10 @@ export async function compareWith(caseId: string, url: string, want: ComparedPag
     const got = await renderBase(b, c, { compare: 'project' }), d = diffPng(want.png, got.png)
     // 设计稿已套用样式，原始控件坐标不能标在设计稿上。仅在改后实拍中定位。
     const findings = [...fieldFindings(want, got, 'project'), ...linkFindings(want, got)]
+    const semantics = semanticFindings(want.baseControls,got.controls,false)
     const { broken, diffs } = mismatches(want.m, got.m)
-    broken.unshift(...findings.filter(f => f.level === 'fail').map(f => findingText(f)))
-    return { png: got.png, broken, diffs, accessibility: [...findings.filter(f => f.level === 'warn'), ...auditFindings(got.audit, want.baseAudit), ...pointerFindings(got.pointer,want.basePointer), ...semanticFindings(want.baseControls,got.controls,false)], pixels: d?.ratio ?? 1 }
+    broken.unshift(...findings.concat(semantics).filter(f => f.level === 'fail').map(f => findingText(f)))
+    return { png: got.png, broken, diffs, accessibility: [...findings.filter(f => f.level === 'warn'), ...motionFindings(got.m,want.baseMotion), ...auditFindings(got.audit, want.baseAudit), ...pointerFindings(got.pointer,want.basePointer), ...semantics.filter(f=>f.level==='warn'), ...imageNameFindings(want.imageNames,got.imageNames)], pixels: d?.ratio ?? 1 }
   })
 }
 
@@ -496,31 +509,49 @@ async function follow(b: Browser, c: Case, run: Run): Promise<Case> {
 
 /** 初稿直接渲染当次生成的 HTML，不依赖用户后来确认的基线。 */
 async function renderDesign(b: Browser, c: Case, html: string, keyboard = false) {
-  const next = await render(b, c, { html, audit: true, keyboard })
+  const next = await render(b, c, { html, audit: true, keyboard, controls:true })
   const findings = [...structuralFindings(next.m, next.blocked), ...designOverlaps(next.m)]
-  findings.push(...auditFindings(next.audit), ...pointerFindings(next.pointer), ...next.focus)
+  findings.push(...brokenControlErrors(next.controls), ...auditFindings(next.audit), ...pointerFindings(next.pointer), ...next.focus)
   return { png: next.png, blocked: next.blocked, findings: condense(findings) }
 }
 
+type ReadingOptions = { size?: Size; dark?: boolean; screen?: number; progress?: (s: string) => void }
+
+/** 每组落盘后再开始下一组。项目页重试同一批检查时跳过已保存的配色。 */
+export function readingBatch(caseId: string, runId: string | undefined, { scheme, ...options }: ReadingOptions & { scheme?: unknown }) {
+  const schemes = readingSchemes(scheme, options.dark)
+  const reports: ReadingReport[] = []
+  const check = async () => {
+    while (reports.length < schemes.length) {
+      const dark = schemes[reports.length]
+      const prefix = schemes.length > 1 ? `${reports.length+1}/2 ${dark ? '深色' : '浅色'} · ` : ''
+      const progress = (label: string) => options.progress?.(prefix + label)
+      progress('正在检查阅读设置')
+      reports.push(await reading(caseId, runId, { ...options, dark, progress }))
+    }
+  }
+  return { reports, check }
+}
+
 /** 只在独立标签页里改变阅读设置。两次都从同一个正常画面开始，不改变案例和方案的结论。 */
-export async function reading(caseId: string, runId?: string, options: { size?: Size; dark?: boolean; screen?: number; progress?: (s: string) => void } = {}): Promise<ReadingReport> {
+export async function reading(caseId: string, runId?: string, options: ReadingOptions = {}): Promise<ReadingReport> {
   const source = loadCase(caseId), run = runId === undefined ? undefined : loadRun(caseId, runId)
   if (run?.status === 'failed') throw new Error('请选择有画面的方案')
   const c = { ...source, screen: options.screen ?? run?.screen ?? source.screen ?? 1, viewport: { ...source.viewport, ...options.size }, colorScheme: options.dark === undefined ? source.colorScheme : options.dark ? 'dark' as const : 'light' as const }
   const html = run && (run.kind === 'design' || run.kind === 'rebuild' || run.mode === 'html')
     ? readFileSync(join(runDir(caseId, run.id), 'candidate.html'), 'utf8') : undefined
   if (run && html === undefined && !run.changes.length) throw new Error('这一版没有可检查的改动')
-  return captureReading(c, readingDir(caseId, runId), options.progress, html, run)
+  return captureReading(c, readingDir(caseId, runId), options.progress, {html, run, plan:run?.recheck})
 }
 
 /** 在副本实际运行的页面上复查，绝不在已改过的源码上再打一次方案补丁。 */
-export function appliedReading(caseId: string, url: string, settings: ReadingReport, dir: string, progress: (s: string) => void) {
+export function appliedReading(caseId: string, url: string, settings: ReadingReport, dir: string, progress: (s: string) => void, plan?:Recheck) {
   const c = loadCase(caseId)
   if (c.source.kind !== 'url') throw new Error('只能核对运行中的页面')
   const { width, height, screen, dark } = settings
   if (![width, height, screen].every(n => Number.isSafeInteger(n) && n > 0)) throw new Error('检查参数已失效，请重新检查')
   return captureReading({ ...c, source: { ...c.source, url }, viewport: { width, height, scale: c.viewport.scale },
-    screen, colorScheme: dark ? 'dark' : 'light' }, dir, progress)
+    screen, colorScheme: dark ? 'dark' : 'light' }, dir, progress, {plan})
 }
 
 function checkSize({ width, height }: Size, scale: number) {
@@ -528,11 +559,13 @@ function checkSize({ width, height }: Size, scale: number) {
       width > 8192 || height > 8192 || width * height * scale ** 2 > 32e6) throw new Error('检查尺寸无效或过大，请调整宽高')
 }
 
-async function captureReading(c: Case, dir: string, progress?: (s: string) => void, html?: string, run?: Run): Promise<ReadingReport> {
+async function captureReading(c: Case, dir: string, progress: ((s: string) => void) | undefined,
+  {html,run,plan}:{html?:string;run?:Run;plan?:Recheck}): Promise<ReadingReport> {
   const { width, height, scale } = c.viewport
   checkSize(c.viewport, scale)
   const screenshots = new Map<string, Buffer>()
   const tests: ReadingReport['tests'] = []
+  const contrast: NonNullable<ReadingReport['contrast']> = {findings:[]}
   await withBrowser(async b => {
     const { page } = await open(b, c, html)
     try {
@@ -543,6 +576,9 @@ async function captureReading(c: Case, dir: string, progress?: (s: string) => vo
       }
       const base = await measure(page, true), basePointer = await pointerBlocks(page)
       screenshots.set('normal', await page.screenshot({ animations: 'disabled' }))
+      progress?.('正在检查原字号对比度')
+      const watched=watchedColors(plan,{width,height,screen:c.screen ?? 1,dark:c.colorScheme==='dark'})
+      Object.assign(contrast,await readingContrast(page, base, watched, run || watched.length ? c.id : undefined))
       for (const mode of readingModes) {
         progress?.(mode === 'large' ? '正在检查大字' : '正在检查文字间距')
         const reset = await adjustText(page, mode)
@@ -563,10 +599,10 @@ async function captureReading(c: Case, dir: string, progress?: (s: string) => vo
     } finally { await page.context().close() }
   })
   progress?.('正在保存阅读检查')
-  const report = { width, height, screen: c.screen ?? 1, dark: c.colorScheme === 'dark', checkedAt: Date.now(), tests }
-  mkdirSync(dir, { recursive: true })
-  for (const [mode, png] of screenshots) writeFileSync(join(dir, mode + '.png'), png)
-  writeJson(join(dir, 'report.json'), report)
+  // 保存时计算一次，选择配色记录时不用为判断画面是否相同而重新读取全部图片。
+  const imageHashes = Object.fromEntries([...screenshots].map(([mode, png]) => [mode, sha256(png)]))
+  const report: ReadingReport = { width, height, screen: c.screen ?? 1, dark: c.colorScheme === 'dark', checkedAt: Date.now(), tests, imageHashes, contrast }
+  saveReading(dir, report, screenshots)
   return report
 }
 
@@ -606,7 +642,7 @@ async function batches<T, R>(items: T[], task: (item: T, index: number) => Promi
 
 /** 原网页没有改前画面。横向溢出本身就是检查结果，不能被微调时的“无法判断”覆盖。 */
 function originalFindings(base: Shot) {
-  const findings = [...structuralFindings(base.m, []), ...designOverlaps(base.m), ...auditFindings(base.audit), ...pointerFindings(base.pointer)]
+  const findings = [...structuralFindings(base.m, []), ...designOverlaps(base.m), ...brokenControlErrors(base.controls), ...auditFindings(base.audit), ...pointerFindings(base.pointer)]
   if (!base.controls) findings.push({ rule:'controls-unavailable', level:'warn', message:'未能读取完整的操作入口，请手动核对按钮和链接' })
   if (base.blocked.length) findings.push({ rule: 'external-request', level: 'warn', message: `有 ${base.blocked.length} 个资源请求被拦截，请核对截图是否完整` })
   for (const doubt of base.doubts) {
@@ -658,7 +694,7 @@ async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progre
     }
     try {
       const base = await renderBase(b, c, { controls: !run })
-      if (!run) return { size, screen: c.screen, controls: base.controls, ...originalFindings(base), dir, after: base.png }
+      if (!run) return { size, screen: c.screen, controls: base.controls, imageNames:base.imageNames, ...originalFindings(base), dir, after: base.png }
       const next = await render(b, c, { changes: run.changes, audit: true, ref: base })
       const { dead } = splitEffective(next.m, run.changes)
       // 原页面在这个尺寸下就已经不正常，改动合不合格都说明不了什么。
@@ -696,17 +732,17 @@ async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progre
   return saved
 }
 
-type SizeShot = Pick<FitRecord, 'findings'|'positions'|'settings'|'issues'|'delta'|'controls'> & {
+type SizeShot = Pick<FitRecord, 'findings'|'positions'|'settings'|'issues'|'delta'|'controls'|'imageNames'> & {
   size: string; screen?: number; dir: string; before?: Buffer; after?: Buffer
 }
 function saveFitResults(results: SizeShot[], checkedAt = Date.now()) {
-  return results.map(({ size, screen, findings, dir, before, after, positions, issues, settings, delta, controls }) => {
+  return results.map(({ size, screen, findings, dir, before, after, positions, issues, settings, delta, controls, imageNames }) => {
     mkdirSync(dir, { recursive: true })
     for (const [file, png] of [['before.png',before],['after.png',after]] as const) {
       if (png) writeFileSync(join(dir, file), png)
       else rmSync(join(dir, file), { force: true })
     }
-    writeJson(join(dir, 'result.json'), { findings, screen: screen ?? 1, checkedAt, shot: Boolean(after), positions, issues, settings, delta, controls } satisfies FitRecord)
+    writeJson(join(dir, 'result.json'), { findings, screen: screen ?? 1, checkedAt, shot: Boolean(after), positions, issues, settings, delta, controls, imageNames } satisfies FitRecord)
     return { size, findings, dir, delta }
   })
 }
@@ -766,7 +802,7 @@ export async function fitFix(caseId: string, runId: string, sizes: { width: numb
 }
 
 export function structuralFindings(m: Measurement, blocked: string[]): Finding[] {
-  const out: Finding[] = []
+  const out: Finding[] = motionFindings(m)
   if (!m.nodes.some((n) => n.text)) out.push({ rule: 'empty', level: 'fail', message: '页面没有可见文字' })
   if (m.scrollWidth > m.width) out.push(overflowFinding(m))
   if (blocked.length) out.push({ rule: 'external-request', level: 'fail', message: `请求了未提供的资源：${blocked.slice(0, 3).join('、')}` })
@@ -793,9 +829,9 @@ export async function rebuild(caseId: string, o: { agent: AgentId; model?: strin
     const res = await ask(run, o.agent, req, { image: file, model: o.model, timeoutMs: o.timeoutMs })
     if (!res.ok) return failed(run, res.failure!, res.error!)
     try {
-      const html = parseHtml(res.text), next = await render(b, c, { html, audit: true, keyboard: true })
+      const html = parseHtml(res.text), next = await render(b, c, { html, audit: true, keyboard: true, controls:true })
       writeFileSync(join(runDir(caseId, run.id), 'candidate.html'), html)
-      const findings = [...structuralFindings(next.m, next.blocked), ...auditFindings(next.audit), ...pointerFindings(next.pointer), ...next.focus]
+      const findings = [...structuralFindings(next.m, next.blocked), ...brokenControlErrors(next.controls), ...auditFindings(next.audit), ...pointerFindings(next.pointer), ...next.focus]
       for (const r of src.regions ?? []) if (!html.includes(`assets/${r.id}.png`)) findings.push({ rule: 'asset-unused', level: 'fail', message: `没有使用原图素材 ${r.id}` })
       finish(run, { ...next, png: reference, blocked: next.blocked }, next, findings)
       const d = diffPng(reference, next.png)

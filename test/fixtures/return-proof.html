@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>北仓 · 退货登记</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0;background:#f6f5ef;color:#173b30;font:16px/1.6 "PingFang SC",sans-serif}
+  main {max-width:510px;margin:auto;padding:24px}
+  header {display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #acc0b5;padding:6px 0 16px}
+  header span {font-size:13px;letter-spacing:.06em}
+  h1 {margin:32px 0 4px;font-size:28px}
+  p {color:#435c51;font-size:15px;margin:0 0 24px}
+  input[type=file] {position:absolute;width:1px;height:1px;padding:0;border:0;clip-path:inset(50%);overflow:hidden}
+  input:focus-visible + label {outline:3px solid #185440;outline-offset:4px}
+  label {display:grid;justify-items:center;gap:6px;padding:30px 12px;border:2px dashed #608574;border-radius:12px;background:#fffef9;cursor:pointer}
+  label:hover,label:focus-within {border-color:#154636;background:#fcf6db}
+  svg {width:54px;height:54px;margin-bottom:6px}
+  small {color:#496357;font-size:14px}
+  button {display:block;border:0;width:100%;font:inherit;font-weight:600;line-height:48px;color:white;background:#185440;border-radius:8px;margin-top:32px}
+</style>
+<main>
+  <header><strong>北仓　/　售后</strong><span>02　/　03</span></header>
+  <h1>上传包裹照片</h1>
+  <p>请拍清外包装和受损部位，方便核对退货原因。</p>
+  <form method="post" enctype="multipart/form-data">
+    <input type="file" id="proof" name="receipt" accept="image/*" multiple>
+    <label for="proof">
+      <svg viewBox="0 0 56 56" aria-hidden="true" fill="none" stroke="#154636" stroke-width="2.4" stroke-linejoin="round">
+        <circle cx="28" cy="28" r="28" fill="#f7d981" stroke="none"/>
+        <path d="M14 20h7l3-4h8l3 4h7a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H14a2 2 0 0 1-2-2V22a2 2 0 0 1 2-2Z"/><circle cx="28" cy="29" r="6.5"/>
+      </svg>
+      <strong>选择照片</strong><small>可同时选择多张</small>
+    </label>
+    <button>下一步</button>
+  </form>
+</main>
+</html>

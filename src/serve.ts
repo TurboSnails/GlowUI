@@ -1,19 +1,22 @@
 // 本机网页共用的服务：只听本机地址，拒绝其他网站发来的请求。
+import { publicReadingField } from './reading.ts'
+import { colorMath } from './color-math.ts'
 import { locationLabels } from './check.ts'
 import { changeCrop } from './change-crop.ts'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 
 export function inspectionPage(name: 'lab' | 'studio' | 'review') {
-  const part = ['locations', 'change-view', ...(name === 'review' ? [] : ['reading', 'report']), ...(name === 'studio' ? ['combination'] : [])].map(file => readFileSync(new URL(`./${file}.html`, import.meta.url), 'utf8')).join('\n')
+  const part = ['locations', 'change-view', ...(name === 'review' ? [] : ['image-slider', 'color-preview', 'reading', 'report']), ...(name === 'studio' ? ['combination'] : [])].map(file => readFileSync(new URL(`./${file}.html`, import.meta.url), 'utf8')).join('\n')
   const tools = part.replace('/* changeCrop */', () => changeCrop.toString())
+    .replace('/* colorMath */', () => colorMath.toString())
     .replace('/* locationLabels */', () => JSON.stringify(locationLabels))
   return readFileSync(new URL(`./${name}.html`, import.meta.url), 'utf8')
     .replace('/* comparison sizes */', () => readFileSync(new URL('./comparison-sizes.css',import.meta.url),'utf8'))
     .replace('<!-- inspection tools -->', () => tools)
 }
 
-export const json = (res: ServerResponse, code: number, v: unknown): void => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(v)) }
+export const json = (res: ServerResponse, code: number, v: unknown): void => { res.writeHead(code, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' }); res.end(JSON.stringify(v,publicReadingField)) }
 export function image(res: ServerResponse, file: string): void {
   if (!existsSync(file)) return json(res, 404, { error: '没有这张图' })
   res.writeHead(200, { 'content-type': file.endsWith('.jpg') ? 'image/jpeg' : 'image/png', 'cache-control': 'no-store' }); res.end(readFileSync(file))

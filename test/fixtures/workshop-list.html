@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>拾作 · 周末工坊</title>
+<style>
+  * {box-sizing:border-box}
+  body {margin:0; color:#2d3027; background:#fbf7ef; font:16px/1.6 "PingFang SC",sans-serif}
+  main {width:min(86%,490px); margin:auto; padding:28px 0}
+  header,li {display:flex; align-items:center; justify-content:space-between; gap:12px}
+  header {font-size:14px; font-weight:650; color:#84421c; border-bottom:2px solid; padding-bottom:10px}
+  h1 {margin:30px 0 4px; font:bold 34px/1.35 "Songti SC",serif}
+  p {margin:0 0 22px; color:#5a5f4d}
+  ul {margin:0; padding:0}
+  li {padding:13px 0; border-top:1px solid #c9c9b5; font-weight:550}
+  time {font:16px ui-monospace,monospace; color:#62614f}
+  button {margin-left:auto; width:44px; height:44px; border-radius:50%; background:#374e39; border:none; cursor:pointer; position:relative}
+  button::before,button::after {content:""; width:16px; height:2px; background:white; position:absolute; top:21px; left:14px}
+  button::after {transform:rotate(90deg)}
+  button:hover {background:#864620}
+  button:focus-visible {outline:3px solid #a74c12; outline-offset:3px}
+  @media (prefers-color-scheme:dark) {
+    body {color:#edeadd; background:#22271f}
+    header {color:#efb489}
+    time,p {color:#c4c7b5}
+    button {background:#496848}
+  }
+</style>
+<main>
+  <header>拾作工坊 <span>六月 · 第二周</span></header>
+  <h1>周末手作课</h1>
+  <p>点加号把课程加入我的日程。</p>
+  <ul>
+    <li><time>09:00</time>草木染布<button aria-label="加入草木染布"></button></li>
+    <li><time>10:00</time>陶泥捏塑<button aria-label="加入陶泥捏塑"></button></li>
+    <li><time>11:00</time>植物拓印<button aria-label="加入植物拓印"></button></li>
+    <li><time>13:00</time>银线编织<button aria-label="加入银线编织"></button></li>
+    <li><time>14:00</time>木勺雕刻<button aria-label="加入木勺雕刻"></button></li>
+    <li><time>15:00</time>古法造纸<button aria-label="加入古法造纸"></button></li>
+    <li><time>16:00</time>蓝晒明信片<button aria-label="加入蓝晒明信片"></button></li>
+  </ul>
+</main>
+</html>

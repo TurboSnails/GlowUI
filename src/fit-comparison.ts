@@ -4,6 +4,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import type { AuditItem } from './audit.ts'
 import { condense, type Finding } from './check.ts'
+import { imageNameFindings } from './image-names.ts'
 import { controlChanges, controlFindings, controlGaps, missingControls, reliableControls, type ControlSample } from './controls.ts'
 import { fitDir, storedPath, type FitRecord } from './store.ts'
 
@@ -103,7 +104,9 @@ export function reviewOriginal(rows:ControlSample[], current:FitRecord & {size:s
   const matched = new Set(changes.flatMap(c=>[c.from,c.to]))
   const lost = comparable ? missingControls(from.filter(c=>!matched.has(c)),to.filter(c=>!matched.has(c))) : []
   const {local,relative} = controlFindings(gaps,lost)
-  relative.push(...changes.map(c=>c.finding))
+  // 错误提示或弹层引用失效已计入本页检查，不再追加同一条对照提示。
+  relative.push(...changes.map(c=>c.finding).filter(f=>f.rule!=='control-error-broken' && f.rule!=='overlay-broken' && f.rule!=='overlay-unavailable'))
+  if (comparable) relative.push(...imageNameFindings(before?.imageNames,current.imageNames))
   if (delta && !delta.reason) {
     if (!from || !to) delta.controlsSkipped = true
     for (const f of relative) add(delta.added,issue(f))

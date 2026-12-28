@@ -1,0 +1,52 @@
+.vd-walk,.vd-empty{margin:14px 0;border-block:1px solid #8a9a93;font-size:14px;line-height:1.5}
+.vd-empty{padding-block:12px}
+.vd-walk{--ink:#134f40;--line:#c9d3ce;--muted:#4d6059;--tint:#e6ede9;--alert:#91320d;--wash:#fcf0e7;--reverse:white;accent-color:var(--ink);font-variant-numeric:tabular-nums}
+@media(prefers-color-scheme:dark){.vd-walk{--ink:#91e1c7;--line:#42534c;--muted:#bac8c1;--tint:#23342f;--alert:#ffb589;--wash:#352720;--reverse:#15241d}}
+.vd-walk summary{display:flex;gap:3px 16px;align-items:center;flex-wrap:wrap;min-height:46px;padding:4px;box-sizing:border-box;color:var(--ink);list-style:none}
+.vd-walk summary::-webkit-details-marker{display:none}
+.vd-walk summary b{font-size:16px}
+.vd-walk summary:after{content:'';border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg) translateY(-2px);width:7px;height:7px;margin:0 7px 0 auto}
+.vd-walk[open] summary:after{transform:rotate(225deg) translateY(-2px)}
+.vd-walk[open] summary,.vd-walk summary:hover{background:var(--tint)}
+.walk-tools,.walk-tools label,.walk-tools [role=radiogroup]{display:flex;align-items:center;flex-wrap:wrap}
+.walk-tools{gap:4px 16px;margin-top:10px}
+.walk-tools label{cursor:pointer;min-height:36px;gap:6px}
+.walk-tools input{width:16px;height:16px;margin:0}
+.walk-tools [role=radiogroup]{gap:2px;background:var(--tint);padding:3px;border-radius:7px}
+.walk-tools input[type=radio]{position:absolute;width:1px;height:1px;opacity:0}
+.walk-tools span{padding:8px 11px;border-radius:5px;font-weight:600}
+.walk-tools input:checked+span{color:var(--reverse);background:var(--ink)}
+.walk-tools input:focus-visible+span,.vd-walk summary:focus-visible{outline:3px solid var(--alert);outline-offset:1px}
+.walk-note,.walk-limit{margin:8px 0;color:var(--muted)}
+.walk-limit{color:var(--alert)}
+.vd-walk table{border-collapse:collapse;text-align:left;table-layout:fixed;width:100%}
+.vd-walk td,.vd-walk th{border-top:1px solid var(--line);vertical-align:top;padding:10px}
+.vd-walk th{background:var(--tint);font-weight:600}
+.vd-walk kbd{display:inline-block;font:600 13px ui-monospace,monospace;padding:2px 5px;background:var(--tint);border-radius:4px;color:var(--ink)}
+.vd-walk small,.vd-walk strong,.vd-walk code{display:block;margin-top:4px;font-size:13px;color:var(--muted)}
+.vd-walk strong{color:var(--alert)}
+.vd-walk .walk-alert{background:var(--wash);box-shadow:inset 3px 0 var(--alert)}
+.vd-walk svg{display:block;width:100%;height:auto;max-height:26vh;max-width:480px;margin-top:8px;background:white;outline:1px solid var(--line)}
+.vd-walk rect{stroke:#c73000;stroke-width:2;stroke-dasharray:4 2;fill:none;filter:drop-shadow(0 0 1px white) drop-shadow(0 0 1px white)}
+.vd-walk .walk-after,.vd-walk:has(input[value=after]:checked) .walk-before,
+.vd-walk:has(.walk-filter:checked) tbody tr:not(.walk-issue),
+.vd-walk:not(:has(.walk-images:checked)) .walk-shot,.vd-walk:not(:has(.walk-paths:checked)) code{display:none}
+.vd-walk:has(input[value=after]:checked) .walk-after{display:table-row-group}
+@media(max-width:460px){.vd-walk summary{gap:4px 10px}.vd-walk td,.vd-walk th{padding:8px}.walk-tools{gap:4px 12px}.walk-tools [role=radiogroup]{width:100%}.walk-tools [role=radiogroup] label{flex:1}.walk-tools span{text-align:center;flex:1}}
+@media(forced-colors:active){.walk-tools input:checked+span{outline:2px solid Highlight}.vd-walk .walk-alert{border-left:3px solid Highlight}}
+@media print{.walk-tools{display:none}.vd-walk tr{break-inside:avoid}}
+.walk-side{display:none}
+@media screen and (max-width:620px){
+  /* 窄屏看位置时，每对控件上下相邻。保留表头供读屏软件关联两列。 */
+  .vd-walk:has(.walk-images:checked) table{display:block}
+  .vd-walk:has(.walk-images:checked) thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  .vd-walk:has(.walk-images:checked) tbody{display:block}
+  .vd-walk:has(.walk-images:checked) .walk-after{display:none}
+  .vd-walk:has(.walk-images:checked):has(input[value=after]:checked) .walk-before{display:none}
+  .vd-walk:has(.walk-images:checked):has(input[value=after]:checked) .walk-after{display:block}
+  .vd-walk:has(.walk-images:checked) tbody tr{display:block;break-inside:avoid;border-top:2px solid var(--ink)}
+  .vd-walk:has(.walk-images:checked) td{display:block;padding:10px;min-width:0}
+  .vd-walk:has(.walk-images:checked) .walk-side{display:inline-block;color:var(--ink);font-weight:600;margin-right:10px}
+  .vd-walk:has(.walk-images:checked) td>div:first-child{display:inline}
+  .vd-walk:has(.walk-images:checked) td>small,.vd-walk:has(.walk-images:checked) .walk-side+strong{display:inline;margin-left:10px}
+}

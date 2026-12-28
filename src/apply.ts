@@ -1,23 +1,26 @@
 // 把通过的设计稿改进用户项目的源码。全程在一份独立副本（git worktree）里进行，
 // 核对一致后提交到新分支；用户自己的工作目录和当前分支不会被碰到。
 import { execFile, spawnSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { constants, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join, relative } from 'node:path'
 import { promisify } from 'node:util'
 import { runAgent } from './agents.ts'
 import { freePort, startDev, type Running } from './devserver.ts'
 import { applyPrompt } from './generate.ts'
+import { motionFindings } from './motion.ts'
+import { imageNameFindings } from './image-names.ts'
 import { semanticFindings } from './controls.ts'
 import { pointerFindings } from './pointer.ts'
 import { auditFindings } from './audit.ts'
 import { linkFindings } from './link-comparison.ts'
 import { fieldFindings } from './form-comparison.ts'
 import { damaged } from './check.ts'
-import { loadReading } from './reading.ts'
+import { loadReading, readingDir, readingEvidence, readingHistory, readingImage, readingKey, readingModes, type ReadingReport } from './reading.ts'
+import { compareReading, type Recheck } from './recheck.ts'
 import { appliedReading, compareWith, diffPng, glance, neighbours, target } from './pipeline.ts'
 import { designFile, designText, evidenceDir, projectDir, projectSizes, saveProject, stale, type Applied, type AppliedPage, type AppliedSize, type Project } from './project.ts'
-import { loadRun } from './store.ts'
+import { loadRun, sha256 } from './store.ts'
 
 const run = promisify(execFile)
 const git = async (cwd: string, ...args: string[]) => (await run('git', args, { cwd, maxBuffer: 64e6 })).stdout.trimEnd()
@@ -58,7 +61,8 @@ export async function gitState(p: Project): Promise<{ top: string; dirty: string
   if (!p.root) throw new Error('只给了网址，没有源码可改。请用本地项目文件夹重新开始')
   const top = await git(p.root, 'rev-parse', '--show-toplevel').catch(() => { throw new Error('这个项目还没有用 Git 管理。改源码前需要能随时退回，请先 git init 并提交一次') })
   await git(top, 'rev-parse', 'HEAD').catch(() => { throw new Error('这个项目还没有任何提交，请先提交一次') })
-  return { top, dirty: lines(await git(top, 'status', '--porcelain')).map((l) => l.slice(3)) }
+  // 项目页会在合并期间继续轮询。状态查询不应为刷新 stat 缓存而抢占 index.lock。
+  return { top, dirty: lines(await git(top, '--no-optional-locks', 'status', '--porcelain')).map((l) => l.slice(3)) }
 }
 
 /** 这次改动的代码差异，给用户在网页里看。 */
@@ -87,12 +91,33 @@ export async function mergeApplied(p: Project): Promise<void> {
   saveProject(p)
 }
 
-export async function apply(p: Project, o: { designMd?: boolean; say?: (s: string) => void } = {}): Promise<Applied> {
+// 只从同一组、同一次设计稿检查取图。后续重查同一设置不能换掉本次对照的左图。
+function readingProof(source: string, record: string | null, design: ReadingReport, actual: ReadingReport, dir: string, plan?:Recheck) {
+  const report = compareReading(design, actual, plan)
+  if (!report.design) return report
+  const target = join(dir, 'design', readingKey(actual))
+  for (const mode of ['normal', ...readingModes]) {
+    try {
+      const file = readingEvidence(source, mode, record, String(design.checkedAt))
+      mkdirSync(target, { recursive: true })
+      copyFileSync(file, readingImage(target, mode), constants.COPYFILE_FICLONE)
+      report.design.images.push(mode)
+    } catch { /* 旧稿缺图或已经更新，仍可核对其他模式。 */ }
+  }
+  return report
+}
+
+export async function apply(p: Project, o: { designMd?: boolean; latestReadingOnly?: boolean; say?: (s: string) => void } = {}): Promise<Applied> {
   const say = o.say ?? (() => {}), { checkedSize } = projectSizes(p)
   const pages = p.pages.map(x => {
     if (!x.approved) throw new Error(`${x.path} 还没有通过`)
-    const { changes, fit } = loadRun(x.case, x.approved)
-    return { ...x, approved: x.approved, changes, fit, reading: loadReading(x.case, x.approved) }
+    const { changes, fit, recheck } = loadRun(x.case, x.approved)
+    const latest = loadReading(x.case, x.approved)
+    // 按设计稿检查的先后顺序复查，沿用 saveReading 的归档方式。
+    const readings = latest && !o.latestReadingOnly
+      ? readingHistory(readingDir(x.case, x.approved)).reverse().map(item => item.report) : []
+    if (latest) readings.push(latest)
+    return { ...x, approved: x.approved, changes, fit, readings, recheck }
   })
   const { top, dirty } = await gitState(p), holder = realpathSync(mkdtempSync(join(tmpdir(), 'glowui-work-'))), tree = join(holder, 'work'), sub = relative(realpathSync(top), p.root!)
   const root = join(tree, sub)
@@ -150,6 +175,8 @@ export async function apply(p: Project, o: { designMd?: boolean; say?: (s: strin
         writeFileSync(join(evidence, `${x.case}.${saved.size}.expected.png`), want.png)
         sizes.push({ info, want })
       }
+      // 交付报告使用核对时还原的目标画面，不能从后来重查的方案目录借图。
+      writeFileSync(join(evidence,`${x.case}.expected.png`),g.png)
       goals.push({ main: g, sizes })
     }
     // 公共组件会带动其他页面。从导航里找几个没列出的，改之前先留个底。
@@ -238,17 +265,30 @@ export async function apply(p: Project, o: { designMd?: boolean; say?: (s: strin
     }
     // 阅读设置和导航里的其他页面只核对最终版本，不因人工确认项追加模型调用。
     const touched: NonNullable<Applied['others']> = []
-    if (others.length || pages.some(x => x.reading)) try {
+    if (others.length || pages.some(x => x.readings.length)) try {
       say('正在复查最终版本')
       url = await start()
-      for (const [i, x] of pages.entries()) if (x.reading) {
-        const progress = (label: string) => say(`${x.path} · ${label}`)
-        try {
-          result[i]!.reading = await appliedReading(x.case, url + x.path, x.reading, join(evidence, x.case + '.reading'), progress)
-        } catch (e) {
-          progress('正在确认阅读检查结果')
-          result[i]!.readingError = (e as Error).message.split('\n')[0] || '页面未能稳定显示'
+      for (const [i, x] of pages.entries()) if (x.readings.length) {
+        const page = result[i]!, dir = join(evidence, x.case + '.reading'), errors: string[] = []
+        for (const [j, settings] of x.readings.entries()) {
+          const { width, height, dark, screen } = settings
+          const name = `${width}×${height} ${dark ? '深色' : '浅色'} 第 ${screen} 屏`
+          const progress = (label: string) => say(`${x.path} · ${j + 1}/${x.readings.length} ${name} · ${label}`)
+          let actual: ReadingReport | undefined
+          try {
+            actual = await appliedReading(x.case, url + x.path, settings, dir, progress, x.recheck)
+            const record = j === x.readings.length - 1 ? null : readingKey(settings)
+            // saveReading 成功后才将前一组移入历史。失败时仍以最近的成功结果为主。
+            if (page.reading) (page.readingHistory ??= []).unshift({key: readingKey(page.reading), report: page.reading})
+            page.reading = readingProof(readingDir(x.case, x.approved), record, settings, actual, dir, x.recheck)
+          } catch (e) {
+            if (actual) page.reading = actual
+            progress('正在确认阅读检查结果')
+            errors.push(name + ' · ' + ((e as Error).message.split('\n')[0] || '页面未能稳定显示'))
+          }
         }
+        if (o.latestReadingOnly) page.latestReadingOnly = true
+        if (errors.length) page.readingError = errors.join('。')
       }
       if (others.length) say('正在查看没列出的页面有没有受影响')
       for (const x of others) {
@@ -256,7 +296,7 @@ export async function apply(p: Project, o: { designMd?: boolean; say?: (s: strin
         if (!now || !d) continue
         // 选项变化、丢失无障碍名称都可能不改变像素。只提示人工核对，不因警告追加模型调用。
         const behavior = [...fieldFindings(x.before!, now, 'project'), ...linkFindings(x.before!,now)].map(f => ({ ...f, level: 'warn' as const }))
-        const accessibility = [...behavior, ...auditFindings(now.audit, x.before!.audit), ...pointerFindings(now.pointer,x.before!.pointer), ...semanticFindings(x.before!.controls,now.controls)]
+        const accessibility = [...behavior, ...motionFindings(now.m,x.before!.m.motion), ...auditFindings(now.audit, x.before!.audit), ...pointerFindings(now.pointer,x.before!.pointer), ...imageNameFindings(x.before!.imageNames,now.imageNames), ...semanticFindings(x.before!.controls,now.controls).map(f=>({...f,level:'warn' as const}))]
         if (d.ratio < 0.001 && !accessibility.length) continue
         const n = touched.push({ path: x.path, broken: damaged(x.before!.m, now.m), pixels: d.ratio, accessibility }) - 1
         writeFileSync(join(evidence, `other-${n}.before.png`), x.before!.png); writeFileSync(join(evidence, `other-${n}.after.png`), now.png)
@@ -264,6 +304,9 @@ export async function apply(p: Project, o: { designMd?: boolean; say?: (s: strin
     } finally { await stop() }
 
     if (o.designMd && !existsSync(join(root, 'DESIGN.md'))) { copyFileSync(designFile(p), join(root, 'DESIGN.md')); await git(tree, 'add', '--', join(sub, 'DESIGN.md')); files.push(join(sub, 'DESIGN.md')) }
+    // 记录最终选中轮次的截图，导出时能发现同名文件被替换。阅读截图沿用各组自己的校验值。
+    const imageHashes=Object.fromEntries(readdirSync(evidence).filter(name=>name.endsWith('.png'))
+      .map(name=>[name,sha256(readFileSync(join(evidence,name)))]))
     say('正在提交到新分支')
     const taken = lines(await git(top, 'branch', '--list', `glowui/${p.id}*`, '--format=%(refname:short)'))
     let branch = `glowui/${p.id}`
@@ -274,7 +317,7 @@ export async function apply(p: Project, o: { designMd?: boolean; say?: (s: strin
       // 不绕过项目自己的提交检查。
       throw new Error(`代码已改好并核对过，但没能提交（多半是项目的提交检查没通过）：${String((e as { stderr?: string }).stderr || (e as Error).message).trim().slice(-600)}\n改动保存在 ${patch}，可以在项目里用 git apply 取用`)
     }
-    p.applied = { branch, evidence: basename(evidence), commit: await git(tree, 'rev-parse', 'HEAD'), approvals: Object.fromEntries(pages.map((x) => [x.case, x.approved])), at: new Date().toISOString(), files, note, pages: result.map(({ broken, repair, ...page }) => page), others: touched, shared: sub ? files.filter((f) => !f.startsWith(sub + '/')) : [] }
+    p.applied = { branch, imageHashes, viewport:{width:p.viewport.width,height:p.viewport.height,dark:p.colorScheme==='dark'}, evidence: basename(evidence), commit: await git(tree, 'rev-parse', 'HEAD'), approvals: Object.fromEntries(pages.map((x) => [x.case, x.approved])), at: new Date().toISOString(), files, note, pages: result.map(({ broken, repair, ...page }) => page), others: touched, shared: sub ? files.filter((f) => !f.startsWith(sub + '/')) : [] }
     saveProject(p)
     published = true
     if (previous) { try { rmSync(previous, { recursive: true, force: true }) } catch { /* 不影响已保存的新结果。 */ } }
