@@ -220,6 +220,51 @@ test('网页只允许访问本页的方案和已检查的尺寸，网址项目�
   assert.equal((await post(s.url, 'export', { page: 1, run: r.id, report: true })).status, 400)
 })
 
+test('项目勾选偏差修正已有补丁，保留其他样式和原值，沿用检查尺寸，不调用模型', {timeout:90000},async t=>{
+  const site = createServer((_,res)=>{
+    res.setHeader('content-type','text/html; charset=utf-8')
+    res.end('<!doctype html><title>小店</title><style>body{margin:0}button{padding:8px;color:white;background:#222}</style><h1>订单</h1><button>确认</button>')
+  })
+  await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const p = make('http://127.0.0.1:' + (site.address() as {port:number}).port)
+  const spec = '---\nname: Shop\nspacing:\n  base: 8px\n  medium: 12px\n---\n# Shop'
+  writeFileSync(P.designFile(p),spec)
+  const s = await studio(p.id,0)
+  t.after(()=>s.close())
+  const {tune} = await import('../src/pipeline.ts')
+  const source = await tune(p.pages[0]!.case,{agent:'claude',direction:'overall',design:spec})
+  assert.equal(source.status,'candidate')
+  assert.ok((await post(s.url,'fit',{page:0,run:source.id})).ok)
+  const checked = await state(s.url)
+  const sizes = checked.pages[0].runs[0].fit.map((x:any)=>x.size)
+  assert.ok(sizes.length)
+  const before = readFileSync(log,'utf8')
+  await withBrowser(async b=>{
+    const page = await b.newPage()
+    page.setDefaultTimeout(30000)
+    try {
+      await page.goto(s.url)
+      const panel = page.locator('.design-audit')
+      await panel.locator(':scope > summary').click()
+      await panel.getByRole('checkbox',{name:/内边距.*28px/}).check()
+      await panel.getByRole('combobox',{name:/内边距/}).selectOption('12px')
+      await panel.getByRole('button',{name:'修正并复查'}).click()
+      await panel.locator('.fix-result').waitFor()
+      const d = await state(s.url)
+      assert.equal(d.error,null)
+      const fixed = d.pages[0].runs.find((x:any)=>x.id===d.done.fixed)
+      assert.deepEqual(fixed.fit.map((x:any)=>x.size),sizes)
+      assert.ok(fixed.changes.some((x:any)=>x.property==='padding-left' && x.from==='8px' && x.value==='12px'))
+      assert.ok(fixed.changes.some((x:any)=>x.property==='background-color' && x.value==='#2648ab'))
+      assert.equal(fixed.designAudit.review,source.designAudit!.review - 1)
+      assert.ok(fixed.designAudit.rows.some((x:any)=>x.label==='外边距' && x.status==='review'))
+      assert.ok(fixed.designAudit.rows.some((x:any)=>x.label==='内边距' && x.actual==='12px' && x.status==='match'))
+      assert.equal(readFileSync(log,'utf8'),before)
+    } finally {await page.close()}
+  })
+})
+
 test('多处意见一起出稿，换尺寸不调用模型，继续选页保留通过的结果和约定', { timeout: 90000 }, async (t) => {
   const site = createServer((_, res) => {
     res.setHeader('content-type', 'text/html; charset=utf-8')

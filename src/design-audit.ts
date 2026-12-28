@@ -5,8 +5,9 @@ import { hex } from './designmd.ts'
 import type { Measurement, Node } from './measure.ts'
 
 type Status = 'review' | 'unknown' | 'match'
-type Row = { status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
+type Row = { choices?: string[]; status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
 export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string }
+export type AuditTargets = Map<Row, { node: Node; properties: string[] }[]>
 const empty = (note: string): DesignAudit => ({ match: 0, review: 0, unknown: 0, rows: [], note })
 const sides = ['top','right','bottom','left']
 const corners = ['top-left','top-right','bottom-right','bottom-left']
@@ -19,11 +20,11 @@ const unique = <T>(items: T[]) => [...new Set(items)]
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase() ||
   (a.endsWith('px') && b.endsWith('px') && Math.abs(parseFloat(a) - parseFloat(b)) < 0.02)
 
-export function auditDesign(text: string, m: Measurement): DesignAudit {
+export function auditDesign(text: string, m: Measurement, targets?: AuditTargets): DesignAudit {
   if (!/^---[ \t]*\r?\n/.test(text.trimStart())) return empty('仅有文字说明时请人工核对。可在 DESIGN.md 开头添加 YAML 色板或排版规则。')
   try {
     const { designSystem, summary } = lint(text.trimStart())
-    const result = compare(designSystem, m)
+    const result = compare(designSystem, m, targets)
     if (summary.errors) result.note = '规范有格式错误，仅列出可解析的项目。请核对 DESIGN.md。'
     return result
   } catch {
@@ -32,7 +33,7 @@ export function auditDesign(text: string, m: Measurement): DesignAudit {
   }
 }
 
-function compare(d: DesignSystemState, m: Measurement): DesignAudit {
+function compare(d: DesignSystemState, m: Measurement, targets?: AuditTargets): DesignAudit {
   const total: DesignAudit = { match: 0, review: 0, unknown: 0, rows: [] }
   const groups = new Map<string, Row>()
   const length = (x: ResolvedDimension, em?: number) => {
@@ -55,18 +56,27 @@ function compare(d: DesignSystemState, m: Measurement): DesignAudit {
     }
     row.count++
     if (row.locations.length < 6) row.locations.push(issueLocation(m,n,n.shownRect ?? n.rect))
+    return row
   }
   for (const n of m.nodes) {
     if (!onScreen(m,n) || n.rect.w <= 1 || n.rect.h <= 1) continue
     const s = n.style
-    function check(label: string, actual: string | null, values: (string | null)[], reason = '无法换算') {
+    function check(label: string, actual: string | null, values: (string | null)[], properties: string[], reason = '无法换算') {
       if (!values.length) return
       const available = unique(values.filter(v => v !== null))
       const hit = actual !== null && available.some(v => same(actual,v))
       const status = hit ? 'match' : actual === null || values.includes(null) ? 'unknown' : 'review'
       const expected = available.slice(0,8).join('、') + (available.length > 8 ? ' 等 ' + available.length + ' 档' : '') +
         (values.includes(null) ? '（含无法换算的值）' : '')
-      record(n,label,actual ?? reason,expected,status)
+      const row = record(n,label,actual ?? reason,expected,status)
+      if (status !== 'review') return
+      // 保存可选值，完整的命中元素仅在修正前重新测量时收集，不受截图示例数限制。
+      const options = properties.length ? available.filter(v => properties[0] === 'font-weight' ? /^[1-9]00$/.test(v) : true) : []
+      row.choices = row.choices?.filter(v => options.includes(v)) ?? options
+      if (targets) {
+        if (!targets.has(row)) targets.set(row, [])
+        targets.get(row)!.push({node:n, properties})
+      }
     }
     const component = n.designComponent && d.components.get(n.designComponent)
     const role = n.designTypography && d.typography.get(n.designTypography)
@@ -82,28 +92,30 @@ function compare(d: DesignSystemState, m: Measurement): DesignAudit {
     const image = s['background-image'] && s['background-image'] !== 'none'
     const fill = s['background-color']
     if (image || bgRule || (fill && fill !== 'rgba(0, 0, 0, 0)')) {
-      check((bgRule ? name : '') + '背景色', image ? null : actualColor(fill), bgRule ?? palette, image ? '图片或渐变' : '非不透明纯色')
+      check((bgRule ? name : '') + '背景色', image ? null : actualColor(fill), bgRule ?? palette, ['background-color'], image ? '图片或渐变' : '非不透明纯色')
     }
     if (n.text) {
-      check((textRule ? name : '') + '文字颜色', actualColor(s.color), textRule ?? palette, '非不透明纯色')
+      check((textRule ? name : '') + '文字颜色', actualColor(s.color), textRule ?? palette, ['color'], '非不透明纯色')
       const prefix = role ? n.designTypography + ' · ' : ''
       const size = s['font-size']
-      check(prefix + '字号', actualPx(size), (role ? [role] : types).flatMap(x => x.fontSize ? [length(x.fontSize)] : []))
+      check(prefix + '字号', actualPx(size), (role ? [role] : types).flatMap(x => x.fontSize ? [length(x.fontSize)] : []), ['font-size'])
       // 未标注的文字只与同字号的规则对照。任一候选未限制该属性时，不能据此要求统一。
       const peers = role ? [role] : types.filter(x => !x.fontSize || same(length(x.fontSize) ?? '', size))
       if (peers.every(x => x.fontWeight !== undefined))
-        check(prefix + '字重', s['font-weight'], peers.map(x => String(x.fontWeight)))
+        check(prefix + '字重', s['font-weight'], peers.map(x => String(x.fontWeight)), ['font-weight'])
       if (peers.every(x => x.lineHeight))
-        check(prefix + '行高', actualPx(s['line-height']), peers.map(x => length(x.lineHeight!, parseFloat(size))), s['line-height'])
+        check(prefix + '行高', actualPx(s['line-height']), peers.map(x => length(x.lineHeight!, parseFloat(size))), ['line-height'], s['line-height'])
       if (peers.every(x => x.fontFamily))
-        check(prefix + '首选字体', n.fontFamily ? family(n.fontFamily) : null, peers.map(x => family(x.fontFamily!)))
+        check(prefix + '首选字体', n.fontFamily ? family(n.fontFamily) : null, peers.map(x => family(x.fontFamily!)), [])
     }
     // 同一元素四边用相同数值只算一次。0 表示不设置间距或圆角。
     function dimensions(label: string, keys: string[], values: (string | null)[], includeZero = false) {
       if (!values.length) return
       for (const value of unique(keys.map(k => s[k]))) {
         if (!value || value === 'auto' || value === 'normal' || (!includeZero && parseFloat(value) <= 0)) continue
-        check(label, actualPx(value), values, value)
+        const matching = keys.filter(k => s[k] === value)
+        const props = keys[0]!.startsWith('border-') ? (matching.length === 4 ? ['border-radius'] : []) : matching
+        check(label, actualPx(value), values, props, value)
       }
     }
     dimensions((radiusRule ? name : '') + '圆角', corners.map(k => 'border-' + k + '-radius'), radiusRule ?? rounded, !!radiusRule)

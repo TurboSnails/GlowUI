@@ -1,6 +1,8 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withBrowser } from '../src/browser.ts'
+import { designPatch, designPicks, verifyDesignPatch } from '../src/design-repair.ts'
+import { toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
 import { auditDesign } from '../src/design-audit.ts'
 
@@ -54,8 +56,13 @@ test('按浏览器的根字号解析 rem，明确指定的组件与文字角色�
       assert.ok(has('review','11px','8px、18px'))
       assert.ok(report.rows.every(x=>x.locations[0]?.box))
       assert.doesNotMatch(JSON.stringify(report),/99px|91px|订单|支付/)
-      await p.locator('button').evaluate(el=>el.setAttribute('style','background:#205f48;border-radius:8px;padding:8px'))
-      const fixed = auditDesign(spec, await measure(p))
+      const picks = report.rows.flatMap((x,index) => x.status==='review' && (x.label.startsWith('button-primary · ') || x.label==='内边距') ? [{index,value:x.choices![0]!}] : [])
+      const patch = designPatch(spec,await measure(p),[],report,designPicks(report,picks))
+      assert.equal(patch.summary.count,3)
+      await p.addStyleTag({content:toCss(patch.changes,true)})
+      const next = await measure(p)
+      verifyDesignPatch(next,patch.changes)
+      const fixed = auditDesign(spec, next)
       assert.ok(fixed.review < report.review)
       assert.ok(fixed.rows.some(x=>x.status==='match' && x.actual==='#205F48'))
     } finally { await p.close() }
@@ -89,6 +96,15 @@ test('长列表合并相同偏差并保留总数，渐变、半透明与无法�
       assert.equal(row?.count,30)
       assert.ok(row!.locations.length < 30)
       assert.ok(report.unknown >= 30)
+      // 旧版只保存了规范值与示例位置，仍须重新定位整组，包括示例之外的锁定项。
+      delete row!.choices
+      const picks = designPicks(report,[{index:report.rows.indexOf(row!),value:'16px'}])
+      const patch = designPatch(spec,m,[],report,picks)
+      assert.equal(patch.changes.length,30)
+      const last = patch.changes.at(-1)!.selectors[0]!
+      assert.throws(()=>designPatch(spec,m,[last],report,picks),/锁定/)
+      await p.addStyleTag({content:toCss(patch.changes,true)})
+      verifyDesignPatch(await measure(p),patch.changes)
       for (const invalid of ['正文清晰，主色 #205F48','---\ncolors: [\n---','---\ncolors:\n  primary: invalid\n---']) {
         const result = auditDesign(invalid,m)
         assert.ok(result.note)

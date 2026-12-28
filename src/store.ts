@@ -53,6 +53,7 @@ export type Run = {
   agent?: { id: AgentId; version: string; model: string | null; usage: unknown; durationMs: number; exitCode: number | null }
   /** 保存出稿时的核对结果，后续修改规范不能改变历史结论。 */
   designAudit?: DesignAudit
+  designRepair?: { groups: number; count: number; previous: number }
   /** 发送的设计规范摘要。null 表示未附规范，旧记录没有这个字段。 */
   designSha?: string | null
   baselineSha?: string

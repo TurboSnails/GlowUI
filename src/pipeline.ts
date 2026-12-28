@@ -2,6 +2,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSyn
 import { execFileSync } from 'node:child_process'
 import { extname, join } from 'node:path'
 import { auditDesign } from './design-audit.ts'
+import { designPatch, designPicks, verifyDesignPatch } from './design-repair.ts'
 import { changeBoxes } from './positions.ts'
 import { compareKeyboard, walkKeyboard } from './keyboard.ts'
 import { motionFindings, type MotionSample } from './motion.ts'
@@ -320,6 +321,10 @@ function pointed(notes: string, m: Measurement, locked: (s: string) => boolean):
   })
 }
 
+function rewriteFindings(c: Case, base: Shot, next: Shot, properties: string[]) {
+  return [...verify(c, base, next), ...linkFindings(base,next), ...fieldFindings(base,next,'project'), ...semanticFindings(base.controls,next.controls), ...imageNameFindings(base.imageNames,next.imageNames), ...offDirection(base.m, next.m, properties)]
+}
+
 function briefDesign(c: Case): string | undefined {
   if (c.source.kind !== 'brief') return
   const file = storedPath(join(caseDir(c.id), 'DESIGN.md'))
@@ -374,7 +379,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
         const html = parseHtml(upstream ?? res.text)
         writeFileSync(join(runDir(caseId, run.id), 'candidate.html'), html)
         const next = await render(b, c, { html, audit: true, compare: 'rewrite' })
-        finish(run, base, next, [...verify(c, base, next), ...linkFindings(base,next), ...fieldFindings(base,next,'project'), ...semanticFindings(base.controls,next.controls), ...imageNameFindings(base.imageNames,next.imageNames), ...offDirection(base.m, next.m, direction.properties)], design)
+        finish(run, base, next, rewriteFindings(c,base,next,direction.properties), design)
       } else {
         const { accepted, rejected } = resolveChanges(from.m, direction, parseChanges(res.text), locked)
         run.rejectedChanges = rejected
@@ -387,6 +392,81 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
         finish(run, base, next, [...trimmed, ...prune(run, next), ...verify(c, base, next), ...below], design)
       }
     } catch (e) { if (e instanceof Unstable) throw e; return failed(run, 'parse_failed', (e as Error).message) }
+    saveRun(run)
+    return run
+  })
+}
+
+// 用浏览器补齐省略的 head。把 style 追加到正文会破坏 :last-child 等选择器。
+async function repairedHtml(b: Browser, html: string, changes: ResolvedChange[]) {
+  const page = await b.newPage({javaScriptEnabled:false, offline:true})
+  try {
+    return await page.evaluate(({html,css}) => {
+      const doc = new DOMParser().parseFromString(html,'text/html')
+      const style = doc.createElement('style')
+      style.textContent = css
+      doc.head.append(style)
+      const type = doc.doctype ? new XMLSerializer().serializeToString(doc.doctype) : ''
+      return type + doc.documentElement.outerHTML
+    }, {html,css:toCss(changes,true)})
+  } finally { await page.context().close() }
+}
+
+/** 以原方案重新实测，全组选项都能应用才另存。初稿直接生成新的静态页面，不替换已确认的基线。 */
+export async function repairDesign(parent: Run, spec: string, input: unknown, stopped?: () => boolean): Promise<Run> {
+  const caseId = parent.case, original = loadCase(caseId)
+  const c = { ...original, screen: parent.screen ?? original.screen ?? 1 }
+  const draft = parent.kind === 'design', rewrite = parent.mode === 'html'
+  const whole = draft || rewrite
+  if (parent.status === 'failed' || !parent.designAudit || (whole ? c.source.kind !== 'brief' : !parent.changes.length))
+    throw new Error('请选择有设计规范验收结果的方案')
+  if (!spec || sha256(spec) !== parent.designSha) throw new Error('设计规范已更新，请按新规范出稿后再修正')
+  const picks = designPicks(parent.designAudit, input)
+  const path = (name: string) => storedPath(join(runDir(caseId,parent.id),name))
+  const html = whole ? readFileSync(path('candidate.html'),'utf8') : undefined
+  const expected = sha256(readFileSync(path('after.png')))
+  return withBrowser(async b => {
+    const compare = rewrite ? 'rewrite' : undefined
+    const base = draft ? await render(b,c,{html,locked:c.locked,audit:true,controls:true}) : await renderBase(b,c,{compare})
+    if (!draft && parent.baselineSha !== sha256(base.png)) throw new Error('原页面已变化，请在最新页面上重新出稿')
+    const from = draft ? base : rewrite ? await render(b,c,{html,locked:c.locked,compare})
+      : await render(b,c,{changes:parent.changes,locked:c.locked,ref:base})
+    if (sha256(from.png) !== expected) throw new Error('当前画面与方案截图不同，请重新出稿后再修正')
+    const patch = designPatch(spec,from.m,from.lockedSelectors,parent.designAudit!,picks)
+    if (stopped?.()) throw new Error('已停止')
+    const changes = whole ? [] : mergeChanges(parent.changes,patch.changes)
+    const candidate = whole ? await repairedHtml(b,html!,patch.changes) : undefined
+    const next = whole
+      ? await render(b,c,{html:candidate,audit:true,keyboard:draft,controls:draft,compare})
+      : await render(b,c,{changes,audit:true,ref:base})
+    if (stopped?.()) throw new Error('已停止')
+    verifyDesignPatch(next.m,patch.changes)
+    if (!whole && !splitEffective(next.m,changes).live.length)
+      throw new Error('修正后与原页面一致，无需另存，请直接使用原页面')
+    const run = newRun(caseId,draft ? 'design' : rewrite ? 'tune' : 'merge')
+    run.parent = parent.id
+    run.designSha = parent.designSha
+    run.designRepair = patch.summary
+    if (parent.screen) run.screen = parent.screen
+    if (whole) writeFileSync(join(runDir(caseId,run.id),'candidate.html'),candidate!)
+    if (draft) {
+      run.direction = '规范修正'
+      writeFileSync(join(runDir(caseId,run.id),'after.png'),next.png)
+      run.blockedRequests = next.blocked
+      run.findings = condense([...designFindings(next), ...verify(c,base,next)])
+      run.status = run.findings.some(f => f.level === 'fail') ? 'rejected' : 'candidate'
+      run.designAudit = auditDesign(spec,next.m)
+    } else if (rewrite) {
+      run.mode = 'html'
+      run.direction = parent.direction
+      run.baselineSha = parent.baselineSha
+      const properties = findDirection(c,parent.direction!).properties.concat(patch.changes.map(x => x.property))
+      finish(run,base,next,rewriteFindings(c,base,next,properties),spec)
+    } else {
+      run.changes = changes
+      run.baselineSha = parent.baselineSha
+      finish(run,base,next,[...prune(run,next),...verify(c,base,next)],spec)
+    }
     saveRun(run)
     return run
   })
@@ -523,9 +603,13 @@ async function follow(b: Browser, c: Case, run: Run): Promise<Case> {
 /** 初稿直接渲染当次生成的 HTML，不依赖用户后来确认的基线。 */
 async function renderDesign(b: Browser, c: Case, html: string, keyboard = false) {
   const next = await render(b, c, { html, audit: true, keyboard, controls:true })
+  return { m: next.m, png: next.png, blocked: next.blocked, findings: designFindings(next) }
+}
+
+function designFindings(next: Shot) {
   const findings = [...structuralFindings(next.m, next.blocked), ...designOverlaps(next.m)]
   findings.push(...brokenControlErrors(next.controls), ...auditFindings(next.audit), ...pointerFindings(next.pointer), ...next.focus)
-  return { m: next.m, png: next.png, blocked: next.blocked, findings: condense(findings) }
+  return condense(findings)
 }
 
 type ReadingOptions = { size?: Size; dark?: boolean; screen?: number; progress?: (s: string) => void }

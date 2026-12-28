@@ -20,8 +20,8 @@ import type { Finding } from './check.ts'
 import { plannedReadings, readingLabel, recheckPlan, recheckResult, revisionChoices, revisionNotes, type PendingChecks, type Recheck } from './recheck.ts'
 import { loadReading, readingDir, readingEvidence, readingHistory, readingImage, readingKey, type ReadingReport } from './reading.ts'
 import { combinationPlan, selectedReadings, sourceKey } from './combination.ts'
-import { fit, fitFix, planFit, reading, readingBatch, merge as mergeStyles } from './pipeline.ts'
-import { loadCase, runDir, storedPath, saveRun, type Run } from './store.ts'
+import { fit, fitFix, planFit, reading, readingBatch, repairDesign, merge as mergeStyles } from './pipeline.ts'
+import { loadCase, runDir, storedPath, saveRun, sha256, type Run } from './store.ts'
 
 const index = (i: unknown, length: number) => {
   if ((typeof i !== 'number' && typeof i !== 'string') || !/^(0|[1-9]\d*)$/.test(String(i)) || Number(i) >= length) throw new Error('找不到这一项，请刷新页面再试')
@@ -290,17 +290,18 @@ export async function studio(id: string, port: number, home?: string): Promise<S
   const combination = (x: PageState, picks: unknown) =>
     combinationPlan(x.case, visibleRuns(pageRuns(x), x.approved), picks, r => loadReading(r.case, r.id), olderReadings)
   const view = async () => {
+    const spec = existsSync(designFile(p)) ? designText(p) : undefined
     const source = p.root ? await gitState(p).then((g) => ({ ok: true, dirty: g.dirty.length }), (e) => ({ ok: false, why: (e as Error).message })) : { ok: false, why: '只给了网址，没有源码可改。用本地项目文件夹重新开始，通过后就能直接改到项目里' }
     return {
       id: p.id, name: loadProject(p.id).name || (p.root ? basename(p.root) : new URL(p.url!).hostname), started, done, home: home ?? null, found: p.found ?? null, command: p.command ?? null, givenUrl: p.url ?? null, root: p.root ?? null, url: site?.url ?? p.url ?? null, agent: p.agent, viewport: p.viewport, want: p.want, busy, error, source,
       loginOpen: login !== null, loggedIn: existsSync(loginFile(p)), retryUsesAI: failed?.usesAI ?? true,
       round, questions: p.questions, answers: p.answers, settled: Boolean(p.settled), voice: p.voice ?? null, outOfScope: p.outOfScope,
-      design: existsSync(designFile(p)) ? { text: designText(p), issues: designIssues(p) } : null,
+      design: spec === undefined ? null : { text: spec, sha: sha256(spec), issues: designIssues(p) },
       pages: p.pages.map((x) => {
         const all = pageRuns(x), runs = visibleRuns(all, x.approved)
         return {
           path: x.path, hints: x.hints.map((h) => message(h, p.agent)), ready: Boolean(x.ready), approved: x.approved ?? null,
-          runs: runs.map((r, i) => ({ id: r.id, concept: r.concept, designSha: r.designSha, designAudit: r.designAudit, recent: recent(r), name: runName(i),
+          runs: runs.map((r, i) => ({ id: r.id, concept: r.concept, designSha: r.designSha, designAudit: r.designAudit, designRepair: r.designRepair, recent: recent(r), name: runName(i),
             sources: r.combination?.map(source => {
               const pos = runs.findIndex(y => y.id === source.run)
               return { name: pos < 0 ? '早期方案' : runName(pos), count: source.indexes.length }
@@ -352,6 +353,17 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     },
     combination(b) {
       return combination(at(b.page), b.picks).preview
+    },
+    repairDesign(b) {
+      const r = getRun(at(b.page), b.run)
+      work('正在修正设计偏差', async () => {
+        if (!site) await prepare()
+        say('正在修正设计偏差并核对结果')
+        const fixed = await repairDesign(r,designText(p),b.picks,stopped)
+        const plan = revision(r,[])
+        if (fixed.status === 'candidate' && (plan.sizes.length || plan.reading)) await recheck(fixed,plan)
+        return { fixed:fixed.id }
+      }, false)
     },
     combine(b) {
       const x = at(b.page)

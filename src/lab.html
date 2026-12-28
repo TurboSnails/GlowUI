@@ -518,7 +518,7 @@ function status() {
   if ($('extendTabs')) $('extendTabs').disabled=!!(pending || busy)
   for (const control of document.querySelectorAll('.read-options input,.read-options select,.reading .read-head button')) control.disabled=!!(pending || busy)
   put('status', busy ? busy + '…' : pending ? '正在处理…' : notice)
-  show('stop', busy && busy !== '正在停止' && /初稿|微调|还原|检查尺寸|检查阅读|检查原字号|检查大字|检查文字间距|正在比较|正在查找改|比较键盘路径/.test(busy))
+  show('stop', busy && busy !== '正在停止' && /初稿|微调|还原|修正设计偏差|检查尺寸|检查阅读|检查原字号|检查大字|检查文字间距|正在比较|正在查找改|比较键盘路径/.test(busy))
   show('retry', retry && !pending && !busy)
   show('retryCost', retry?.ai && !pending && !busy)
   $('bar').classList.toggle('bad', !busy && !pending && !!notice)
@@ -536,7 +536,7 @@ async function act(name, body = {}, done) {
   pending = true; notice = ''; retry = null; status()
   try {
     const input = typeof body === 'function' ? await body() : body
-    if (c?.design && (['design','tune'].includes(name) || name === 'retry' && c.runs.find(x => x.id === input.run)?.kind !== 'merge')) {
+    if (c?.design && (['design','tune','repairDesign'].includes(name) || name === 'retry' && c.runs.find(x => x.id === input.run)?.kind !== 'merge')) {
       if (caseDesign.dirty()) {
         $('caseDesign').open = true
         caseDesign.focus()
@@ -1662,7 +1662,10 @@ function results() {
   show('accepted',r.id === c.accepted)
   show('accept',r.id !== c.accepted && r.status === 'candidate' && ['design','rebuild'].includes(r.kind))
   $('findings').replaceChildren(...checks(r, () => shot('after').src, () => shot('before').src))
-  const audit = designAuditPanel(r, () => shot('after').src)
+  const originalRun = r.id
+  const audit = designAuditPanel(r, () => shot('after').src, picks =>
+    act('repairDesign', {run:originalRun,picks}, data => { auditPicks.delete(originalRun); made(data) }),
+    r.designSha !== c.design?.sha)
   if (audit) $('findings').append(audit)
   $('runReport').replaceChildren(saveChecks(r.id, r.changes.length > 0))
   $('runReading').replaceChildren(readingPanel(r.reading, r.id))

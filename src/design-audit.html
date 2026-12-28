@@ -10,11 +10,20 @@
 .design-audit .values{display:flex;gap:2px 14px;flex-wrap:wrap;grid-column:1;color:var(--muted)}
 .design-audit .values i{display:inline-block;width:13px;height:13px;vertical-align:-2px;border:1px solid var(--line);border-radius:3px;margin:0 4px 0 0}
 .design-audit details{margin-top:4px}
+.design-audit .target{display:flex;align-items:center;gap:7px;min-height:32px;cursor:pointer}
+.design-audit .target input{flex:none;accent-color:var(--accent);width:17px;height:17px;margin:0}
+.design-audit .sample:has(input:checked){background:var(--hover)}
+.design-audit .target-value{display:flex;flex-wrap:wrap;gap:6px;align-items:center;grid-column:1/-1}
+.design-audit .target-value select{font:inherit;min-height:36px;max-width:100%;padding:4px 8px}
+.design-audit .fix-actions{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;margin:8px 0}
+.design-audit .fix-actions .scope{margin:0}
+.design-audit .fix-result{margin:8px 0;font-weight:600}
 </style>
 <script>
 // 页面轮询、切换方案时保留用户展开的分组。每个运行的验收依据只取生成时的快照。
 const openedAudits = new Map()
-function designAuditPanel(run, picture) {
+const auditPicks = new Map()
+function designAuditPanel(run, picture, repair, stale = false, blocked = false) {
   const report = run?.designAudit
   if (!report) return null
   function section(key, heading, initial) {
@@ -23,12 +32,18 @@ function designAuditPanel(run, picture) {
     box.addEventListener('toggle', () => { if (box.isConnected) openedAudits.set(id,box.open) })
     return box
   }
+  const selected = auditPicks.get(run.id) ?? new Map()
+  if (repair) auditPicks.set(run.id,selected)
   const count = report.review + report.match + report.unknown
   const panel = section('summary', el('summary', {}, '设计规范验收',
     el('span', {className:report.review ? 'needs-check' : ''}, count ?
-      '待核对 ' + report.review + '　符合 ' + report.match + '　无法判断 ' + report.unknown : '需人工核对')), false)
+      '待核对 ' + report.review + '　符合 ' + report.match + '　无法判断 ' + report.unknown : '需人工核对')), !!run.designRepair)
   panel.className = 'design-audit'
   const note = text => el('p', {className:'scope'}, text)
+  if (run.designRepair) {
+    const {count,previous} = run.designRepair
+    panel.append(el('p',{className:'fix-result'},'已按所选值另存 ' + count + ' 处修正，复查待核对项 ' + previous + ' → ' + report.review + '。'))
+  }
   panel.append(note('按出稿时的规范 ' + (run.designSha || '').slice(0,8) + ' 核对当前屏。'))
   if (report.note) panel.append(note(report.note))
   if (!count) return panel
@@ -47,15 +62,65 @@ function designAuditPanel(run, picture) {
     if (!report[status]) continue
     const group = section(status, el('summary', {}, title + ' ' + report[status] + ' 项'), status === 'review')
     group.dataset.status = status
-    let shown = 0
+    const canPick = status === 'review' && repair && !stale
+    if (status === 'review' && stale) group.append(note('规范已更新。请在使用当前规范的方案上修正。'))
+    const action = el('button',{type:'button',className:'primary'},'修正并复查')
+    const hint = el('span',{role:'status',className:'scope'})
+    const update = () => {
+      let n = 0, missing = false
+      for (const [i,v] of selected) { n += report.rows[i].count; missing ||= !v }
+      hint.textContent = missing ? '请为已选偏差选择目标值' : n ? '已选 ' + n + ' 处，另存新方案，不用 AI' : '勾选要修正的偏差，另存新方案，不用 AI'
+      action.disabled = blocked || missing || !n
+    }
+    action.onclick = async () => {
+      action.disabled = true
+      const controls = group.querySelectorAll('.target input,.target-value select')
+      for (const control of controls) control.disabled = true
+      try { await repair([...selected].map(([index,value]) => ({index,value}))) }
+      finally {
+        if (action.isConnected) {
+          for (const control of controls) control.disabled = blocked
+          update()
+        }
+      }
+    }
+    let shown = 0, selectable = 0
     for (const row of report.rows.filter(x => x.status === status)) {
       shown += row.count
       const message = row.label + '，实测 ' + row.actual + '，规范 ' + row.expected
       const label = row.label + (row.count > 1 ? ' · ' + row.count + ' 处' : '') +
         (row.count > row.locations.length ? '（示例 ' + row.locations.length + ' 处）' : '')
-      group.append(el('div', {className:'sample'}, el('strong', {}, label),
+      const title = el('strong', {}, label)
+      const sample = el('div', {className:'sample'}, title,
         el('div', {className:'values'}, value('实测', row.actual), value('规范', row.expected)),
-        locateIssue({message, locations:row.locations}, picture)))
+        locateIssue({message, locations:row.locations}, picture))
+      if (canPick) {
+        const index = report.rows.indexOf(row)
+        const choices = row.choices ?? row.expected.split('、').filter(s => /^(?:#[0-9a-f]{6}|[\d.]+px|[1-9]00)$/i.test(s))
+        if (choices.length) {
+          selectable++
+          const box = el('input',{type:'checkbox',checked:selected.has(index),disabled:blocked,'aria-label':'修正' + message})
+          const field = el('label',{className:'target'},box)
+          title.replaceWith(field)
+          field.append(title)
+          const menu = el('select',{'aria-label':row.label + '的目标值',disabled:blocked},
+            el('option',{value:''},'请选择目标值'),choices.map(v=>el('option',{value:v},v)))
+          menu.value = selected.get(index) || (choices.length === 1 ? choices[0] : '')
+          const target = el('label',{className:'target-value',hidden:!box.checked},'修正为',menu)
+          if (choices.length > 1) sample.append(target)
+          box.onchange = menu.onchange = () => {
+            target.hidden = !box.checked
+            if (box.checked) selected.set(index,menu.value)
+            else selected.delete(index)
+            update()
+          }
+        } else sample.append(note('请手动调整此项'))
+      }
+      group.append(sample)
+    }
+    if (selectable) {
+      update()
+      group.append(el('div',{className:'fix-actions'},action,hint))
     }
     if (shown < report[status]) group.append(note('仅列最常见的 12 组，另有 ' + (report[status] - shown) + ' 项计入总数。'))
     panel.append(group)

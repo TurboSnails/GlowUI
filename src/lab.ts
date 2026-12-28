@@ -14,7 +14,7 @@ import { changelog, exportRun } from './export.ts'
 import { saveReport } from './report.ts'
 import { saveScript } from './freeze.ts'
 import { BOOST, DIRECTIONS, toCss } from './patch.ts'
-import { accept, design, fit, fitFix, merge, planFit, readingBatch, rebuild, repeatFit, snapshot, tune } from './pipeline.ts'
+import { accept, design, fit, fitFix, merge, planFit, readingBatch, rebuild, repairDesign, repeatFit, snapshot, tune } from './pipeline.ts'
 import { readingDir, readingFiles, readingEvidence, readingHistory, type ReadingReport } from './reading.ts'
 import { loadReview, serve as review } from './review.ts'
 import { comparisonChecklist } from './comparison-checklist.ts'
@@ -346,8 +346,8 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       brief: src.kind === 'brief' ? db.read(join(dir, src.path), () => readFileSync(join(dir, src.path), 'utf8')) : undefined,
       reference: src.kind === 'image' || src.kind === 'brief' && !!src.reference,
       runs: list.map((r, i) => ({
-        id: r.id, kind: r.kind, status: r.status, designSha: r.designSha, designAudit: r.designAudit, screen: r.screen ?? 1, parent: r.parent,
-        name: `方案 ${i + 1} · ` + (r.kind === 'design' ? r.direction || '初稿' : r.kind === 'rebuild' ? '还原' : r.kind === 'merge' ? '组合' : dirs.find((x) => x.id === r.direction)?.title ?? '微调') + (r.mode === 'html' ? r.generator === 'openui' ? ' · OpenUI' : ' · 整页重写' : ''),
+        id: r.id, kind: r.kind, status: r.status, designSha: r.designSha, designAudit: r.designAudit, designRepair: r.designRepair, screen: r.screen ?? 1, parent: r.parent,
+        name: `方案 ${i + 1} · ` + (r.designRepair ? '规范修正' : r.kind === 'design' ? r.direction || '初稿' : r.kind === 'rebuild' ? '还原' : r.kind === 'merge' ? '组合' : dirs.find((x) => x.id === r.direction)?.title ?? '微调') + (r.mode === 'html' ? r.generator === 'openui' ? ' · OpenUI' : ' · 整页重写' : ''),
         retry: r.status === 'failed' && (r.kind !== 'merge' || existsSync(retryFile(r))),
         before: r.status !== 'failed' && existsSync(db.safe(join(runDir(id, r.id), 'before.png'))),
         error: r.status === 'failed' ? message(r.error?.message ?? '没有得到结果，请点重试') : undefined, findings: findings(r.findings), fits: fits(id, r), ...reports(id,r.id), fitNote: db.data<string>(scanFile(id, r.id)),
@@ -477,6 +477,14 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       progress('正在整理比较结果')
       return {...describe(result),checklist:comparisonChecklist(result),recheck:result.recheck,visual:result.visual && visualReport(result,embed)}
     })),
+    repairDesign: (b: any) => work('正在修正设计偏差', async () => {
+      const c = db.get(b.id), r = db.run(c.id,b.run)
+      if (c.source.kind !== 'brief') return fail('请选择从需求设计的方案')
+      db.safe(join(caseDir(c.id),'baseline.html'))
+      const spec = checkDesign(c.id,r.designSha)
+      const fixed = await repairDesign(r,spec,b.picks,() => busy === '正在停止' || closed)
+      return { run:fixed.id }
+    }),
     accept: (b: any) => work('正在确认', async () => {
       const c = db.get(b.id), r = db.run(c.id, b.run)
       if (r.status !== 'candidate' || !(c.source.kind === 'brief' && r.kind === 'design' || c.source.kind === 'image' && r.kind === 'rebuild')) return fail('请选择通过检查的初稿或还原结果')

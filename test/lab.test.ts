@@ -24,6 +24,7 @@ process.stdin.on('data', d => input += d).on('end', () => {
     : text.includes('limit-original') ? '<!doctype html><html><body><label style="font-size:17px">备注<textarea id="limit-original" maxlength="6"></textarea></label></body></html>'
     : text.includes('看不到图片的测试') ? 'IMAGE_UNAVAILABLE' : title
     ? JSON.stringify({ changes: [{ ref: title, property: 'font-size', value: text.includes('放大标题') ? '20px' : '18px', reason: '突出标题' }] })
+    : text.includes('规范修正样例') ? '<!doctype html><html lang="zh"><title>订单</title><style>body{margin:0}p{font:14px/24px sans-serif;margin:0;padding:11px 8px;color:#333}p+p:not(:last-child){font-size:13px}</style><body><p data-design-typography="body">订单</p><p data-design-typography="amount">金额</p></body></html>'
     : text.includes('固定宽度样例') ? '<!doctype html><html lang="zh"><title>订单</title><body style="width:680px"><h1>订单</h1><style>button{width:44px;height:44px;margin:12px}button:focus-visible{outline:none}</style><button></button><button></button><footer style="margin-top:1300px"><button></button></footer></body></html>'
     : '<!doctype html><html><body><h1 style="font:16px/30px sans-serif">订单</h1></body></html>'
   console.log(JSON.stringify({ type:'result', result, usage:{} }))
@@ -306,6 +307,98 @@ test('网页导入设计规范、预览色值，未保存时阻止出稿并保�
       assert.match(await audit.textContent() ?? '', /仅有文字说明时请人工核对/)
       assert.deepEqual(errors, [])
     } finally { await page.close() }
+  })
+})
+
+const repairSpec = '---\nname: Orders\ntypography:\n  body:\n    fontSize: 16px\n  amount:\n    fontSize: 14px\nspacing:\n  base: 8px\n  extra: 12px\n---\n# 订单'
+test('勾选偏差修正初稿，保留同样式的其他角色、未选边距和旧方案，不调用 AI', async () => {
+  const {id} = await post('create',{...brief,design:repairSpec})
+  const {made:[run]} = await post('design',{id,agent:'claude',concepts:['规范修正样例']})
+  const count = calls().length, src = join(runDir(id,run),'candidate.html'), original = readFileSync(src,'utf8')
+  const rows = loadRun(id,run).designAudit!.rows
+  const size = rows.findIndex(x=>x.label==='body · 字号'), padding = rows.findIndex(x=>x.label==='内边距' && x.status==='review')
+  assert.ok(size>=0 && padding>=0)
+  const choice = {index:size,value:'16px'}
+  for (const picks of [[],[choice,choice],[{index:-1,value:'16px'}],[{index:size,value:'99px'}],[{index:size,value:'16px;display:none'}],[{index:padding}],[{index:rows.findIndex(x=>x.status==='match'),value:'8px'}]]) {
+    assert.equal((await send('repairDesign',{id,run,picks})).status,400)
+  }
+  await post('rules',{id,lock:'p:first-child'})
+  const repair = {id,run,picks:[choice,{index:padding,value:'12px'}]}
+  assert.match((await (await send('repairDesign',repair)).json() as any).error,/锁定/)
+  await post('rules',{id,lock:''})
+  const fixed = (await post('repairDesign',repair)).run, result = loadRun(id,fixed)
+  assert.equal(result.parent,run)
+  assert.equal(result.status,'candidate')
+  assert.equal(result.designAudit!.review,0)
+  assert.ok(result.designAudit!.rows.some(x=>x.label==='amount · 字号' && x.actual==='14px'))
+  assert.ok(result.designAudit!.rows.some(x=>x.label==='内边距' && x.actual==='8px'))
+  assert.ok(result.designAudit!.rows.some(x=>x.label==='内边距' && x.actual==='12px' && x.count===2))
+  assert.equal(readFileSync(src,'utf8'),original)
+  assert.ok(!existsSync(join(caseDir(id),'baseline.html')))
+  await post('accept',{id,run:fixed})
+  assert.equal(readFileSync(join(caseDir(id),'baseline.html'),'utf8'),readFileSync(join(runDir(id,fixed),'candidate.html'),'utf8'))
+  const partial = (await post('repairDesign',{id,run,picks:[choice]})).run
+  const left = loadRun(id,partial).designAudit!
+  assert.equal(left.review,2)
+  const again = (await post('repairDesign',{id,run:partial,picks:[{index:left.rows.findIndex(x=>x.status==='review'),value:'8px'}]})).run
+  assert.equal(loadRun(id,again).designAudit!.review,0)
+  assert.equal(loadRun(id,again).parent,partial)
+  writeFileSync(src,original.replace('color:#333','color:red'))
+  assert.match((await (await send('repairDesign',repair)).json() as any).error,/当前画面与方案截图不同/)
+  writeFileSync(src,original)
+  writeFileSync(join(caseDir(id),'DESIGN.md'),repairSpec+'\n已换版')
+  assert.match((await (await send('repairDesign',repair)).json() as any).error,/规范已更新/)
+  assert.equal(calls().length,count)
+})
+
+test('整页修正沿用重写前的基线和内容检查，不能把重写变为新初稿', async () => {
+  const {id} = await post('create',{...brief,design:repairSpec})
+  const body = {id,agent:'claude'}
+  const {made:[draft]} = await post('design',{...body,concepts:['规范修正样例']})
+  await post('accept',{id,run:draft})
+  const {made:[run]} = await post('tune',{...body,directions:['type'],mode:'html',notes:'规范修正样例'})
+  const parent = loadRun(id,run)
+  const index = parent.designAudit!.rows.findIndex(x=>x.label==='body · 字号')
+  const fixed = (await post('repairDesign',{id,run,picks:[{index,value:'16px'}]})).run
+  const result = loadRun(id,fixed)
+  assert.equal(result.mode,'html')
+  assert.equal(result.kind,'tune')
+  assert.equal(result.baselineSha,parent.baselineSha)
+  assert.ok(existsSync(join(runDir(id,fixed),'before.png')))
+  assert.equal(result.designAudit!.review,2)
+  assert.equal((await send('accept',{id,run:fixed})).status,400)
+})
+
+test('手机上勾选多组偏差，先选规范值，修正后直接查看复查结果', async () => {
+  const {withBrowser} = await import('../src/browser.ts')
+  const {id} = await post('create',{...brief,title:'手机规范修正',design:repairSpec})
+  await post('design',{id,agent:'claude',concepts:['规范修正样例']})
+  const count = calls().length
+  await withBrowser(async b=>{
+    const page = await b.newPage({viewport:{width:320,height:780},colorScheme:'dark'})
+    page.setDefaultTimeout(10000)
+    const errors:string[] = []
+    page.on('pageerror',e=>errors.push(e.message))
+    try {
+      await page.goto(s.url)
+      await page.getByRole('button',{name:/手机规范修正/}).click()
+      const panel = page.locator('.design-audit')
+      await panel.locator(':scope > summary').click()
+      const fix = panel.getByRole('button',{name:'修正并复查'})
+      assert.ok(await fix.isDisabled())
+      await panel.getByRole('checkbox',{name:/字号/}).press('Space')
+      assert.ok(await fix.isEnabled())
+      await panel.getByRole('checkbox',{name:/内边距/}).check()
+      assert.ok(await fix.isDisabled())
+      await panel.getByRole('combobox',{name:/内边距/}).selectOption('12px')
+      assert.match(await panel.innerText(),/已选 3 处/)
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+      await fix.press('Enter')
+      await panel.getByText(/复查待核对项 3 → 0/).waitFor()
+      assert.equal(await page.locator('#choices button').count(),2)
+      assert.equal(calls().length,count)
+      assert.deepEqual(errors,[])
+    } finally {await page.close()}
   })
 })
 
