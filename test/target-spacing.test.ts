@@ -117,7 +117,9 @@ test('密集控件只保留最拥挤的 50 对，仍统计全部风险并纳入�
       const before=await measure(page,'preview')
       await page.addStyleTag({content:'div{gap:5px}div:last-child{gap:0}'})
       const after=await measure(page,'preview')
-      const crowd=targetCrowding(before,after)!
+      const layouts=after.nodes.filter(n=>n.tag==='div' && n.gapFlow)
+      const hidden=gapKey(layouts.at(-2)!.selector,'column-gap'), visible=gapKey(layouts.at(-1)!.selector,'column-gap')
+      const crowd=targetCrowding(before,after,new Map([[hidden,0],[visible,1]]))!
       assert.match(crowd.message,/110 对控件.*最拥挤的 50 对/)
       assert.equal(crowd.pairs.length,50)
       assert.equal(crowd.findings.length,50)
@@ -125,6 +127,9 @@ test('密集控件只保留最拥挤的 50 对，仍统计全部风险并纳入�
       assert.match(crowd.pairs[0].detail,/18px/)
       assert.match(crowd.pairs[1].detail,/23px/)
       assert.ok(crowd.pairs[0].after[0].y>90)
+      assert.deepEqual(crowd.pairs[0].gap,{index:1,minimum:6})
+      assert.equal(crowd.gaps.get(hidden),6)
+      assert.ok(!crowd.pairs.some(p=>p.gap?.index===0))
       assert.doesNotMatch(JSON.stringify(crowd.pairs),/button|selector|path/)
     } finally {await page.close()}
   })

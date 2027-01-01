@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>自习室选座</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#f7f5ef; color:#26392f; font:16px/1.5 system-ui,sans-serif }
+  main { width:min(92%,360px); margin:auto; container-type:inline-size }
+  header { padding:6.75px }
+  h1 { margin:0; font-size:21px }
+  small { display:block; color:#526557 }
+  section { padding:12px; background:white; display:flex; align-items:center; justify-content:space-between }
+  section + section { margin-top:6.5px }
+  #days { display:grid; grid-auto-flow:column; gap:6.25px 8px }
+  #hours { display:flex; column-gap:8.5px }
+  #floors { display:flex; flex-direction:column; gap:9px 5.5px }
+  button { padding:0; border:0; border-radius:4px; color:white; background:#23634f;
+    display:grid; place-items:center; width:20px; height:20px }
+  svg { width:12px; height:12px; fill:none; stroke:currentColor; stroke-width:1.6; stroke-linecap:round }
+  @container (max-width:19em) {
+    #days button { width:16px; height:16px }
+    #hours button { width:15.5px; height:16px }
+    #floors button { width:15px; height:15px }
+    .fixed #days { width:40px; overflow:hidden }
+  }
+</style>
+<main>
+  <header><h1>自习室选座</h1><small>滨河图书馆</small></header>
+  <section>
+    <span>周日 · 上午<small>09:00 开始</small></span>
+    <div id="days">
+      <button aria-label="前一天"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M8 2 4 6 8 10"/></svg></button>
+      <button aria-label="后一天"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M4 2 8 6 4 10"/></svg></button>
+    </div>
+  </section>
+  <section>
+    <span>自习 2 小时<small>11:00 结束</small></span>
+    <div id="hours">
+      <button aria-label="减少时长"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M2 6H10"/></svg></button>
+      <button aria-label="增加时长"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M2 6H10 M6 2V10"/></svg></button>
+    </div>
+  </section>
+  <section>
+    <span>三层 · 静音区<small>剩余 8 席</small></span>
+    <div id="floors">
+      <button aria-label="上一层"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M2 8 6 4 10 8"/></svg></button>
+      <button aria-label="下一层"><svg aria-hidden="true" viewBox="0 0 12 12"><path d="M2 4 6 8 10 4"/></svg></button>
+    </div>
+  </section>
+</main>
+</html>

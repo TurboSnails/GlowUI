@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { PNG } from 'pngjs'
 
 const home = mkdtempSync(join(tmpdir(), 'glowui-lab-')), bin = join(home, 'bin'), log = join(home, 'calls.log')
+const studyRoom=readFileSync(new URL('./fixtures/study-room.html',import.meta.url),'utf8')
 process.env.GLOWUI_HOME = home
 process.env.PATH = bin
 mkdirSync(bin)
@@ -30,6 +31,8 @@ process.stdin.on('data', d => input += d).on('end', () => {
     : text.includes('寄存柜按钮样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/locker-size.html',import.meta.url),'utf8'))}
     : text.includes('票数按钮样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/ticket-quantities.html',import.meta.url),'utf8'))}
     : text.includes('练习室间距样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/booking-gap.html',import.meta.url),'utf8'))}
+    : text.includes('固定栏自习室') ? ${JSON.stringify(studyRoom.replace('<main>','<main class="fixed">'))}
+    : text.includes('弹性栏自习室') ? ${JSON.stringify(studyRoom)}
     : text.includes('固定宽度日期栏') ? ${JSON.stringify(readFileSync(new URL('./fixtures/booking-gap.html',import.meta.url),'utf8').replace('</style>','@media(max-width:350px){#days{width:40px;overflow:hidden}}@container(max-width:12em){#days{width:40px;overflow:hidden}}</style>'))}
     : text.includes('规范修正样例') ? '<!doctype html><html lang="zh"><title>订单</title><style>body{margin:0}p{font:14px/24px sans-serif;margin:0;padding:11px 8px;color:#333}p+p:not(:last-child){font-size:13px}</style><body><p data-design-typography="body">订单</p><p data-design-typography="amount">金额</p></body></html>'
     : text.includes('取件两项联动') ? '<!doctype html><html lang="zh"><title>取货</title><style>body{margin:0}button{display:flex;box-sizing:border-box;width:136px;padding:13px;border:0;border-radius:5px;color:white;background:#18345c}span{overflow:hidden;white-space:nowrap;font:17.25px/1.5 monospace}@media(max-width:350px){button{width:220px}}@media(width:360px){button{width:108px}}@media(prefers-color-scheme:dark){body{background:#121923}}</style><body><button id="pickup"><span>1234567890</span></button></body></html>'
@@ -4104,6 +4107,11 @@ test('规范数值试算按实测淘汰只适合主画面的间距，保留圆�
   const all=await numberTrial(body)
   assert.deepEqual(all.filter(x=>x.testing).map(x=>x.testing.value),['12px','8px'])
   assert.deepEqual(all.at(-1).dimensions,{tried:2,choices:[{index,value:'8px'}]})
+  const [skipped]=all.at(-1).rejected
+  assert.deepEqual(skipped.changes,[{index,value:'12px'}])
+  assert.equal(skipped.size,'320x740')
+  assert.match(skipped.reason,/文字.*裁切.*px/)
+  assert.equal(skipped.trial,undefined)
   // 在第一档开始实测后更换另一窗口的检查记录，不得返回旧条件下的推荐。
   const file=join(runDir(id,run),'fit','320x740','result.json'), record=readFileSync(file,'utf8')
   const response=await send('previewAll',body)
@@ -4130,6 +4138,7 @@ test('规范数值试算按实测淘汰只适合主画面的间距，保留圆�
     const stale=await numberTrial(body)
     assert.equal(stale.at(-1).complete,false)
     assert.equal(stale.at(-1).dimensions,undefined)
+    assert.equal(stale.at(-1).rejected,undefined)
     assert.ok(!stale.some(x=>x.testing))
   } finally {writeFileSync(path,png)}
   assert.equal((await state(id)).selected.runs.length,1)
@@ -4144,6 +4153,7 @@ test('规范数值试算排除解除裁切却使普通文字对比度不达标�
   const results=await numberTrial({id,run,picks:[{index,value:'25px'}],sizes:[]})
   assert.match(results[0].warnings.join(''),/裁切/)
   assert.deepEqual(results.at(-1).dimensions,{tried:1,choices:[]})
+  assert.match(results.at(-1).rejected[0].reason,/对比度最低.*低于 4\.5/)
   const smaller=await post('previewDesign',{id,run,picks:[{index,value:'22px'}]})
   assert.doesNotMatch(smaller.warnings.join(''),/裁切/)
   assert.match(smaller.warnings.join(''),/低于 4\.5/)
@@ -4619,6 +4629,12 @@ test('两项联动沿用稳定 ID，单改可通过主画面，深色大字必�
   const all=await numberTrial({id,run,picks,sizes:[size]})
   assert.equal(all.at(-1).complete,true)
   assert.deepEqual(all.at(-1).dimensions,{tried:2,choices:[],pairsTried:1,pair})
+  assert.equal(all.at(-1).rejected.length,2)
+  for (const failure of all.at(-1).rejected) {
+    assert.equal(failure.size,size)
+    assert.equal(failure.mode,'large')
+    assert.match(failure.reason,/裁切/)
+  }
   assert.equal(calls().length,count)
 })
 
@@ -5233,14 +5249,23 @@ test('练习室只在字号放大时出现两处间距风险，展示各轴估�
       assert.match(await batch.innerText(),/字号 200% · 2 对控件可能误触/)
       assert.match(await batch.innerText(),/排列间距（列）约需 8px，排列间距（行）约需 9px/)
       assert.equal(await trial.count(),1)
-      await batch.getByRole('button',{name:/查看 阅读/}).press('Enter')
+      const proof=batch.getByRole('button',{name:/列）原值 8px 的依据.*阅读 390×844.*字号 200%.*第 2 对/})
+      await proof.press('Enter')
       const picker=panel.getByRole('combobox',{name:'查看易误触的控件'})
       await picker.waitFor()
       assert.equal(await panel.getByRole('combobox',{name:'修正预览阅读模式'}).inputValue(),'large')
       const detail=panel.locator('.tap-picker [role=status]')
-      assert.match(await detail.innerText(),/中心相距 22px/)
-      await picker.press('2')
+      assert.equal(await picker.inputValue(),'1')
       assert.match(await detail.innerText(),/中心相距 23px/)
+      await panel.getByRole('button',{name:'返回间距建议'}).press('Enter')
+      assert.ok(await proof.evaluate(e=>document.activeElement===e))
+      await picker.press('1')
+      assert.match(await detail.innerText(),/中心相距 22px/)
+      assert.match(await panel.locator('.gap-selection').innerText(),/行） · 原值 9px · 第 1 对/)
+      await proof.press('Enter')
+      await picker.waitFor()
+      assert.match(await detail.innerText(),/中心相距 23px/)
+      assert.match(await panel.locator('.gap-selection').innerText(),/列） · 原值 8px · 第 2 对/)
       assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
       await trial.press('Enter')
       await batch.getByText(/已检查 2 组，未发现预览风险/).waitFor()
@@ -5264,10 +5289,21 @@ test('日期按钮拉开间距后被容器裁掉 4px，主画面和阅读模式�
   assert.match(preview.warnings.join(''),/1 个原本可见的控件被容器裁切/)
   assert.equal(preview.layoutRisk,true)
   assert.equal(preview.targetPairs,undefined)
-  const all=await numberTrial({id,run,picks:[{index,value:'7px'}],sizes:[]})
+  const current={id,run,picks:[{index,value:'7px'}]}
+  const all=await numberTrial({...current,sizes:[],capture:true})
   assert.deepEqual(all.at(-1).dimensions.choices,[])
   assert.equal(all.at(-1).deferred,undefined)
   assert.equal(all.at(-1).gapEstimates,undefined)
+  const {captures,rejected}=all.at(-1)
+  const failure=rejected.find((r:any)=>r.changes[0].value==='12px')
+  assert.match(failure.reason,/控件宽 16px，可见 12px/)
+  assert.equal(failure.size,'')
+  const proof={...current,snapshot:captures.token,trial:failure.trial}
+  const shown=await post('previewDesign',proof)
+  assert.equal(shown.png,preview.png)
+  assert.equal(shown.before,(await post('previewDesign',current)).png)
+  for (const change of [{trial:0},{trial:'1'},{trial:999},{picks:input.picks},{snapshot:true},{snapshot:undefined}])
+    assert.equal((await send('previewDesign',{...proof,...change})).status,400)
   await post('reading',{id,run,size:'320x740'})
   const {reading}=(await state(id)).selected.runs[0]
   const size='reading/320x740-light-p1/'+reading.checkedAt
@@ -5379,5 +5415,268 @@ test('暂缓一组时保留原值，键盘撤销恢复选择顺序，确认后�
       assert.deepEqual(errors,[])
       assert.equal(calls().length,count)
     } finally {await page.close()}
+  })
+})
+
+for (const fixed of [false,true]) test('自习室七组勾选，'+(fixed?'暂缓日期并试用另外两组':'联动三组')+'，窄屏复核再撤销',{timeout:95000},async()=>{
+  const {id}=await post('create',{...brief,title:'自习室选座',design:fixedBarSpec})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:[fixed?'固定栏自习室':'弹性栏自习室']})
+  const count=calls().length,rows=loadRun(id,run).designAudit!.rows
+  const actuals=['6.75px','5.5px','6.25px','6.5px','9px','8px','8.5px']
+  const picks=actuals.map(actual=>({index:rows.findIndex(r=>r.actual===actual),value:'7px'}))
+  await post('fit',{id,run,sizes:['320x740']})
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:840}})
+    page.setDefaultTimeout(55000)
+    const errors:string[]=[], requests:unknown[]=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    page.on('request',r=>{if (r.url().endsWith('/api/previewAll')) requests.push(r.postDataJSON().picks)})
+    try {
+      await page.goto(s.url)
+      await page.locator('#records [data-id="'+id+'"]').click()
+      const panel=page.locator('#findings .design-audit').first()
+      await panel.locator(':scope > summary').click()
+      const check=(actual:string)=>panel.getByRole('checkbox',{name:'实测 '+actual+'，'})
+      for (const actual of actuals) await check(actual).press('Space')
+      const batch=panel.locator('.preview-all')
+      await batch.getByRole('button',{name:'检查全部 2 个画面'}).press('Enter')
+      const trial=batch.getByRole('button',{name:fixed?/暂缓排列间距（列）（原值 8px），试用其余 6 组/:
+        /一起试用 3 组间距/})
+      await batch.getByText(/已检查 2 个画面，1 个需留意/).waitFor()
+      const report=await batch.innerText()
+      assert.ok(await trial.isVisible(),report)
+      assert.match(report,/3 对控件可能误触/)
+      const detail=batch.getByRole('table',{name:'排列间距试用明细'})
+      const lines=await detail.locator('tbody tr').evaluateAll(list=>list.map(tr=>Array.from(tr.children,c=>c.textContent)))
+      assert.deepEqual(lines,[['行 9px','9px','7px','12px'],...(fixed?[]:[['列 8px','8px','7px','12px']]),['列 8.5px','8.5px','7px','12px']])
+      if (fixed) assert.match(report,/保留原值 8px，1 处仍需核对/)
+      else assert.match(report,/组合试算 4 次。一起调整这 3 组间距/)
+      assert.deepEqual(requests,[picks])
+      const day=batch.getByRole('button',{name:/列）原值 8px 的依据.*320×740.*第 3 对/})
+      const hours=batch.getByRole('button',{name:/列）原值 8.5px 的依据.*320×740.*第 2 对/})
+      assert.equal(await batch.locator('.gap-source').count(),3)
+      await day.press('Enter')
+      const picker=panel.getByRole('combobox',{name:'查看易误触的控件'})
+      await picker.waitFor()
+      assert.equal(await picker.locator('option').count(),3)
+      assert.equal(await picker.inputValue(),'2')
+      const distance=panel.locator('.tap-picker [role=status]')
+      assert.match(await distance.innerText(),fixed?/相距 23.5px/:/相距 23px/)
+      const marker=panel.locator('.preview-frame').last().locator('.tap-marker').first()
+      const top=await marker.evaluate(el=>parseFloat((el as HTMLElement).style.top))
+      await panel.getByRole('button',{name:'返回间距建议'}).press('Enter')
+      assert.ok(await day.evaluate(e=>document.activeElement===e))
+      await hours.press('Enter')
+      await picker.waitFor()
+      assert.equal(await picker.inputValue(),'1')
+      assert.match(await distance.innerText(),/相距 22.5px/)
+      assert.ok(await marker.evaluate(el=>parseFloat((el as HTMLElement).style.top))>top)
+      assert.match(await panel.locator('.preview-head').innerText(),/本次检查截图/)
+      assert.deepEqual(requests,[picks])
+      assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      await trial.press('Enter')
+      await batch.getByText(/已检查 2 个画面，未发现预览风险/).waitFor()
+      await panel.getByAltText('修正预览截图').waitFor()
+      assert.equal(await picker.count(),0)
+      assert.equal(await check('8px').isChecked(),!fixed)
+      assert.equal(await panel.locator('.gap-source,.gap-back').count(),0)
+      const changed=picks.flatMap((p,i)=>i===5 && fixed?[]:[i<4?p:{...p,value:'12px'}])
+      assert.deepEqual(requests,[picks,changed])
+      const preview=await panel.getByAltText('修正预览截图').getAttribute('src')
+      assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      await panel.getByRole('button',{name:'撤销试用'}).press('Enter')
+      await picker.waitFor()
+      assert.ok(await check('8px').isChecked())
+      assert.deepEqual(await panel.locator('.target-value select').evaluateAll(list=>list.map(e=>(e as HTMLSelectElement).value)),picks.map(p=>p.value))
+      assert.deepEqual((await state(id)).selected.runs.map((r:any)=>r.id),[run])
+      const {run:saved}=await post('repairDesign',{id,run,picks:changed})
+      const audit=loadRun(id,saved).designAudit!
+      assert.equal(audit.review,fixed?1:0)
+      if (fixed) assert.equal(audit.rows.find(r=>r.status==='review')?.actual,'8px')
+      await post('fit',{id,run:saved,sizes:['320x740']})
+      const png=readFileSync(join(runDir(id,saved),'fit','320x740','after.png'))
+      assert.ok(preview==='data:image/png;base64,'+png.toString('base64'))
+      assert.deepEqual(errors,[])
+      assert.equal(calls().length,count)
+    } finally {await page.close()}
+  })
+})
+
+test('最大间距分别来自历史深色大字和窄屏，按本次截图定位，过期或缺图时不猜测位置',{timeout:95000},async()=>{
+  const {id}=await post('create',{...brief,title:'预约练习室',design:bookingSpec})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['练习室间距样例']})
+  const rows=loadRun(id,run).designAudit!.rows
+  const picks=['8px','9px'].map(actual=>({index:rows.findIndex(r=>r.actual===actual),value:'7px'}))
+  const [day,floor]=picks.map(p=>p.index)
+  const fit='320x740',count=calls().length
+  await post('fit',{id,run,sizes:[fit]})
+  await post('reading',{id,run,size:'390x844',dark:true})
+  await post('reading',{id,run,size:'390x844',dark:false})
+  const {reading,history}=(await state(id)).selected.runs[0]
+  const latest='reading/390x844-light-p1/'+reading.checkedAt
+  const older='reading/'+history[0].key+'/'+history[0].report.checkedAt
+  const body={id,run,picks,sizes:[fit,latest,older],capture:true}
+  const results=await numberTrial(body)
+  const {captures,gapEstimates}=results.at(-1)
+  assert.deepEqual(gapEstimates,[{index:day,minimum:10},{index:floor,minimum:9}])
+  assert.deepEqual(captures.gapLocations,[
+    {index:floor,size:fit,mode:'normal',pair:0},
+    {index:day,size:older,mode:'large',pair:0},
+  ])
+  assert.doesNotMatch(JSON.stringify(results),/前一天|琴房|days|floors|button|targetPairs/)
+  for (const {index,size,mode,pair} of captures.gapLocations) {
+    const image=await post('previewDesign',{id,run,picks,size,snapshot:captures.token,...(size===fit?{}:{mode})})
+    assert.equal(image.fromBatch,true)
+    assert.equal(image.targetPairs[pair].gap.index,index)
+    assert.match(image.targetPairs[pair].detail,index===day?/相距 21px/:/相距 22px/)
+    assert.doesNotMatch(JSON.stringify(image.targetPairs),/前一天|琴房|days|floors|button|selector|path/)
+  }
+  const file=join(runDir(id,run),'reading','history',history[0].key,'large.png')
+  const original=readFileSync(file)
+  try {
+    rmSync(file)
+    const expired=await send('previewDesign',{id,run,picks,size:older,mode:'large',snapshot:captures.token})
+    assert.equal(expired.status,400)
+    assert.match(await expired.text(),/截图已变化/)
+    const stale=(await numberTrial(body)).at(-1)
+    assert.equal(stale.complete,false)
+    assert.equal(stale.captures,undefined)
+    assert.equal(stale.gapEstimates,undefined)
+  } finally {writeFileSync(file,original)}
+  assert.equal(calls().length,count)
+})
+
+test('单项估算能定位唯一一对，截图被替换后撤回定位和试用入口',{timeout:55000},async()=>{
+  const {id}=await post('create',{...brief,title:'练习室预约',design:fixedBarSpec})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['练习室间距样例']})
+  const size='320x740'
+  await post('fit',{id,run,sizes:[size]})
+  const file=join(runDir(id,run),'fit',size,'after.png'), original=readFileSync(file)
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    page.setDefaultTimeout(18000)
+    try {
+      await page.goto(s.url)
+      await page.locator('#records [data-id="'+id+'"]').click()
+      const panel=page.locator('#findings .design-audit').first()
+      await panel.locator(':scope > summary').click()
+      const box=panel.getByRole('checkbox',{name:'实测 8px，'})
+      await box.press('Space')
+      const batch=panel.locator('.preview-all')
+      await batch.getByRole('button',{name:'检查全部 2 个画面'}).press('Enter')
+      const locate=batch.getByRole('button',{name:/列）原值 8px 的依据.*320×740.*第 1 对/})
+      await locate.press('Enter')
+      const back=panel.getByRole('button',{name:'返回间距建议'})
+      await back.waitFor()
+      assert.equal(await panel.locator('.tap-marker').count(),4)
+      assert.equal(await panel.locator('.tap-picker select').count(),0)
+      assert.match(await panel.locator('.gap-selection').innerText(),/原值 8px · 第 1 对/)
+      const trial=batch.getByRole('button',{name:/试用排列间距（列） 12px/})
+      assert.ok(await trial.isVisible())
+      await back.press('Enter')
+      writeFileSync(file,'changed')
+      await locate.press('Enter')
+      await panel.getByText(/无法预览，检查期间截图已变化/).waitFor()
+      assert.equal(await panel.locator('.gap-source,.gap-back,.gap-selection,.tap-marker').count(),0)
+      assert.equal(await trial.count(),0)
+      assert.ok(await box.isChecked())
+    } finally {writeFileSync(file,original);await page.close()}
+  })
+})
+
+test('未通过的列间距只在历史大字被裁切，按相同模式对照试算截图并核对记录是否过期',{timeout:60000},async()=>{
+  const {id,run,day}=await fixedBar(),count=calls().length
+  await post('reading',{id,run,size:'390x844'})
+  await post('reading',{id,run,size:'430x932',dark:true})
+  const {reading,history}=(await state(id)).selected.runs[0]
+  const size='reading/'+history[0].key+'/'+history[0].report.checkedAt
+  const sizes=['reading/430x932-dark-p1/'+reading.checkedAt,size]
+  const selected={id,run,picks:[day],size,mode:'large'}
+  const alternate={...selected,picks:[{...day,value:'12px'}]}
+  const before=await post('previewDesign',selected),after=await post('previewDesign',alternate)
+  const rows=await numberTrial({id,run,picks:[day],sizes,capture:true})
+  const {rejected,captures}=rows.at(-1)
+  assert.equal(rejected?.length,1,JSON.stringify(rows))
+  const [item]=rejected
+  assert.deepEqual(item.changes,alternate.picks)
+  assert.equal(item.size,size)
+  assert.equal(item.mode,'large')
+  assert.match(item.reason,/控件宽 16px，可见 12px/)
+  assert.doesNotMatch(JSON.stringify(item),/日期|前一天|days|button|html|selector|base64/i)
+  const proof={...selected,snapshot:captures.token,trial:item.trial}
+  const shown=await post('previewDesign',proof)
+  assert.ok(shown.before===before.png && shown.png===after.png)
+  assert.ok((await post('previewDesign',{...selected,snapshot:captures.token})).png===before.png)
+  assert.equal((await send('previewDesign',{...proof,mode:'normal'})).status,400)
+  assert.equal((await send('previewDesign',{...proof,size:sizes[0]})).status,400)
+  const file=join(runDir(id,run),'reading','history',history[0].key,'large.png'),png=readFileSync(file)
+  try {
+    writeFileSync(file,'changed')
+    const stale=await send('previewDesign',proof)
+    assert.equal(stale.status,400)
+    assert.match(await stale.text(),/截图已变化/)
+  } finally {writeFileSync(file,png)}
+  assert.deepEqual((await state(id)).selected.runs.map((r:any)=>r.id),[run])
+  assert.equal(calls().length,count)
+})
+
+test('只读对照当前 7px 与被裁切的 12px，退出时恢复焦点，截图变化后不可继续查看',{timeout:60000},async()=>{
+  const {id,run,day}=await fixedBar(),count=calls().length,size='320x740'
+  await post('fit',{id,run,sizes:[size]})
+  const current=await post('previewDesign',{id,run,size,picks:[day]})
+  const other=await post('previewDesign',{id,run,size,picks:[{...day,value:'12px'}]})
+  const path=join(runDir(id,run),'fit',size,'after.png'),original=readFileSync(path)
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:840}})
+    const errors:string[]=[],checks:unknown[]=[]
+    page.setDefaultTimeout(18000)
+    page.on('pageerror',e=>errors.push(e.message))
+    page.on('request',r=>{if (r.url().endsWith('/api/previewAll')) checks.push(r.postDataJSON().picks)})
+    try {
+      await page.goto(s.url)
+      await page.locator('#records [data-id="'+id+'"]').click()
+      const panel=page.locator('#findings .design-audit').first()
+      await panel.locator(':scope > summary').click()
+      const selected=panel.getByRole('checkbox',{name:'实测 8px，'})
+      await selected.press('Space')
+      const batch=panel.locator('.preview-all')
+      await batch.getByRole('button',{name:'检查全部 2 个画面'}).press('Enter')
+      const reasons=batch.locator('.rejected-trials')
+      const compare=reasons.getByRole('button',{name:/对照试算.*排列间距（列） 7px → 12px.*320×740 浅色/})
+      await compare.waitFor()
+      assert.match(await reasons.innerText(),/控件宽 16px，可见 12px/)
+      assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      await compare.press('Enter')
+      const dialog=page.locator('#proof')
+      await dialog.waitFor()
+      const slider=dialog.getByRole('slider',{name:/当前选择/})
+      assert.ok(await slider.evaluate(el=>el===document.activeElement))
+      assert.ok(await dialog.getByAltText('当前选择').getAttribute('src')==='data:image/png;base64,'+current.png)
+      assert.ok(await dialog.getByAltText('未通过的试算').getAttribute('src')==='data:image/png;base64,'+other.png)
+      await slider.press('End')
+      assert.equal(await slider.inputValue(),'100')
+      await slider.press('Home')
+      assert.equal(await slider.inputValue(),'0')
+      await slider.press('Escape')
+      await dialog.waitFor({state:'hidden'})
+      assert.ok(await compare.evaluate(el=>el===document.activeElement))
+      assert.ok(await selected.isChecked())
+      assert.equal(await panel.locator('.target-value select:visible').inputValue(),'7px')
+      assert.equal(await panel.getByRole('button',{name:'撤销试用'}).count(),0)
+      writeFileSync(path,'changed')
+      await compare.press('Enter')
+      await batch.getByText(/截图已变化/).waitFor()
+      assert.equal(await reasons.count(),0)
+      assert.equal(await panel.getByAltText('修正预览截图').count(),0)
+      assert.equal(await panel.getByRole('button',{name:'整屏对照'}).count(),0)
+      assert.ok(!await dialog.isVisible())
+      assert.deepEqual(checks,[[day]])
+      assert.deepEqual(errors,[])
+      assert.equal(calls().length,count)
+      assert.deepEqual((await state(id)).selected.runs.map((r:any)=>r.id),[run])
+    } finally {writeFileSync(path,original);await page.close()}
   })
 })

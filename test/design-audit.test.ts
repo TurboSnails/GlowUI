@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { withBrowser } from '../src/browser.ts'
-import { designPatch, designPicks, gapMinimums, inkTrial, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
+import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
 import { mergeChanges, toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
 import { auditDesign, type AuditTargets } from '../src/design-audit.ts'
@@ -598,6 +598,9 @@ test('风险控件排在勾选列表末尾时，优先试算这两组且不更�
   assert.equal(groups[0][0].index,0)
 })
 
+const permutations=<T>(items:T[]):T[][]=>items.length?
+  items.flatMap(t=>permutations(items.filter(x=>x!==t)).map(rest=>[t,...rest])):[[]]
+
 test('购票页实测 16 种样式，五组偏差的 120 种勾选顺序都能试到唯一通过的搭配',async()=>{
   const html=readFileSync(new URL('./fixtures/ticket-quantities.html',import.meta.url),'utf8')
   const spec='---\nname: Tickets\nspacing:\n  thin: 2px\n  wide: 8px\n---\n# Tickets'
@@ -623,8 +626,6 @@ test('购票页实测 16 种样式，五组偏差的 120 种勾选顺序都能�
         if (!result.warnings.length) valid.add(key(plan))
       }
       assert.equal(valid.size,1)
-      const permutations=<T>(items:T[]):T[][]=>items.length?
-        items.flatMap(t=>permutations(items.filter(x=>x!==t)).map(rest=>[t,...rest])):[[]]
       const orders=permutations(numbers)
       assert.equal(orders.length,120)
       for (const order of orders) {
@@ -678,4 +679,104 @@ test('暂缓时核对截图六处示例之外的偏差，拒绝转移到新位�
       assert.equal(preservesReviews(original.hits,retained.hits,held),true)
     } finally {await page.close()}
   })
+})
+
+test('自习室有三处拥挤，实测两种日期栏各 27 种搭配，七组选择的顺序不影响可用建议',async()=>{
+  const source=readFileSync(new URL('./fixtures/study-room.html',import.meta.url),'utf8')
+  const spec='---\nname: Study\nspacing:\n  slim: 7px\n  wide: 12px\n---\n# Study'
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:740}})
+    try {
+      for (const fixed of [false,true]) {
+        const html=fixed?source.replace('<main>','<main class="fixed">'):source
+        await page.setContent(html)
+        const m=await measure(page,'preview'), report=auditDesign(spec,m)
+        const group=(px:number)=>({index:report.rows.findIndex(r=>r.actual===px+'px'),value:'7px'})
+        const rest=[6.75,5.5,6.25,6.5].map(group), risks=[9,8,8.5].map(group)
+        const original=[...rest,...risks], patch=designPatch(spec,m,[],report,original)
+        const gaps=new Map<string,number>(), crowded=new Set<string>()
+        const valid=new Set<string>()
+        const key=(items:typeof original)=>items.map(x=>x.index+'='+x.value).sort().join(',')
+        // 每组有保留原值、7px、12px 三种情况。先独立测出哪些能通过，再检查有限次试算的结果。
+        for (let n=0;n<27;n++) {
+          const picks=rest.concat(risks.flatMap((p,i)=>{
+            const value=[7,12,0][Math.floor(n/3**i)%3]
+            return value?[{...p,value:value+'px'}]:[]
+          }))
+          const change=designPatch(spec,m,[],report,picks)
+          await page.setContent(html)
+          await page.addStyleTag({content:toCss(change.changes,true)})
+          const next=await measure(page,'preview')
+          const outcome=previewFeedback(m,next,next,change,undefined,'',false,n===0?{crowded,gaps}:{})
+          if (!outcome.warnings.length) valid.add(key(picks))
+        }
+        assert.equal(valid.size,fixed?4:8)
+        const minimums=gapMinimums(patch.gapTargets,gaps)
+        assert.equal(minimums.size,3)
+        if (fixed) {
+          // 不勾选时长，只留下四组无关项和两个风险项。六次试算不能全花在逐项取消上。
+          const [floor,day,hours]=risks
+          for (const last of [[floor,day],[day,floor]]) {
+            const six=designPatch(spec,m,[],report,rest.concat(last))
+            const plans=deferralPlans(six,crowded,gapMinimums(six.gapTargets,gaps))
+            assert.equal(plans.length,6)
+            assert.ok(plans.every(p=>p.index!==hours.index && !p.changes.some(x=>x.index===hours.index)))
+            const plan=plans.find(p=>p.index===day.index && p.changes.length)
+            assert.deepEqual(plan?.changes,[{index:floor.index,value:'12px'}])
+            assert.ok(valid.has(key(rest.concat(plan!.changes))))
+          }
+        }
+        const passes=(changes:typeof original,held?:number)=>valid.has(key(original
+          .filter(p=>p.index!==held).map(p=>changes.find(q=>q.index===p.index) ?? p)))
+        const expected=risks.filter(p=>!fixed || p.index!==risks[1].index).map(p=>({...p,value:'12px'}))
+        // 复用浏览器测出的结果，按勾选顺序重排候选和目标映射。
+        const orders=permutations(patch.numbers)
+        assert.equal(orders.length,5040)
+        for (const numbers of orders) {
+          const numberTargets=new Map(numbers.map(([p])=>[p.index,patch.numberTargets.get(p.index)!]))
+          let singles=0,combinations=0
+          const result=await tryDimensions(numbers,async changes=>{
+            if (changes.length===1) singles++
+            else combinations++
+            return passes(changes)
+          },numberTargets,crowded,minimums)
+          assert.ok(singles<=6 && combinations<=6)
+          assert.equal(result.choices.length,0)
+          assert.equal(result.pair,undefined)
+          if (!fixed) {
+            assert.equal(key(result.bundle ?? []),key(expected))
+            continue
+          }
+          assert.equal(result.bundle,undefined)
+          const plans=deferralPlans({...patch,numbers,numberTargets},crowded,minimums)
+          assert.ok(plans.length<=6)
+          const plan=plans.find(p=>passes(p.changes,p.index))
+          assert.equal(plan?.index,risks[1].index)
+          assert.equal(key(plan!.changes),key(expected))
+        }
+      }
+    } finally {await page.close()}
+  })
+})
+
+test('三组间距优先保留能通过的两项，整体试算未通过时仍继续验证其他搭配',async()=>{
+  const groups=[0,1,2,3].map(index=>[{index,value:'12px'}])
+  const minimums=new Map([[0,8],[1,9],[2,10],[3,13]])
+  const run=(accept:string,steps:string[])=>tryDimensions(groups,async (picks,step,limit)=>{
+    if (picks.length===1) return false
+    const key=picks.map(p=>p.index).join('')
+    steps.push(key)
+    assert.equal(step,steps.length)
+    assert.equal(limit,6)
+    return key===accept
+  },new Map(),new Set(),minimums)
+  const early:string[]=[]
+  assert.deepEqual((await run('02',early)).pair,[groups[0][0],groups[2][0]])
+  assert.deepEqual(early,['01','02'])
+  const later:string[]=[]
+  const result=await run('03',later)
+  assert.deepEqual(later,['01','02','12','012','03'])
+  assert.deepEqual(result.pair,[groups[0][0],groups[3][0]])
+  assert.equal(result.bundle,undefined)
+  assert.equal(result.bundlesTried,1)
 })

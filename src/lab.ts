@@ -500,7 +500,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     previewDesign: async (b: any) => {
       if (closed || busy) return fail('正在处理，请稍等')
       const {r,spec} = repairSource(b)
-      try { return await previewDesign(r,spec,b.picks,()=>closed || !!busy,b.size,b.mode,snapshots,b.snapshot) }
+      try { return await previewDesign(r,spec,b.picks,()=>closed || !!busy,b.size,b.mode,snapshots,b.snapshot,b.trial) }
       catch (e) { return fail(message((e as Error).message)) }
     },
     repairDesign: (b: any) => work('正在修正设计偏差', async () => {

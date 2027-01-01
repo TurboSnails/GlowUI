@@ -1462,13 +1462,22 @@ test('项目两项联动保留原方案的背景补丁和稳定 ID，组合试�
   const pad=rows.findIndex(r=>r.label==='内边距（左）' && r.actual==='28px')
   const picks=[{index:size,value:'18px'},{index:pad,value:'32px'}]
   const base={page:0,run:source.id}
-  const res=await post(s.url,'previewAll',{...base,picks,sizes:[]})
+  const res=await post(s.url,'previewAll',{...base,picks,sizes:[],capture:true})
   const text=await res.text()
   assert.equal(res.status,200,text)
   assert.doesNotMatch(text,/1234567890|#pickup|selector|<html/)
   const results=text.trim().split('\n').map(line=>JSON.parse(line))
   const pair=[{index:size,value:'16px'},{index:pad,value:'20px'}]
   assert.deepEqual(results.at(-1).dimensions?.pair,pair,text)
+  const {rejected,captures}=results.at(-1)
+  assert.equal(rejected.length,2)
+  assert.deepEqual(rejected.map((x:any)=>x.changes),pair.map(p=>[p]))
+  const proof=await post(s.url,'previewDesign',{...base,picks,snapshot:captures.token,trial:rejected[0].trial})
+  assert.equal(proof.status,200)
+  const compared=await proof.json() as any
+  assert.ok(compared.fromBatch && compared.before!==compared.png)
+  const single=await post(s.url,'previewDesign',{...base,picks:[pair[0],picks[1]]})
+  assert.ok((await single.json() as any).png===compared.png)
   const preview=await post(s.url,'previewDesign',{...base,picks:pair})
   assert.equal(preview.status,200)
   const {png,warnings}=await preview.json() as any

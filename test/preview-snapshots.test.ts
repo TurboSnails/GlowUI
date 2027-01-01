@@ -72,3 +72,48 @@ test('停止或新一轮检查后，迟到的旧结果不能发布或清掉当�
   cache.clear()
   assert.throws(()=>cache.read(token,'b','normal','b'),/过期/)
 })
+
+test('仅为缓存中达到全局间距估算值的控件对提供位置，保留主题、阅读模式和最先出现的并列项',()=>{
+  const cache=new PreviewSnapshots(),batch=cache.beginBatch()
+  const pair=(index:number,minimum:number)=>({before:[],after:[],detail:'',gap:{index,minimum}})
+  const shot=(...targetPairs:ReturnType<typeof pair>[])=>({...frame,targetPairs})
+  const size='theme/reading/320x740-dark-p1/123'
+  batch.capture('',{normal:shot(pair(1,8.0001),pair(0,8))},details)
+  batch.capture(size,{normal:frame,large:shot(pair(0,8),pair(1,8.0002),pair(2,7)),spacing:shot(pair(1,8.0002))},details)
+  batch.capture('dark',{normal:{...shot(pair(2,9)),png:Buffer.alloc(17*1024*1024)}},details)
+  const saved=batch.finish('draft',new Map(),new Map([[0,8],[1,8.0002],[2,9],[3,10]]))!
+  assert.deepEqual(saved.gapLocations,[
+    {index:0,size:'',mode:'normal',pair:1},
+    {index:1,size,mode:'large',pair:1},
+  ])
+  for (const {index,size,mode,pair} of saved.gapLocations!) {
+    const source=cache.read(saved.token,'draft',mode,size)
+    assert.equal(source?.targetPairs?.[pair].gap?.index,index)
+  }
+  cache.clear()
+})
+
+test('未通过档只用批次剩余空间，对照当前选择，不能串尺寸、模式、提交内容或批次',t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const cache=new PreviewSnapshots(),batch=cache.beginBatch()
+  batch.capture('a',frames,details)
+  batch.capture('b',frames,details)
+  const image=Buffer.from('other')
+  assert.equal(batch.captureTrial('a','large',Buffer.alloc(16*1024*1024)),undefined)
+  assert.equal(batch.captureTrial('missing','large',image),undefined)
+  const trial=batch.captureTrial('a','large',image)
+  assert.equal(typeof trial,'number')
+  const {token,sizes}=batch.finish('key',new Map())!
+  assert.deepEqual(sizes,['a','b'])
+  const proof=cache.read(token,'key','large','a',trial)!
+  assert.equal(proof.before,frames.large.png.toString('base64'))
+  assert.equal(proof.png,image.toString('base64'))
+  assert.equal(cache.read(token,'key','large','a')!.png,proof.before)
+  assert.equal(batch.captureTrial('a','large',image),undefined)
+  assert.throws(()=>cache.read(token,'key','normal','a',trial),/试算/)
+  assert.throws(()=>cache.read(token,'key','large','b',trial),/试算/)
+  assert.throws(()=>cache.read(token,'key','large','a',-1),/试算/)
+  assert.throws(()=>cache.read(token,'changed','large','a',trial),/已变化/)
+  t.mock.timers.tick(90_000)
+  assert.throws(()=>cache.read(token,'key','large','a',trial),/已过期/)
+})

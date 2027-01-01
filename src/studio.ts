@@ -500,7 +500,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         site = await openSite()
         pointTo(p,site.url)
       }
-      return previewDesign(r,designText(p),b.picks,()=>closing || !!busy,b.size,b.mode,snapshots,b.snapshot)
+      return previewDesign(r,designText(p),b.picks,()=>closing || !!busy,b.size,b.mode,snapshots,b.snapshot,b.trial)
     },
     repairDesign(b) {
       const r = getRun(at(b.page), b.run)

@@ -183,20 +183,32 @@ function rankDimensions(groups:DesignPick[][],targets:Map<number,Set<string>>,cr
     })
   }
   if (priority.size) groups=groups.slice().sort((a,b)=>Number(priority.has(b[0].index))-Number(priority.has(a[0].index)))
-  return {groups,priority}
+  // 仅组合实测有缺口、且存在能补足该缺口的规范档位。其他组选值不变。
+  const gaps=groups.map(group=>group[0]).filter(p=>{
+    const minimum=minimums.get(p.index)
+    return minimum!==undefined && parseFloat(p.value)>=minimum
+  })
+  return {groups,priority,gaps}
 }
 
-// 完整方案没有通过才试暂缓一组。先不动其余选项，再尝试同时替换另一组的首选档。
+// 完整方案没有通过才试暂缓一组。为其余拥挤位置的联动方案预留名额。
 export function deferralPlans(patch:ReturnType<typeof designPatch>,crowded:Set<string>,minimums:Map<number,number>) {
   if (patch.summary.groups<2) return []
-  const {groups,priority}=rankDimensions(patch.numbers,patch.numberTargets,crowded,minimums)
+  const {groups,priority,gaps}=rankDimensions(patch.numbers,patch.numberTargets,crowded,minimums)
   const rank=(index:number)=>Number(priority.has(index) || minimums.has(index))
   const indexes=[...patch.numberTargets.keys()].sort((a,b)=>rank(b)-rank(a) ||
     patch.numberTargets.get(a)!.size-patch.numberTargets.get(b)!.size)
-  const plans:{index:number;changes:DesignPick[]}[]=indexes.slice(0,trialLimit).map(index=>({index,changes:[]}))
+  const affected=indexes.filter(i=>minimums.has(i))
+  const joint=affected.flatMap(index=>{
+    const changes=gaps.filter(p=>p.index!==index)
+    return changes.length===affected.length-1 && changes.length?[{index,changes}]:[]
+  }).slice(0,trialLimit)
+  const plans:{index:number;changes:DesignPick[]}[]=indexes.slice(0,trialLimit-joint.length).map(index=>({index,changes:[]}))
+  plans.splice(Math.min(affected.length,plans.length),0,...joint)
   for (const index of indexes) for (const [pick] of groups) {
     if (plans.length===trialLimit) return plans
-    if (index!==pick.index) plans.push({index,changes:[pick]})
+    if (index!==pick.index && !joint.some(p=>p.index===index && p.changes.length===1 && p.changes[0]===pick))
+      plans.push({index,changes:[pick]})
   }
   return plans
 }
@@ -219,10 +231,16 @@ export function preservesReviews(before:AuditTargets,after:AuditTargets,held?:Se
   return true
 }
 
-// 每轮每组试一档。只有单项没有通过时才继续试两项，找到一组后即停。
+type DimensionTrials={
+  tried:number; choices:DesignPick[]
+  pairsTried?:number; pair?:DesignPick[]
+  bundlesTried?:number; bundle?:DesignPick[]
+}
+
+// 单项未通过时优先尝试两项。若多组间距同时不足，在同一试算预算内留一次整体复核。
 export async function tryDimensions(input:DesignPick[][], test:(picks:DesignPick[],step:number,limit:number)=>Promise<boolean>,
-  targets=new Map<number,Set<string>>(),crowded=new Set<string>(),minimums=new Map<number,number>()) {
-  const {groups,priority}=rankDimensions(input,targets,crowded,minimums)
+  targets=new Map<number,Set<string>>(),crowded=new Set<string>(),minimums=new Map<number,number>()):Promise<DimensionTrials> {
+  const {groups,priority,gaps}=rankDimensions(input,targets,crowded,minimums)
   const limit=Math.min(trialLimit,groups.reduce((sum,group)=>sum+group.length,0))
   const choices:DesignPick[]=[]
   let tried=0
@@ -238,12 +256,23 @@ export async function tryDimensions(input:DesignPick[][], test:(picks:DesignPick
     if (!pending) break
   }
   if (choices.length || groups.length<2) return {tried,choices}
-  const pairs=dimensionPairs(groups,targets,priority)
-  let pairsTried=0
-  for (const pair of pairs) {
-    if (await test(pair,++pairsTried,pairs.length)) return {tried,choices,pairsTried,pair}
+  const plans=dimensionPairs(groups,targets,priority)
+  if (gaps.length>2) {
+    // 先试能满足估算的两项组合，再整组重放，最后才轮到无关项和其他档位。
+    const other=plans.findIndex(pair=>!pair.every(p=>gaps.includes(p)))
+    plans.splice(Math.min(other<0?plans.length:other,trialLimit-1),0,gaps)
+    if (plans.length>trialLimit) plans.pop()
   }
-  return {tried,choices,pairsTried}
+  const result:DimensionTrials & {pairsTried:number}={tried,choices,pairsTried:0}
+  for (const [i,plan] of plans.entries()) {
+    if (plan.length>2) result.bundlesTried=1
+    else result.pairsTried++
+    if (!await test(plan,i+1,plans.length)) continue
+    if (plan.length>2) result.bundle=plan
+    else result.pair=plan
+    break
+  }
+  return result
 }
 
 function applied(node:Node,change:ResolvedChange,dark?:boolean) {
@@ -460,7 +489,7 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
   const prior=warnings.length
   const clipped=clippedTargets(from,next)
   if (clipped) warnings.push((readingRisks?'原字号 · ':'')+clipped.message)
-  const crowd=targetCrowding(from,next)
+  const crowd=targetCrowding(from,next,gaps?patch.gapTargets:undefined)
   if (crowd) {
     warnings.push((readingRisks?'原字号 · ':'')+crowd.message)
     if (crowded) for (const selector of crowd.selectors) crowded.add(selector)

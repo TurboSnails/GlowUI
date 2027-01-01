@@ -20,8 +20,8 @@ function clearance(a:Box,b:Box) {
     {margin:edge-12,distance:edge,limit:12}
 }
 
-export type TargetPair = {before:Rect[];after:Rect[];detail:string}
-type Risk = {a:Box;b:Box;gap:ReturnType<typeof clearance>}
+export type TargetPair = {before:Rect[];after:Rect[];detail:string;gap?:{index:number;minimum:number}}
+type Risk = {a:Box;b:Box;gap:ReturnType<typeof clearance>;hint?:TargetPair['gap']}
 const bySeverity=(x:Risk,y:Risk)=>x.gap.margin-y.gap.margin ||
   Math.min(x.a.y,x.b.y)-Math.min(y.a.y,y.b.y) || x.a.x-y.a.x
 const displayLimit=50
@@ -33,9 +33,15 @@ export function clippedTargets(before:Measurement,after:Measurement):Finding | u
   const visible=new Set(before.nodes.flatMap(n=>n.tapBox?[n.tapBox.path]:[]))
   const affected=clipped.filter(n=>visible.has(n.clippedTapPath!))
   if (!affected.length) return
+  const {rect,shownRect}=affected[0]
+  let detail=''
+  if (affected.length===1 && shownRect) {
+    if (rect.w-shownRect.w>0.5) detail='控件宽 '+rect.w+'px，可见 '+shownRect.w+'px。'
+    else if (rect.h-shownRect.h>0.5) detail='控件高 '+rect.h+'px，可见 '+shownRect.h+'px。'
+  }
   return {
     rule:'pointer-clipped',level:'warn',
-    message:affected.length+' 个原本可见的控件被容器裁切，请检查间距和容器尺寸。',
+    message:affected.length+' 个原本可见的控件被容器裁切。'+detail+'请检查间距和容器尺寸。',
     locations:affected.slice(0,6).map(n=>({...issueLocation(after,n,n.shownRect ?? n.rect),path:n.clippedTapPath!}))
   }
 }
@@ -47,7 +53,7 @@ export function mergeGapHints(into:GapHints,from:GapHints) {
   for (const [key,value] of from) into.set(key,Math.max(value,into.get(key) ?? 0))
 }
 
-function gapHint(a:Box,b:Box,shortfall:number,layouts:Map<string,Node>,hints:GapHints) {
+function gapHint(a:Box,b:Box,shortfall:number,layouts:Map<string,Node>,hints:GapHints,targets?:ReadonlyMap<string,number>) {
   // 只有一条轴分离时才推测方向。斜对角和重叠的控件仍告警，不推算间距。
   const horizontal=a.x+a.w<=b.x || b.x+b.w<=a.x
   const vertical=a.y+a.h<=b.y || b.y+b.h<=a.y
@@ -67,11 +73,12 @@ function gapHint(a:Box,b:Box,shortfall:number,layouts:Map<string,Node>,hints:Gap
     // 按控件大小不变、间距增加多少就分开多少估算。换行、轨道伸缩等由重放验证。
     const minimum=parseFloat(current)+shortfall
     hints.set(key,Math.max(minimum,hints.get(key) ?? 0))
-    return
+    const index=targets?.get(key)
+    return index===undefined?undefined:{index,minimum}
   }
 }
 
-export function targetCrowding(before:Measurement,after:Measurement) {
+export function targetCrowding(before:Measurement,after:Measurement,targetsByGap?:ReadonlyMap<string,number>) {
   const boxes=(m:Measurement)=>m.nodes.flatMap(n=>n.tapBox?[n.tapBox]:[])
   const targets=boxes(after)
   if (!targets.some(small)) return
@@ -91,9 +98,9 @@ export function targetCrowding(before:Measurement,after:Measurement) {
       const oldA=original.get(a.path),oldB=original.get(b.path)
       if (oldA && oldB && gap.margin>=clearance(oldA,oldB).margin) continue
       paths.add(a.path).add(b.path)
-      if (layouts.size) gapHint(a,b,-gap.margin,layouts,gaps)
+      const hint=layouts.size?gapHint(a,b,-gap.margin,layouts,gaps,targetsByGap):undefined
       count++
-      risks.push({a,b,gap})
+      risks.push({a,b,gap,hint})
       // 密集网格可能产生大量相邻组合。只限制展示与另存，不截断计数和试算依据。
       if (risks.length===displayLimit*2) risks.sort(bySeverity).splice(displayLimit)
     }
@@ -103,14 +110,14 @@ export function targetCrowding(before:Measurement,after:Measurement) {
   const percent=(m:Measurement,{x,y,w,h}:Box)=>({x:100*x/m.width,y:100*y/m.height,w:100*w/m.width,h:100*h/m.height})
   const findings:Finding[]=[], pairs:TargetPair[]=[]
   const limit=count>displayLimit?'仅列出最拥挤的 '+displayLimit+' 对。':''
-  for (const {a,b,gap} of risks.sort(bySeverity).slice(0,displayLimit)) {
+  for (const {a,b,gap,hint} of risks.sort(bySeverity).slice(0,displayLimit)) {
     const px=Math.floor(gap.distance*100)/100+'px'
     const detail=(gap.limit===24?'两个小控件中心相距 ':'小控件中心距相邻控件边缘 ')+px+'，不足 '+gap.limit+'px'
     const oldA=original.get(a.path),oldB=original.get(b.path)
-    // 预览仅传百分比和距离。原图找不齐同一对时，不用新图位置猜测原位置。
+    // 仅关联规范行号和数值，不传控件标识。原图找不齐同一对时，不用新图位置猜测原位置。
     const pair={
       before:oldA && oldB ? [percent(before,oldA),percent(before,oldB)] : [],
-      after:[percent(after,a),percent(after,b)],detail
+      after:[percent(after,a),percent(after,b)],detail,...(hint?{gap:hint}:{})
     }
     pairs.push(pair)
     const prefix=count===1?'':'第 '+pairs.length+' / '+count+' 对 · '
