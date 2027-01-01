@@ -27,6 +27,8 @@
 #mix .mix-warning{color:var(--bad)}
 #mix .mix-conflict{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
 #mix .mix-conflict button{max-width:100%;text-align:left;overflow-wrap:anywhere}
+#mix .ink-controls{display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px}
+#mix .ink-controls label{display:flex;align-items:center;gap:6px;font-size:13px;cursor:pointer;padding:4px 0}
 #mix .mix-coverage{display:flex;flex-wrap:wrap;align-items:center;gap:4px 10px;margin-top:6px}
 #mix .mix-coverage button{font-size:13px;padding:4px 10px}
 #mix .mix-risk{color:var(--accent)}
@@ -82,12 +84,44 @@
 #mixInk .palette :is(td,th):last-child{background:color-mix(in srgb,var(--ok) 8%,transparent)}
 #mixInk .palette thead th:last-child{color:var(--ok)}
 #mixInk .palette th:first-child{width:26%}
+#mixInk fieldset{min-width:0;border:0;margin:10px 0;padding:0;font-size:13px}
+#mixInk legend{padding:0;font-weight:600}
+#mixInk fieldset label{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;margin-top:5px;padding:6px 9px;border:1px solid var(--line);border-radius:6px;cursor:pointer}
+#mixInk fieldset label:hover{background:var(--hover)}
+#mixInk fieldset label:has(:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--panel))}
+#mixInk fieldset label:has(:focus-visible){outline:2px solid var(--accent);outline-offset:1px}
+#mixInk input{accent-color:var(--accent);margin:0;width:16px;height:16px}
+#mixInk fieldset strong{font-variant-numeric:tabular-nums;color:var(--ok)}
+#mixInk fieldset label .sw{width:18px;height:18px;vertical-align:-4px;margin-right:6px;border-radius:4px}
 #mixInk details{margin:8px 0;border:1px solid var(--line);border-radius:6px;font-size:13px}
 #mixInk summary{padding:8px 10px;font-weight:600;cursor:pointer}
 #mixInk summary:hover{background:var(--hover)}
 #mixInk summary:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 #mixInk details ol{margin:0;padding:0 12px 10px 32px;font-variant-numeric:tabular-nums}
 #mixInk details li+li{margin-top:8px}
+#mixInk .ink-open{font-size:12px;min-height:28px;padding:2px 7px;margin-top:3px}
+#inkPhotos{width:var(--photo-width,780px);overflow-wrap:anywhere}
+#inkPhotos header{display:flex;gap:8px;align-items:center;position:sticky;top:0;background:var(--panel);padding:12px 16px;border-bottom:1px solid var(--line)}
+#inkPhotos h3{font-size:17px;flex:1;margin:0}
+#inkPhotos section{padding:12px 16px 16px}
+#inkPhotos .ink-sites{display:flex;gap:6px;flex-wrap:wrap;margin:8px 0}
+#inkPhotos button{font-size:13px;padding:5px 10px}
+#inkPhotos button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);font-weight:600}
+#inkPhotos .ink-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px}
+#inkPhotos figure{margin:0;border:1px solid var(--line);overflow:hidden;border-radius:7px}
+#inkPhotos figcaption,#inkPhotos .ink-values{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;justify-content:space-between;padding:8px 10px;font-size:13px;color:var(--text);font-variant-numeric:tabular-nums}
+#inkPhotos figcaption b{color:var(--ok)}
+#inkPhotos figcaption .below{color:var(--bad)}
+#inkPhotos .ink-picture{position:relative;max-width:100%;margin:auto}
+#inkPhotos .ink-picture i{position:absolute;height:2px;border-radius:2px;background:#ffd750;outline:1px solid #502e0a}
+#inkPhotos img{width:100%;height:auto}
+#inkPhotos .ink-values button{width:100%;margin-top:3px}
+@media(min-width:740px){#inkPhotos .ink-grid:has(figure:last-child:nth-child(3)){grid-template-columns:repeat(3,minmax(0,1fr))}}
+@media(max-width:600px){
+  #inkPhotos .ink-grid{grid-template-columns:minmax(0,1fr)}
+  #inkPhotos section,#inkPhotos header{padding:10px}
+  #inkPhotos h3{font-size:15px}
+}
 #mix .mix-item.replaced code{text-decoration:line-through}
 #mix .mix-item.replaced label>span:after{content:'已用规范色替代';display:block;color:var(--accent);font-size:13px;font-weight:600}
 #mix .mix-trial{display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap;margin:4px 0}
@@ -109,7 +143,38 @@
 <dialog id="mix" aria-labelledby="mix-title" aria-describedby="mix-help"></dialog>
 <dialog id="mixReading" aria-labelledby="mixReadingTitle" aria-describedby="mixReadingHelp"></dialog>
 <dialog id="mixInk" aria-labelledby="mixInkTitle" aria-describedby="mixInkHelp"></dialog>
+<dialog id="inkPhotos" aria-labelledby="inkPhotoTitle" aria-describedby="inkPhotoFrame"></dialog>
 <script>
+function showInkPhotos(places,images,frame,names,choose) {
+  const dlg=$('inkPhotos')
+  const grid=el('div',{className:'ink-grid'})
+  const tabs=places.map(place=>el('button',{onclick:()=>show(place)},place.related?'关联文字':'目标文字'))
+  function show(place) {
+    tabs.forEach((button,i)=>button.setAttribute('aria-pressed',String(places[i]===place)))
+    const {left,width,top}=place.mark
+    const columns=place.versions.length===3?3:2
+    dlg.style.setProperty('--photo-width',Math.min(940,Math.max(290,place.width+2)*columns+36+12*(columns-1))+'px')
+    grid.replaceChildren(...place.versions.map((v,i)=>{
+      const name=names[i] ?? (choose?'规范色 '+(i-1):'规范色')
+      const role=place.related?'关联文字':'目标文字'
+      return el('figure',{},el('figcaption',{},el('strong',{},name),
+        el('b',{className:v.pass?'':'below'},v.ratio+(v.pass?' 达标':' 低于 '+v.minimum+':1'))),
+        el('div',{className:'ink-picture',style:'width:'+place.width+'px'},
+          el('img',{src:'data:image/png;base64,'+images[v.image],alt:name+'的'+role+'局部截图'}),
+          el('i',{'aria-hidden':'true',style:'left:'+left+'%;width:'+width+'%;top:'+top+'%'})),
+        el('div',{className:'ink-values'},el('span',{},sw(v.text),'字 '+v.text),el('span',{},sw(v.background),'底 '+v.background),
+          choose && i>=2 && el('button',{onclick:()=>{dlg.close();choose(i-2)}},'选第 '+(i-1)+' 组')))
+    }))
+  }
+  dlg.replaceChildren(el('header',{},el('h3',{id:'inkPhotoTitle'},'文字局部对照'),
+    el('button',{autofocus:true,onclick:()=>dlg.close()},'返回比较表')),
+    el('section',{},el('b',{id:'inkPhotoFrame'},frame),el('div',{className:'ink-sites'},tabs.length>1?tabs:tabs[0].textContent),
+      el('p',{className:'note'},'下划线标出核对位置。每类选取 A、B 中对比度与要求之比最低的一处。'),grid))
+  show(places[0])
+  dlg.addEventListener('close',()=>{if (!dlg.open) dlg.replaceChildren()},{once:true})
+  dlg.showModal()
+  dlg.scrollTop=0
+}
 function mixAlert(source) {
   return source.large !== false || source.spacing !== false || !!source.contrast
 }
@@ -160,7 +225,7 @@ function chooseReadings(groups,choices,skipped,apply) {
   dlg.showModal()
 }
 // 用户主动试算才加载项目。只有完整、仍对应本次选择的结果才能给出取舍建议。
-async function compareMixInk(page,picks,conflict,choices,preview) {
+async function compareMixInk(page,picks,conflict,choices,preview,more,samples) {
   const dlg=$('mixInk'), controller=new AbortController()
   const pair=[conflict.a,conflict.b].map(({run,index})=>{
     const {r,rows}=choices.get(run)
@@ -175,7 +240,7 @@ async function compareMixInk(page,picks,conflict,choices,preview) {
   const footer=el('footer',{hidden:true})
   dlg.replaceChildren(el('header',{},el('h3',{id:'mixInkTitle'},'对比两版文字色'),close),
     el('section',{tabIndex:0,'aria-label':'逐项实测结果'},help,table),status,footer)
-  dlg.addEventListener('close',()=>controller.abort(),{once:true})
+  dlg.addEventListener('close',()=>{controller.abort();if (!dlg.open) dlg.replaceChildren()},{once:true})
   dlg.showModal()
   const frame=row=>row.width+'×'+row.height+(row.screen>1?' 第 '+row.screen+' 屏':'')+
     (row.dark?' 系统深色':' 系统浅色')+(row.pageDark===undefined?'':row.pageDark?' · 页面深色':' · 页面浅色')
@@ -209,7 +274,7 @@ async function compareMixInk(page,picks,conflict,choices,preview) {
       winner>=0?'建议保留'+pair[winner].name+'。只有这版在所有实测画面都达标。':
       row.passA && row.passB?'两版对比度都达标，可按设计偏好选择。':'两版都有未达标的位置，请核对背景和字号。'
     status.replaceChildren('已查 '+row.count+' 个画面。',el('strong',{},verdict))
-    const {proposal,paletteSearch:search}=row
+    const {proposal,alternatives,paletteSearch:search}=row
     if (search?.excluded.length) {
       table.before(el('details',{},el('summary',{},'为什么排除 '+search.excluded.length+' 个候选色'),
         el('ol',{},search.excluded.map(({index,value,score:x})=>el('li',{},
@@ -217,24 +282,79 @@ async function compareMixInk(page,picks,conflict,choices,preview) {
           el('div',{},(x.related?'关联文字 ':'目标文字 ')+x.text+'，底色 '+x.background+'，实测 '+x.ratio+'，',
             el('span',{className:'below'},'低于 '+x.minimum+':1')))))))
     }
-    if (search?.stop) status.append(' '+({
+    const note=search?.stop?' '+({
       limit:'已试 '+search.attempts+' 组，仍有候选色未验证。',
       exhausted:'未找到符合条件的规范色。',
-      tie:'候选色并列，请自行选择。',
       unverified:'无法核实候选色，请重新比较。'
-    })[search.stop])
-    if (proposal && row.complete && !row.passA && !row.passB && proposal.rows.length===measured.length && proposal.rows.every(x=>x.pass)) {
-      table.classList.add('palette')
-      table.tHead.rows[0].append(el('th',{scope:'col'},'规范色'))
-      measured.forEach((tr,i)=>tr.append(score(proposal.rows[i])))
-      const rank=search?.attempts>1?'第 '+search.attempts+' 组':''
-      status.replaceChildren('已查 '+row.count+' 个画面。两版都有未达标的位置。',el('strong',{},rank+'规范色全部达标。'))
+    })[search.stop]:''
+    status.append(note)
+    const options=alternatives ?? (proposal?[proposal]:[])
+    if (samples && row.samples) {
+      const gaps=row.sampleGaps.flat()
+      if (gaps.length || row.samples.some(places=>!places.length)) {
+        const available=row.samples.filter(places=>places.length).length
+        const limited=gaps.some(g=>g.reason==='budget')
+        table.before(el('p',{className:'note'},available+' / '+row.count+' 个画面有局部图。',
+          limited?'图片已达容量限制，优先保留对比度与要求之比最低的位置。':''))
+      }
+      const pick=alternatives?i=>{
+        const radio=dlg.querySelectorAll('input[name=mix-color]')[i]
+        radio.click()
+        radio.focus()
+      }:undefined
+      measured.forEach((tr,i)=>{
+        const places=row.samples[i],missing=row.sampleGaps[i]
+        if (places.length) tr.cells[0].append(el('button',{className:'ink-open','aria-label':'看局部 · '+frames[i],
+          onclick:()=>showInkPhotos(places,row.sampleImages,frames[i],pair.map(x=>x.name),pick)},'看局部'))
+        const shared=!places.length && missing.every(g=>g.reason===missing[0].reason)
+        for (const gap of missing) {
+          const name=shared?'':gap.related?'关联文字 · ':'目标文字 · '
+          tr.cells[0].append(el('small',{},name+(gap.reason==='budget'?'图片容量不足':'位置无法对齐')))
+          if (shared) break
+        }
+        if (!places.length && !missing.length) tr.cells[0].append(el('small',{},'无可用局部图'))
+      })
+    }
+    if (options.length && row.complete && !row.passA && !row.passB &&
+        options.every(o=>o.rows.length===measured.length && o.rows.every(x=>x.pass))) {
       help.append(' 规范色取自项目 DESIGN.md，优先选择与两版色差都小的值。')
       footer.hidden=false
-      footer.append(changeValue(proposal,sw),el('button',{className:'primary',onclick:()=>{
-        dlg.close()
-        preview(proposal)
-      }},'试用规范色'))
+      const apply=el('button',{className:'primary',disabled:true},'试用规范色')
+      const prefix='已查 '+row.count+' 个画面。两版都有未达标的位置。'
+      function select(option) {
+        if (!table.classList.contains('palette')) {
+          table.classList.add('palette')
+          table.tHead.rows[0].append(el('th',{scope:'col'},'规范色'))
+        }
+        measured.forEach((tr,i)=>{
+          const cell=score(option.rows[i])
+          if (tr.cells[3]) tr.cells[3].replaceWith(cell)
+          else tr.append(cell)
+        })
+        const target=changeValue(option,sw)
+        footer.replaceChildren(target,apply)
+        apply.disabled=false
+        apply.onclick=()=>{dlg.close();preview(option)}
+        const rank=options.length>1?'所选':search.firstPass>1?'第 '+search.firstPass+' 组':''
+        status.replaceChildren(prefix,el('strong',{},rank+'规范色全部达标。'),note)
+      }
+      if (proposal) select(proposal)
+      else {
+        help.textContent='保留其他勾选项，从项目 DESIGN.md 试色。每列显示对比度与要求之比最低的一处。'
+        const index=measured.indexOf(body.rows[0])
+        const title=search.tied?(search.tied===options.length?'':'前 '+search.tied+' 组')+'色差并列，':''
+        const theme=options[0].themes
+        const shared=theme && ['light','dark'].find(k=>options.every(o=>o.themes[k]===theme[k]))
+        const tone=(o,mode)=>el('b',{},sw(o.themes[mode]),(mode==='light'?'浅色 ':'深色 ')+o.themes[mode])
+        const label=o=>shared?tone(o,shared==='light'?'dark':'light'):changeValue(o,sw)
+        table.before(el('fieldset',{},el('legend',{},title+'选择规范色查看逐屏结果'),
+          shared && el('small',{},themeCondition(theme.source)+' · 共用 ',tone(options[0],shared)),
+          el('small',{},'右侧为表格首行的对比度 · '+frames[index]),
+          options.map(o=>el('label',{},el('input',{type:'radio',name:'mix-color',onchange:()=>select(o)}),
+            label(o),el('strong',{},o.rows[index].ratio)))))
+        footer.append(el('span',{className:'note'},'先选一组规范色'),apply)
+        status.replaceChildren(prefix,el('strong',{},options.length+' 组规范色全部达标。'),note)
+      }
       return
     }
     if (winner<0) return
@@ -248,7 +368,7 @@ async function compareMixInk(page,picks,conflict,choices,preview) {
       }},'保留'+pair[winner].name+' 的文字色'))
   }
   try {
-    await readDesignResults({page,picks},controller.signal,receive,'compareInk')
+    await readDesignResults({page,picks,more,samples},controller.signal,receive,'compareInk')
     if (!done) throw new Error('实测中断，请重新比较。')
   } catch(e) {
     if (controller.signal.aborted || !dlg.open) return
@@ -316,7 +436,13 @@ function pickChanges(runs, current) {
       }
       status.replaceChildren(el('b',{className:'mix-warning'},(conflict.reason ?? '同一处选了不同的值')+'，请移除一条。'),
         el('div',{className:'mix-conflict'},remove(conflict.a),remove(conflict.b)))
-      if (result.compareInk) status.append(el('button',{onclick:()=>compareMixInk(pageIndex,picks,conflict,choices,preview)},'实测两版对比度'))
+      if (result.compareInk) {
+        const more=el('input',{type:'checkbox'}),samples=el('input',{type:'checkbox'})
+        status.append(el('div',{className:'ink-controls'},
+          el('button',{onclick:()=>compareMixInk(pageIndex,picks,conflict,choices,preview,more.checked,samples.checked)},'实测两版对比度'),
+          el('label',{},samples,'附上文字局部图'),
+          S.d.design && el('label',{},more,'多比较几组规范色（最多展示 3 组）')))
+      }
       return
     }
     const detail = el('div',{className:'note'},'重新检查主画面',sizes.length ? '和另外 '+sizes.length+' 个尺寸' : '')

@@ -22,18 +22,28 @@ function expected(ink:ResolvedChange,m:Measurement,dark:boolean) {
   return (hex(value) ?? value.replace(/^#([a-f\d])([a-f\d])([a-f\d])$/i,'#$1$1$2$2$3$3')).toUpperCase()
 }
 
+export function inkScore(n:Node) {
+  const ratio=contrast(n),minimum=minimumContrast(n)
+  const text=hex(n.style.color),background=n.backdrop && hex(n.backdrop)
+  if (ratio===null || !text || !background) return
+  return {text:text.toUpperCase(),background:background.toUpperCase(),minimum,ratio}
+}
+
+export function displayScore({ratio,...value}:NonNullable<ReturnType<typeof inkScore>>) {
+  return {...value,pass:ratio>=value.minimum,ratio:label(ratio)}
+}
+
 function score(nodes:Map<string,Node>,targets:Set<string>,ink:ResolvedChange) {
   let worst:{text:string;background:string;minimum:number;ratio:number;related:boolean}|undefined
   for (const selector of targets) {
     const n=nodes.get(selector)
     if (!n) return
-    const ratio=contrast(n),minimum=minimumContrast(n)
-    const text=hex(n.style.color),background=n.backdrop && hex(n.backdrop)
-    if (ratio===null || !text || !background) return
+    const value=inkScore(n)
+    if (!value) return
     // 混合正文和大字时，列出相对于各自门槛余量最少的位置。先按原始比值判定，再格式化。
-    if (!worst || ratio/minimum<worst.ratio/worst.minimum) worst={text:text.toUpperCase(),background:background.toUpperCase(),minimum,ratio,related:!ink.selectors.includes(selector)}
+    if (!worst || value.ratio/value.minimum<worst.ratio/worst.minimum) worst={...value,related:!ink.selectors.includes(selector)}
   }
-  if (worst) return {...worst,pass:worst.ratio>=worst.minimum,ratio:label(worst.ratio)}
+  if (worst) return {...displayScore(worst),related:worst.related}
 }
 
 type InkPair={a:{ink:ResolvedChange};b:{ink:ResolvedChange}}
@@ -70,14 +80,14 @@ export function chosenInk(ink:ResolvedChange,choice:InkChoice):ResolvedChange {
 }
 
 // 每档必须兼顾两个来源。按较大的色差排序，避免勾选顺序影响结果。
-function closestShared(frames:Map<string,number>[]) {
-  if (!frames.length) return
-  const costs=[...frames[0].keys()].map(value=>({value,
+function rankedShared(frames:Map<string,number>[],limit:number) {
+  if (!frames.length) return []
+  return [...frames[0].keys()].map(value=>({value,
     cost:Math.max(...frames.map(frame=>frame.get(value) ?? Infinity))}))
-    .filter(x=>Number.isFinite(x.cost)).sort((a,b)=>a.cost-b.cost)
-  if (costs.length>1 && costs[1].cost-costs[0].cost<1e-6) return null
-  return costs[0]?.value
+    .filter(x=>Number.isFinite(x.cost)).sort((a,b)=>a.cost-b.cost || a.value.localeCompare(b.value)).slice(0,limit)
 }
+
+type RankedInk={choice:InkChoice;light:number;dark:number}
 
 export function paletteTrial(trial:InkTrial,spec?:string) {
   const a=trial.a.ink,b=trial.b.ink
@@ -112,20 +122,21 @@ export function paletteTrial(trial:InkTrial,spec?:string) {
       if (!frame.costs.delete(value)) throw new Error('候选色与检查画面不符，请重新比较。')
       return value
     },
-    choose():InkChoice|undefined|null {
-      if (!frames.length) return
+    ranked(limit:number):RankedInk[] {
+      if (!frames.length) return []
       if (!a.themes) {
-        const value=closestShared(frames.map(f=>f.costs))
-        if (value) return {value}
-        if (value===null) return null
+        const common=rankedShared(frames.map(f=>f.costs),limit)
+        if (common.length) return common.map(({value,cost})=>({choice:{value},light:cost,dark:cost}))
       }
       const source=frames[0].source
-      if (frames.some(f=>f.source!==source)) return
-      const best=(dark:boolean)=>closestShared(frames.filter(f=>f.dark===dark).map(f=>f.costs))
-      const light=best(false),dark=best(true)
-      if (light===null || dark===null) return null
-      if (!light || !dark) return
-      return {value:frames[0].dark?dark:light,themes:{light,dark,...(source?{source}:{})}}
+      if (frames.some(f=>f.source!==source)) return []
+      // 每档只取预算内的前几名，避免展开整张色板的所有组合。
+      const group=(dark:boolean)=>rankedShared(frames.filter(f=>f.dark===dark).map(f=>f.costs),limit)
+      const light=group(false),dark=group(true)
+      return light.flatMap(l=>dark.map(d=>({
+        choice:{value:frames[0].dark?d.value:l.value,themes:{light:l.value,dark:d.value,...(source?{source}:{})}},
+        light:l.cost,dark:d.cost
+      }))).sort((x,y)=>Math.max(x.light,x.dark)-Math.max(y.light,y.dark) || (x.light+x.dark)-(y.light+y.dark))
     }
   }
 }

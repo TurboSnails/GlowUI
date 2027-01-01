@@ -46,11 +46,15 @@ const changeName = (()=>{
   return c => c.label+' · '+(names[c.property] || c.property)
 })()
 
+function themeCondition(source) {
+  return !source?'跟随系统':source==='class'?'跟随页面 · html.dark':'跟随页面 · '+source
+}
+
 // 主画面的实测值仍用于截图对照。挑选改动时把两档值和切换方式放在一起。
 function changeValue(c,swatch) {
   if (!c.themes) return el('span',{},swatch?.(c.value),c.value)
   const {light,dark,source}=c.themes
-  const mode=!source?'跟随系统':source==='class'?'跟随页面 · html.dark':'跟随页面 · '+source
+  const mode=themeCondition(source)
   return el('span',{className:'change-colors'},
     el('b',{},swatch?.(light),'浅色 '+light),' ',
     el('b',{},swatch?.(dark),'深色 '+dark),' ',
