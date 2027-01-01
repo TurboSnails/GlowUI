@@ -39,13 +39,18 @@ export function inkBackground(node:Node):InkBackground {
   return {color:node.backdrop && actualColor(node.backdrop), minimum:minimumContrast(node)}
 }
 
+/** 推荐和解释使用同一套近似色范围，避免把超出色差限制的值归因于对比度。 */
+export function nearbyColors(actual:string, choices:string[]) {
+  const origin = oklab(actual)
+  return choices.map(value => ({
+    value, distance: Math.hypot(...oklab(value).map((x,i) => x - origin[i])),
+  })).filter(x => x.distance <= 0.08)
+}
+
 /** 初次推荐和切换预览时共用同一试色范围，复核时使用修正后的字号、字重和背景。 */
 export function recommendInk(actual:string, choices:string[], backgrounds:InkBackground[]) {
   if (!backgrounds.length || !choices.length) return
-  const origin = oklab(actual)
-  return closest(choices.map(value => ({
-    value, distance: Math.hypot(...oklab(value).map((x,i) => x - origin[i])),
-  })).filter(x => x.distance <= 0.08 && backgrounds.every(b => b.color && contrastRatio(x.value,b.color) >= b.minimum)))
+  return closest(nearbyColors(actual,choices).filter(x => backgrounds.every(b => b.color && contrastRatio(x.value,b.color) >= b.minimum)))
 }
 
 // 只为同组所有元素都可选的值排序。推荐不参与判定，也不改变可手选的规范值。

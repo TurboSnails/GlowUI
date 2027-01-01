@@ -39,6 +39,15 @@
 @container (min-width:480px){.design-audit .preview-all li>button{width:178px}}
 .design-audit .preview-all .risk{color:var(--accent);font-weight:600}
 .design-audit .preview-all .scope{margin:3px 0}
+.design-audit .color-proof{border-top:1px solid var(--line);margin:10px 0;max-width:720px}
+.design-audit .color-proof summary{line-height:1.6}
+.design-audit .color-proof table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
+.design-audit .color-proof th,.design-audit .color-proof td{text-align:center;border-bottom:1px solid var(--line);padding:8px 3px;vertical-align:middle}
+.design-audit .color-proof th:first-child{width:29%;text-align:left}
+.design-audit .color-proof small{display:block;font-size:12px;font-weight:400}
+.design-audit .color-proof th button{border:0;background:none;color:var(--text);text-decoration:underline;text-underline-offset:3px;padding:2px 0;text-align:left;word-break:keep-all;overflow-wrap:anywhere}
+.design-audit .color-proof .swatch{display:inline-block;vertical-align:-1px;height:11px;width:11px;border:1px solid var(--line);border-radius:2px;margin-right:3px}
+@container (max-width:400px){.design-audit .color-proof table{font-size:12px}.design-audit .color-proof th,.design-audit .color-proof td{padding:7px 1px}}
 .design-audit .has-batch .pair-choice{display:none}
 .design-audit .preview-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:6px}
 .design-audit .preview-frame{position:relative;overflow:hidden;outline:1px solid var(--line);border-radius:4px;margin:4px auto 0;aspect-ratio:var(--ratio);max-width:min(100%,calc(36dvh * var(--ratio)))}
@@ -72,6 +81,33 @@ function previewSizeName(x) {
   if (r) return '阅读 '+r.width+'×'+r.height+(r.dark?' 深色':' 浅色')+(r.screen>1?' 第'+r.screen+'屏':'')
   return x.key.replace('x','×').replace('-dark','')+(x.key.endsWith('-dark')?' 深色':' 浅色')+
     ((x.screen ?? 1)>1?' 第'+x.screen+'屏':'')
+}
+
+// 只导航到当前选择的预览。展开依据或查看画面不能改动勾选项或试用值。
+function colorProof({index,columns,rows},audit,records,show) {
+  const name=key=>key?previewSizeName(records.find(x=>x.key===key)):'主画面'
+  const label=audit[index].label+'（原色 '+audit[index].actual+'）'
+  const column=Math.max(0,columns.findIndex(c=>c.kind==='excluded'))
+  const failure=rows.find(r=>!r.cells[column].pass)
+  const why=failure?' · '+columns[column].value+' 在 '+name(failure.size)+' 未达标':''
+  const titles={selected:'当前',excluded:'已排除',suggested:'建议'}
+  const headings=columns.map(c=>{
+    const swatch=el('i',{className:'swatch','aria-hidden':'true'})
+    swatch.style.backgroundColor=c.value
+    return el('th',{scope:'col'},swatch,titles[c.kind],el('small',{},c.value))
+  })
+  const body=rows.map(({size,minimum,cells})=>{
+    const text=name(size)
+    const link=el('button',{type:'button','aria-label':'查看当前预览 · '+text+'，最低要求 '+minimum+':1',onclick:()=>show(size,'normal')},text)
+    return el('tr',{},el('th',{scope:'row'},link,el('small',{},minimum+':1')),
+      cells.map(c=>el('td',{className:c.pass?'':'risk'},c.ratio,el('small',{},c.pass?'达标':'偏低'))))
+  })
+  return el('details',{className:'color-proof'},
+    el('summary',{textContent:'配色依据 · '+label+why}),
+    el('p',{className:'scope'},'每行显示最低对比度。「当前」为实测值，其他列按实测配色计算。点画面名称查看当前选择。'),
+    el('table',{'aria-label':label+'对比度明细'},
+      el('thead',{},el('tr',{},el('th',{scope:'col'},'画面',el('small',{},'最低要求')),headings)),
+      el('tbody',{},body)))
 }
 
 // 选项一变即丢弃旧结果。仅浏览不同画面时保留汇总，避免把局部建议当作全部画面的建议。
@@ -182,6 +218,7 @@ function designBatch(region,records,source,show,offer,rows) {
           }
         }
         for (const item of row.unresolved) advice.append(el('p',{className:'scope'},'原色 '+rows[item.index].actual+'，'+item.reason))
+        for (const comparison of row.comparisons ?? []) advice.append(colorProof(comparison,rows,records,show))
         return
       }
       if (row.size===undefined && row.error) throw new Error(row.error)

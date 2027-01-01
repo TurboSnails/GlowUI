@@ -1,4 +1,4 @@
-import { auditDesign, inkBackground, recommendInk, type AuditTargets, type DesignAudit, type InkBackground } from './design-audit.ts'
+import { auditDesign, inkBackground, nearbyColors, recommendInk, type AuditTargets, type DesignAudit, type InkBackground } from './design-audit.ts'
 import { hex } from './designmd.ts'
 import { check, contrast, minimumContrast, onScreen } from './check.ts'
 import { colorMath } from './color-math.ts'
@@ -157,34 +157,79 @@ function applied(node:Node,change:ResolvedChange) {
 }
 
 // 只累计成对的颜色和对比度门槛，逐张释放截图和页面数据。必须先收齐全部约束再比较色差。
-export function inkTrial(patch:ReturnType<typeof designPatch>) {
+export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPick[]=[]) {
   const track=(ink:typeof patch.inks[number])=>({ink,risk:false,uncertain:false,constraints:new Map<string,InkBackground>()})
   const groups=[...patch.inks,...patch.relatedInks].map(track)
   const surfaces=patch.fills.map(track)
   const owners=new Map(surfaces.flatMap(g=>g.ink.selectors.map(s=>[s,g] as const)))
   const minima=new Map<string,{index:number;minimum:number;ratio:number}>()
-  function record(group:ReturnType<typeof track>,node:Node,other:InkBackground) {
+  // 只有用户当前选择需要逐张解释。临时试算不保留画面、位置或逐张颜色记录。
+  const picked=new Map(selected.map(x=>[x.index,x.value]))
+  type Sample={size:string;minimum:number;ratio:number;colors:Set<string>}
+  const samples=new Map<number,Map<string,Sample>>()
+  function record(group:ReturnType<typeof track>,node:Node,other:InkBackground,size:string) {
     const {color,minimum}=other
     const ratio=contrast(node), index=group.ink.index, key=index+'/'+minimum
     if (!color || ratio===null) {group.uncertain=true;return}
     group.constraints.set(color+'/'+minimum,other)
     if (ratio<(minima.get(key)?.ratio ?? Infinity)) minima.set(key,{index,minimum,ratio})
+    if (!picked.has(index)) return
+    if (!samples.has(index)) samples.set(index,new Map())
+    const frames=samples.get(index)!, id=size+'/'+minimum
+    const sample=frames.get(id) ?? {size,minimum,ratio,colors:new Set<string>()}
+    sample.ratio=Math.min(sample.ratio,ratio)
+    sample.colors.add(color)
+    frames.set(id,sample)
   }
-  function include(nodes:Map<string,Node>, risks:Set<string>, different:Set<string>) {
+  function include(nodes:Map<string,Node>, risks:Set<string>, different:Set<string>,size='') {
     for (const group of groups) for (const selector of group.ink.selectors) {
       const node=nodes.get(selector)
       if (!node?.text || different.has(selector)) {group.uncertain=true;continue}
       if (risks.has(selector) && (patch.inks.includes(group.ink) || patch.typography.has(selector) ||
           (node.backdropOwner && owners.has(node.backdropOwner)))) group.risk=true
-      record(group,node,inkBackground(node))
+      record(group,node,inkBackground(node),size)
     }
     // 换底色时反过来固定文字色。逐张收集所有受该底色影响的文字，包括当前达标的位置。
+    for (const [selector,group] of owners) {
+      if (!nodes.has(selector) || different.has(selector)) group.uncertain=true
+    }
     if (owners.size) for (const node of nodes.values()) {
       const group=node.backdropOwner && owners.get(node.backdropOwner)
       if (!group || !node.text) continue
       if (risks.has(node.selector)) group.risk=true
-      record(group,node,{color:hex(node.style.color),minimum:minimumContrast(node)})
+      record(group,node,{color:hex(node.style.color),minimum:minimumContrast(node)},size)
     }
+  }
+  function comparisons(suggestions:DesignPick[]) {
+    const {measure,label}=colorMath()
+    return [...groups,...surfaces].flatMap(({ink,risk,uncertain})=>{
+      const index=ink.index, current=picked.get(index), frames=samples.get(index)
+      if (!current || !risk || uncertain || !frames || frames.size<2) return []
+      const rows=[...frames.values()]
+      const suggested=suggestions.find(x=>x.index===index)?.value
+      // 找到最接近原色、部分条件合格却无法通用的一档。用完整精度判定，最后才格式化。
+      function predict(value:string,sample:Sample) {
+        let minimum=Infinity
+        for (const color of sample.colors) minimum=Math.min(minimum,measure(value,color))
+        return minimum
+      }
+      const excluded=nearbyColors(ink.actual,ink.choices).sort((a,b)=>a.distance-b.distance).find(({value})=>{
+        if (value===current || value===suggested) return false
+        const passes=rows.map(r=>predict(value,r)>=r.minimum)
+        return passes.includes(true) && passes.includes(false)
+      })
+      if (!suggested && !excluded) return []
+      const columns=[{kind:'selected',value:current}]
+      if (excluded) columns.push({kind:'excluded',value:excluded.value})
+      if (suggested) columns.push({kind:'suggested',value:suggested})
+      return [{index,columns,rows:rows.map(sample=>({
+        size:sample.size,minimum:sample.minimum,
+        cells:columns.map(c=>{
+          const ratio=c.kind==='selected'?sample.ratio:predict(c.value,sample)
+          return {ratio:label(ratio),pass:ratio>=sample.minimum}
+        })
+      }))}]
+    })
   }
   function backgroundChanges() {
     const changes:DesignPick[]=[]
@@ -219,11 +264,11 @@ export function inkTrial(patch:ReturnType<typeof designPatch>) {
   }
   const canTryBackground=()=>surfaces.some(g=>g.risk && g.ink.choices.length>1)
   const canTryColor=()=>canTryBackground() || groups.some(g=>g.risk && patch.relatedInks.includes(g.ink))
-  return {include,result,minima,evidence,backgroundChanges,canTryColor,canTryBackground}
+  return {include,result,minima,evidence,backgroundChanges,canTryColor,canTryBackground,comparisons}
 }
 
 // 预览只返回数值与提示，不把页面文字、元素路径或补丁内容发给浏览器。
-export function previewFeedback(from:Measurement,next:Measurement,main:Measurement,patch:ReturnType<typeof designPatch>,batch?:ReturnType<typeof inkTrial>) {
+export function previewFeedback(from:Measurement,next:Measurement,main:Measurement,patch:ReturnType<typeof designPatch>,batch?:ReturnType<typeof inkTrial>,size='') {
   const warnings:string[]=[]
   const previous=new Map(from.nodes.map(n=>[n.selector,n]))
   const readings:string[]=[]
@@ -272,7 +317,7 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
     trial.include(original,risks,new Set())
   }
   assess(current,batch?'':main===next?'主画面':'所选画面',false)
-  trial.include(current,risks,different)
+  trial.include(current,risks,different,size)
   const findings=check(from,next)
   const layout=new Set(findings.map(f=>f.rule))
   const prior=warnings.length

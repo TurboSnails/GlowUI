@@ -174,6 +174,33 @@ test('色板按视觉色差排序，多档背景色保留手动选择', async ()
   })
 })
 
+test('配色依据区分大字与正文，逐行取各处最小值，遇到未知背景不输出局部结论',async()=>{
+  const rules='---\nname: Queue\ncolors:\n  quiet: "#777777"\n  close: "#767676"\n  strong: "#707070"\n---\n# Queue'
+  await withBrowser(async b=>{
+    const p=await b.newPage()
+    try {
+      await p.setContent('<style>p{font:16px/1.5 sans-serif;color:#787878}p:first-child{font-size:24px}p:last-child{background:#f8f8f8}</style><p>标题</p><p>订单</p><p id="private">凭证</p>')
+      const m=await measure(p), report=auditDesign(rules,m)
+      const index=report.rows.findIndex(x=>x.label==='文字颜色')
+      const picks=[{index,value:'#777777'}], patch=designPatch(rules,m,[],report,picks)
+      const trial=inkTrial(patch,picks)
+      await p.addStyleTag({content:toCss(patch.changes,true)})
+      const next=await measure(p)
+      previewFeedback(m,next,next,patch,trial)
+      const proof=trial.comparisons(trial.result().alternatives)
+      assert.deepEqual(proof[0].columns.map(c=>c.value),['#777777','#767676','#707070'])
+      assert.deepEqual(proof[0].rows.map(r=>[r.size,r.minimum,...r.cells.map(x=>x.ratio)]),[
+        ['',3,'4.47:1','4.54:1','4.95:1'],
+        ['',4.5,'4.21:1','4.27:1','4.66:1']
+      ])
+      assert.doesNotMatch(JSON.stringify(proof),/凭证|private|#F8F8F8|selector|nth-of-type/)
+      await p.addStyleTag({content:'p:last-child{background:linear-gradient(red,blue)}'})
+      previewFeedback(m,await measure(p),next,patch,trial,'320x740')
+      assert.deepEqual(trial.comparisons([]),[])
+    } finally {await p.close()}
+  })
+})
+
 test('背景试算按实际底色来源分组，保留独立徽标，透明叠层和渐变不猜色',async()=>{
   const rules='---\nname: Ticket\ncolors:\n  paper: "#FFFFFF"\n  fog: "#EEEEEE"\n  ink: "#686868"\n  dark: "#222222"\n---\n# Ticket'
   await withBrowser(async b=>{

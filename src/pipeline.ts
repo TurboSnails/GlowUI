@@ -583,7 +583,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
     }
     if (extra) return {...result,...await replay(extra,selected)}
     if (batch) {
-      const trial=inkTrial(selected.patch)
+      const trial=inkTrial(selected.patch,picks)
       type View={from:{m:Measurement};next:{m:Measurement};readingFits?:()=>boolean;risks?:ReturnType<typeof readingPreviewRisks>}
       const viewAt=async(item:PreviewSize,attempt:Attempt):Promise<View>=>{
         if (item.reading) return read(item.reading,attempt)
@@ -596,7 +596,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       let complete=true, layoutRisk=false
       // 试算和当前选择共用风险判定。每档独立重放，不能把试算背景混入所选文字色的推荐。
       const assess=(size:string,{from,next,readingFits,risks=[]}:View,attempt:Attempt,colors=trial)=>{
-        const {warnings,readings,layoutRisk:layout,onlyContrast}=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors)
+        const {warnings,readings,layoutRisk:layout,onlyContrast}=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors,size)
         const previous=auditDesign(spec,from.m), current=auditDesign(spec,next.m)
         if (attempt!==selected) {
           const score=scores.get(size)
@@ -704,7 +704,9 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       ensureFresh()
       const relatedBlocked=relatedRisk && !background && !extension && !mixed?.changes.length && !dimensions?.choices.length && !dimensions?.pair
       const backgroundBlocked=complete && !layoutRisk && trial.canTryBackground() && !background && !extension
-      batch.send({done:true,complete,dimensions,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,...(complete?trial.result():{alternatives:[],unresolved:[]})})
+      const colors=complete?trial.result():{alternatives:[],unresolved:[]}
+      const comparisons=complete?trial.comparisons([...colors.alternatives,...(background?.changes ?? [])]):[]
+      batch.send({done:true,complete,dimensions,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,...colors})
     }
     return result
   })
