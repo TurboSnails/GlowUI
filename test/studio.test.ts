@@ -245,7 +245,7 @@ test('项目勾选偏差修正已有补丁，保留其他样式和原值，沿�
   const sizes = checked.pages[0].runs[0].fit.map((x:any)=>x.size)
   assert.ok(sizes.length)
   assert.ok(checked.pages[0].runs[0].fit.every((x:any)=>x.designAudit.review===source.designAudit!.review))
-  const index=source.designAudit!.rows.findIndex(x=>x.status==='review' && x.label==='内边距' && x.actual==='28px')
+  const index=source.designAudit!.rows.findIndex(x=>x.status==='review' && x.label==='内边距（左）' && x.actual==='28px')
   assert.equal((await post(s.url,'previewDesign',{page:0,run:source.id,picks:[{index,value:'12px'}],size:'321x740'})).status,400)
   const before = readFileSync(log,'utf8')
   await withBrowser(async b=>{
@@ -301,8 +301,8 @@ test('项目勾选偏差修正已有补丁，保留其他样式和原值，沿�
       assert.ok(fixed.changes.some((x:any)=>x.property==='padding-left' && x.from==='8px' && x.value==='12px'))
       assert.ok(fixed.changes.some((x:any)=>x.property==='background-color' && x.value==='#2648ab'))
       assert.equal(fixed.designAudit.review,source.designAudit!.review - 1)
-      assert.ok(fixed.designAudit.rows.some((x:any)=>x.label==='外边距' && x.status==='review'))
-      assert.ok(fixed.designAudit.rows.some((x:any)=>x.label==='内边距' && x.actual==='12px' && x.status==='match'))
+      assert.ok(fixed.designAudit.rows.some((x:any)=>x.label==='外边距（上下）' && x.status==='review'))
+      assert.ok(fixed.designAudit.rows.some((x:any)=>x.label==='内边距（左）' && x.actual==='12px' && x.status==='match'))
       assert.equal(readFileSync(log,'utf8'),before)
     } finally {await page.close()}
   })
@@ -321,7 +321,7 @@ test('重开本地项目后预览会连接新端口，保留原方案且不重�
   P.pointTo(p,site.url)
   const {tune} = await import('../src/pipeline.ts')
   const source = await tune(x.case,{agent:'claude',direction:'overall',design:spec}).finally(()=>site.stop())
-  const index = source.designAudit!.rows.findIndex(x=>x.label==='内边距' && x.actual==='28px')
+  const index = source.designAudit!.rows.findIndex(x=>x.label==='内边距（左）' && x.actual==='28px')
   assert.ok(index>=0)
   delete p.port
   P.saveProject(p)
@@ -1421,10 +1421,10 @@ test('项目主画面试算用原补丁重放按钮，试用后对照实际另�
       const panel=page.locator('.design-audit').first()
       await panel.locator(':scope > summary').click()
       await panel.getByRole('checkbox',{name:/内边距.*28px/}).check()
-      const menu=panel.getByRole('combobox',{name:'内边距的目标值'})
+      const menu=panel.getByRole('combobox',{name:'内边距（左）的目标值'})
       assert.equal(await menu.inputValue(),'32px')
       await panel.getByRole('button',{name:'试算其他规范值'}).click()
-      await panel.getByRole('button',{name:/试用内边距 20px/}).press('Enter')
+      await panel.getByRole('button',{name:/试用内边距（左） 20px/}).press('Enter')
       await panel.getByText(/已检查 1 个画面，未发现预览风险/).waitFor()
       assert.equal(await menu.inputValue(),'20px')
       const preview=await panel.getByAltText('修正预览截图').getAttribute('src')
@@ -1459,7 +1459,7 @@ test('项目两项联动保留原方案的背景补丁和稳定 ID，组合试�
   const before=readFileSync(log,'utf8')
   const rows=source.designAudit!.rows
   const size=rows.findIndex(r=>r.label==='字号' && r.actual==='14px')
-  const pad=rows.findIndex(r=>r.label==='内边距' && r.actual==='28px')
+  const pad=rows.findIndex(r=>r.label==='内边距（左）' && r.actual==='28px')
   const picks=[{index:size,value:'18px'},{index:pad,value:'32px'}]
   const base={page:0,run:source.id}
   const res=await post(s.url,'previewAll',{...base,picks,sizes:[]})

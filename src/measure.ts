@@ -32,6 +32,8 @@ export type Node = {
   /** 阅读检查使用不含 ID 的结构路径，用于把标注对应到当前元素。 */
   structure?: string
   control?: boolean
+  /** 规范修正时记录可命中控件的精确视口坐标。间距边界不能按截图倍率或四舍五入后的框判断。 */
+  tapBox?: Rect & { path:string }
   tabEntry?: {kind:string; excluded?:'inert'|'tabindex'}
   graphic?: boolean
   /** 仅记录结构路径。空数组也可能有 aria-description 或 title 提供的说明。 */
@@ -589,6 +591,16 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
     }
     const editors = new Set<HTMLElement>()
     const sharedSelector='button,a[href],input,select,textarea,[role="button"],[role="link"],[role="tab"]'
+    const tapSelector='button,a[href],summary,input:is([type=button i],[type=submit i],[type=reset i],[type=image i]),[role~="button" i],[role~="link" i],[role~="tab" i],[role~="switch" i],[role~="menuitem" i]'
+    function tapBox(el:Element,r:DOMRect,s:CSSStyleDeclaration) {
+      if (r.left<0 || r.top<0 || r.right>innerWidth || r.bottom>innerHeight ||
+          s.display==='inline' || s.pointerEvents==='none' || !el.matches(tapSelector) ||
+          el.matches(':disabled') || el.closest('[inert],[aria-disabled="true" i]') ||
+          el.parentElement?.closest(tapSelector) || el.getClientRects().length!==1) return
+      if ((el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.labels?.length) return
+      if (!el.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))) return
+      return {x:r.left,y:r.top,w:r.width,h:r.height,path:selectorOf(el,true)}
+    }
     const sharedControls=new Map<Element,number>()
     for (const el of document.body.querySelectorAll('*')) {
       if (aria && el.parentElement && aria.protectedRoots.has(el.parentElement)) aria.protectedRoots.add(el)
@@ -727,6 +739,7 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
       const control = disclosure || paths && el.matches('button,a[href],input,select,textarea,[role]')
       const identity=byElement.get(el) ?? (disclosure && el.localName==='summary' ? byElement.get(el.parentElement!) : undefined)
       const readingControl=reading && seen ? readControl(el,s) : undefined
+      const tap=reading==='preview' && seen && !shownRect && tapBox(el,r,s)
       const entry=comparing==='file' && seen ? tabEntry(el) : undefined
       if (identity && (entry || graphic || control || el instanceof HTMLLabelElement || el instanceof HTMLAnchorElement || fields.at(-1)?.index===nodes.length)) identities.push([nodes.length,identity])
       const descriptionTargets = control && el.matches('[aria-describedby],[aria-description],[title]')
@@ -774,6 +787,7 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
         rect: box(r), ...(shownRect ? { shownRect } : {}), seen, pinned: pinned(el), textRect: textRect && box(textRect), shownText: shownText && box(shownText), clipped: round(Math.max(0, clipped)),
         ...(tightLines ? { tightLines } : {}),
         ...(readingControl ? {readingControl} : {}),
+        ...(tap ? {tapBox:tap} : {}),
         ...(own.length ? backdropOf(el) : {backdrop:null}), state: aria?.protectedRoots.has(el) && !aria.fields.has(el) ? '' : stateOf(el), veil: veilOf(el), ...(el instanceof HTMLTableCellElement ? { col: el.cellIndex + 1 } : {}), ...(about && about.length <= 24 ? { about } : {}),
         // margin: auto 会被报成实际占的像素，甚至是 0，看不出元素其实是被推过去的。
         style: Object.fromEntries(props.map((p) => [p, /^margin-(left|right)$/.test(p) && String(el.computedStyleMap().get(p)) === 'auto' ? 'auto' : rgb(s.getPropertyValue(p))])),

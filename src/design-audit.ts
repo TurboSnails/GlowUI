@@ -9,12 +9,18 @@ import type { Measurement, Node } from './measure.ts'
 type Status = 'review' | 'unknown' | 'match'
 type Recommendation = { value: string; reason: string }
 type Row = { recommendation?: Recommendation; choices?: string[]; status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
-export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string; pageTheme?:Measurement['pageTheme'] }
+export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string; pageTheme?:Measurement['pageTheme']; spacingBySide?:true }
 type AuditTarget = { node: Node; properties: string[] }
 export type AuditTargets = Map<Row, AuditTarget[]>
 const empty = (note: string): DesignAudit => ({ match: 0, review: 0, unknown: 0, rows: [], note })
 const sides = ['top','right','bottom','left']
-const cornerNames = ['左上','右上','右下','左下']
+const sideNames = ['上','右','下','左']
+const dimensionsByKind = {
+  padding: { keys: sides.map(k => 'padding-' + k), names: sideNames },
+  margin: { keys: sides.map(k => 'margin-' + k), names: sideNames },
+  gap: { keys: ['row-gap','column-gap'], names: ['行','列'] },
+  radius: { keys: RADIUS_PROPERTIES, names: ['左上','右上','右下','左下'] },
+}
 const px = (x: number) => +x.toFixed(3) + 'px'
 const family = (s: string) => s.split(',')[0]!.trim().replace(/^['"]|['"]$/g, '')
 const color = (c: ResolvedColor) => (c.a ?? 1) === 1 ? c.hex.slice(0,7).toUpperCase() : null
@@ -75,12 +81,12 @@ function recommend(row: Row, hits: AuditTarget[]): Recommendation | undefined {
   return value ? {value,reason:'最接近实测值'} : undefined
 }
 
-export function auditDesign(text: string, m: Measurement, targets?: AuditTargets): DesignAudit {
+export function auditDesign(text: string, m: Measurement, targets?: AuditTargets, spacingBySide = true): DesignAudit {
   if (!/^---[ \t]*\r?\n/.test(text.trimStart())) return empty('仅有文字说明时请人工核对。可在 DESIGN.md 开头添加 YAML 色板或排版规则。')
   try {
     const { designSystem, summary } = lint(text.trimStart())
     const hits: AuditTargets = targets ?? new Map()
-    const result = compare(designSystem, m, hits)
+    const result = compare(designSystem, m, hits, spacingBySide)
     if (m.pageTheme) result.pageTheme=m.pageTheme
     if (summary.errors) {
       result.note = '规范有格式错误，仅列出可解析的项目。请核对 DESIGN.md。'
@@ -118,7 +124,7 @@ export function designInkOptions(text:string) {
   } catch { return }
 }
 
-function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets): DesignAudit {
+function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, spacingBySide: boolean): DesignAudit {
   const total: DesignAudit = { match: 0, review: 0, unknown: 0, rows: [] }
   const groups = new Map<string, Row>()
   const length = (x: ResolvedDimension, em?: number) => {
@@ -129,6 +135,7 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets): D
   }
   const palette = unique([...d.colors.values()].map(color))
   const spacing = unique([...d.spacing.values()].map(x => length(x)))
+  if (spacing.length && spacingBySide) total.spacingBySide = true
   const rounded = unique([...d.rounded.values()].map(x => length(x)))
   const types = [...d.typography.values()]
   function record(n: Node, label: string, actual: string, expected: string, status: Status) {
@@ -192,23 +199,27 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets): D
         check(prefix + '首选字体', n.fontFamily ? family(n.fontFamily) : null, peers.map(x => family(x.fontFamily!)), [])
     }
     // 同一元素四边用相同数值只算一次。0 表示不设置间距或圆角。
-    function dimensions(label: string, keys: string[], values: (string | null)[], includeZero = false) {
+    function dimensions(label: string, kind: keyof typeof dimensionsByKind, values: (string | null)[], includeZero = false) {
       if (!values.length) return
+      const { keys, names } = dimensionsByKind[kind]
+      const radius = kind === 'radius'
       for (const value of unique(keys.map(k => s[k]))) {
         if (!value || value === 'auto' || value === 'normal' || (!includeZero && parseFloat(value) <= 0)) continue
         const matching = keys.filter(k => s[k] === value)
-        if (keys===RADIUS_PROPERTIES) {
-          // 角的位置也参与分组和重放校验，避免同值的卡片上沿与侧边一起被改。
-          const all=matching.length===4
-          const where=matching.map(k=>cornerNames[keys.indexOf(k)]).join('、')
-          check(all?label:label+'（'+where+'）',actualPx(value),values,all?['border-radius']:matching,value)
-        } else check(label, actualPx(value), values, matching, value)
+        // 位置参与分组和重放校验。四边同值仍是一组，横纵留白互不影响。
+        const all = matching.length === keys.length
+        let title = label
+        if (!all && (radius || spacingBySide)) {
+          const where = matching.map(k => names[keys.indexOf(k)]).join(radius ? '、' : '')
+          title += '（' + (where === '右左' ? '左右' : where) + '）'
+        }
+        check(title, actualPx(value), values, radius && all ? ['border-radius'] : matching, value)
       }
     }
-    dimensions((radiusRule ? name : '') + '圆角', RADIUS_PROPERTIES, radiusRule ?? rounded, !!radiusRule)
-    dimensions('内边距', sides.map(k => 'padding-' + k), spacing)
-    dimensions('外边距', sides.map(k => 'margin-' + k), spacing)
-    if (n.gapLayout) dimensions('排列间距', ['row-gap','column-gap'], spacing)
+    dimensions((radiusRule ? name : '') + '圆角', 'radius', radiusRule ?? rounded, !!radiusRule)
+    dimensions('内边距', 'padding', spacing)
+    dimensions('外边距', 'margin', spacing)
+    if (n.gapLayout) dimensions('排列间距', 'gap', spacing)
   }
   if (!groups.size) return empty('当前画面没有可核对的样式。请检查规范中的颜色、排版、间距或圆角定义。')
   for (const status of ['review','unknown','match'] as const) {

@@ -34,6 +34,8 @@ export type Case = {
   platform: 'web' | 'android' | 'ios'
   /** 按深色模式渲染，默认浅色。 */
   colorScheme?: 'light' | 'dark'
+  /** 新需求用 CPU 光栅化。缺省时沿用出稿时的 Chrome 默认设置。 */
+  raster?: 'cpu'
   directions?: Direction[]
   check?: { maxShift?: number; maxHeightChange?: number }
 }

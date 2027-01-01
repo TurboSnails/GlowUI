@@ -19,7 +19,7 @@ const labels: Record<string,string> = {
   'control-invalid':'校验状态变化','control-error':'错误提示关联变化','control-error-broken':'错误提示未完整读取',
   'control-error-unavailable':'未能核对错误提示','control-error-variable':'错误提示不稳定',
   'control-description':'读屏说明变化', 'control-description-variable':'读屏说明不稳定', 'control-description-unavailable':'未能读取说明',
-  'pointer-blocked':'点击被拦截', 'pointer-none':'控件未接收点击', 'pointer-small-area':'可点击区域偏小', 'control-variable':'控件语义不稳定', 'control-name':'无障碍名称变化', 'control-role':'控件角色变化', 'control-gap':'切换处缺少操作入口', 'control-missing':'操作入口未匹配',
+  'pointer-blocked':'点击被拦截', 'pointer-none':'控件未接收点击', 'pointer-small-area':'可点击区域偏小', 'pointer-crowded':'相邻控件可能误触', 'control-variable':'控件语义不稳定', 'control-name':'无障碍名称变化', 'control-role':'控件角色变化', 'control-gap':'切换处缺少操作入口', 'control-missing':'操作入口未匹配',
   'overflow-x':'横向溢出', 'text-clipped':'文字裁切', 'text-overlap':'文字重叠', 'offscreen-text':'文字超出画面',
   'not-dark':'未切换深色', covered:'页面遮挡', restless:'画面变动',
   'axe-button-name':'按钮名称', 'axe-color-contrast':'对比度', 'axe-link-name':'链接名称', 'axe-image-alt':'图片替代文字',

@@ -529,6 +529,9 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
   if (report.note) panel.append(note(report.note))
   if (!count) return panel
   panel.append(note('有角色标注时按对应定义核对，其余按全局取值或同字号规则核对。字体只查 CSS 首选项。每个元素的同类同值计一次。'))
+  if (repair && !stale && !report.spacingBySide && report.rows.some(r=>r.status==='review' && ['内边距','外边距','排列间距'].includes(r.label))) {
+    panel.append(note('这份旧稿按数值合并间距。勾选一组会同时修改不同方向上相同的间距。'))
+  }
   function value(label, text) {
     const part = el('span', {}, label + ' ')
     if (/^#[0-9A-F]{6}$/.test(text)) {
@@ -612,7 +615,15 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
           const menu = el('select',{'aria-label':row.label + '的目标值',disabled:blocked},
             el('option',{value:''},'请选择目标值'),choices.map(v=>el('option',{value:v},v)))
           menus.set(index,menu)
-          if (tip) {
+          // 手选或试算后，原先按距离给出的推荐只供参考，避免与已复查的值混淆。
+          const originalTip = tip?.textContent
+          function updateTip() {
+            if (!tip) return
+            if (!recommended.startsWith('#')) {
+              const changed=box.checked && menu.value && menu.value!==recommended
+              tip.textContent=changed?'初始'+originalTip:originalTip
+              tip.classList.toggle('recommended',!changed)
+            }
             box.setAttribute('aria-description',tip.textContent)
             menu.setAttribute('aria-description',tip.textContent)
           }
@@ -623,6 +634,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
             pair=pick.themes?pick:null
             if (pair) menu.append(el('option',{value:'themes',textContent:pickText(pair)}))
             menu.value=menuValue(pick)
+            updateTip()
           }
           choose(selected.get(index) ?? {index,value:choices.length===1?choices[0]:recommended})
           const target = el('label',{className:'target-value',hidden:!box.checked},'修正为',menu)
@@ -630,6 +642,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
           if (choices.length > 1) sample.append(target)
           box.onchange = menu.onchange = () => {
             target.hidden = !box.checked
+            updateTip()
             if (box.checked) selected.set(index,menu.value==='themes'?pair:{index,value:menu.value})
             else selected.delete(index)
             update()

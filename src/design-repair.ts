@@ -2,6 +2,7 @@ import { auditDesign, eligibleInk, inkBackground, nearbyColors, recommendInk, ty
 import { hex } from './designmd.ts'
 import { check, contrast, minimumContrast, onScreen } from './check.ts'
 import { colorMath } from './color-math.ts'
+import { crowdedTargets } from './target-spacing.ts'
 import type { Measurement, Node } from './measure.ts'
 import { currentValue, DIRECTIONS, RADIUS_PROPERTIES, resolveChanges, type Change, type ResolvedChange, type ThemeColors } from './patch.ts'
 
@@ -37,7 +38,8 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
 
 export function designPatch(spec: string, m: Measurement, locked: string[], report: DesignAudit, picks: DesignPick[],mainDark=false) {
   const targets: AuditTargets = new Map()
-  const measured = auditDesign(spec, m, targets)
+  // 旧稿的勾选项可能同时包含上下与左右，按原来的分组核对位置和命中数。
+  const measured = auditDesign(spec, m, targets, report.spacingBySide === true)
   const pageTheme=report.pageTheme
   if (pageTheme && (pageTheme.source!==m.pageTheme?.source || pageTheme.dark!==m.pageTheme.dark))
     throw new Error('页面主题已变化，请重新出稿后再修正')
@@ -386,6 +388,8 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
   const findings=check(from,next)
   const layout=new Set(findings.map(f=>f.rule))
   const prior=warnings.length
+  const crowd=crowdedTargets(from,next)
+  if (crowd) warnings.push(crowd.message)
   if (layout.has('overflow-x')) warnings.push('页面横向溢出增加。')
   if (layout.has('text-clipped')) warnings.push('文字裁切增加。')
   if (layout.has('text-overlap')) warnings.push('出现新的文字重叠。')

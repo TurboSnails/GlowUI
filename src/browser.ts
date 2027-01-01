@@ -1,13 +1,14 @@
 import { readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { extname, relative, resolve, sep } from 'node:path'
+import type { Case } from './store.ts'
 import { chromium, type Browser, type BrowserContextOptions, type Page, type Response } from 'playwright-core'
 
 /** macOS 上多个 Chrome 同时启动和退出时，临时签名副本（code_sign_clone）会被互相清掉，启动偶发崩溃。只重试启动。 */
-async function launch(): Promise<Browser> {
+async function launch(args: string[]): Promise<Browser> {
   const executablePath = process.env.GLOWUI_CHROME
   for (let i = 1; ; i++) {
-    try { return await chromium.launch(executablePath ? { executablePath } : { channel: 'chrome' }) } catch (e) {
+    try { return await chromium.launch(executablePath ? { executablePath, args } : { channel: 'chrome', args }) } catch (e) {
       if (i === 4 || !/code_sign_clone/.test(String(e))) throw e
       await new Promise((r) => setTimeout(r, 300 * i))
     }
@@ -15,21 +16,31 @@ async function launch(): Promise<Browser> {
 }
 
 /** 用本机已安装的 Chrome，不下载浏览器。 */
-let shared: Promise<Browser> | null = null, users = 0, idle: NodeJS.Timeout | undefined
-/** 并行和连续的任务共用一个实例，空闲片刻后关闭。各任务用独立 context，互不影响。 */
-export async function withBrowser<T>(fn: (browser: Browser) => Promise<T>): Promise<T> {
-  users++
-  clearTimeout(idle)
-  try {
-    let browser = await (shared ??= launch())
-    if (!browser.isConnected()) browser = await (shared = launch())
-    return await fn(browser)
-  } catch (e) {
-    if (shared && !(await shared.then((b) => b.isConnected(), () => false))) shared = null
-    throw e
-  } finally {
-    if (--users === 0) idle = setTimeout(() => { const b = shared; shared = null; b?.then((x) => x.close(), () => {}) }, 200)
+function browserPool(args: string[]) {
+  let shared: Promise<Browser> | null = null, users = 0, idle: NodeJS.Timeout | undefined
+  /** 并行和连续的任务共用一个实例，空闲片刻后关闭。各任务用独立 context，互不影响。 */
+  return async function use<T>(fn: (browser: Browser) => Promise<T>): Promise<T> {
+    users++
+    clearTimeout(idle)
+    try {
+      let browser = await (shared ??= launch(args))
+      if (!browser.isConnected()) browser = await (shared = launch(args))
+      return await fn(browser)
+    } catch (e) {
+      if (shared && !(await shared.then((b) => b.isConnected(), () => false))) shared = null
+      throw e
+    } finally {
+      if (--users === 0) idle = setTimeout(() => { const b = shared; shared = null; b?.then((x) => x.close(), () => {}) }, 200)
+    }
   }
+}
+
+// 同一张圆角卡片在 GPU 上重绘时边缘可能相差一个色阶。按案例隔离进程，
+// 旧稿仍用原来的光栅化方式，截图重放始终逐字节核对。
+export const withBrowser = browserPool([])
+const withCpuRaster = browserPool(['--disable-gpu-rasterization'])
+export function withCaseBrowser<T>(c: Case, fn: (browser: Browser) => Promise<T>): Promise<T> {
+  return c.source.kind === 'brief' && c.raster === 'cpu' ? withCpuRaster(fn) : withBrowser(fn)
 }
 
 export type ColorScheme = 'light' | 'dark'

@@ -69,6 +69,7 @@ export async function create(id: string, v: Options, log: (text: string) => void
     if (kind === 'html' && !saved) log(`只复制了 ${basename(file)}。它引用的本地图片和样式请放进 ${dir}`)
   }
   const c: Case = { id, title: v.title ?? id, source, viewport: { width: +size[1]!, height: +size[2]!, scale: Number(v.scale) }, ...(v.dark ? { colorScheme: 'dark' as const } : {}), locked: v.lock!, ...(v.hide ? { hide: v.hide } : {}), platform }
+  if (source.kind === 'brief') c.raster = 'cpu'
   if (source.kind === 'brief' && v.design) writeFileSync(join(dir, 'DESIGN.md'), v.design, { flag: 'wx' })
   if (source.kind === 'brief' && v.reference) {
     source.reference = 'reference' + extname(v.reference).toLowerCase()

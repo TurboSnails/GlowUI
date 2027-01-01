@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>寄存柜预约</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; background:#f1f4ef; color:#153d35; font:16px/24px system-ui,sans-serif }
+  main { container-type:inline-size; width:min(92%,354px); margin:0 auto }
+  h1 { font:600 20px/28px system-ui,sans-serif; margin:8px 0 }
+  section { background:white; border-radius:12px; padding:8px; display:flex; align-items:center; justify-content:space-between }
+  small { display:block; color:#4f685d; font-size:14px }
+  div { display:flex; align-items:center }
+  button { display:flex; border:0; background:#155944; color:white; padding:4px }
+  button:first-child { background:#dcefe8; color:#155944 }
+  svg { width:20px; height:20px; stroke:currentColor; stroke-width:2 }
+  @container (max-width:12em) { svg { width:16px; height:16px } }
+  @media(max-width:350px) { svg { width:16px; height:16px } }
+</style>
+<main>
+  <h1>寄存柜预约</h1>
+  <section>
+    <span>中号柜 · 2 个<small>可放 20 寸行李箱</small></span>
+    <div>
+      <button aria-label="减少数量"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8H13"/></svg></button>
+      <button aria-label="增加数量"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8H13M8 3V13"/></svg></button>
+    </div>
+  </section>
+</main>
+</html>

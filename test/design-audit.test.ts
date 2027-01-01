@@ -535,3 +535,51 @@ test('只修正卡片的指定圆角，独立推荐同值不同角，保留其�
     } finally {await page.close()}
   })
 })
+
+test('相同间距按边与行列独立选择，保留其他方向的锁定、响应式取值和旧稿分组',async()=>{
+  const rules='---\nname: Tickets\nspacing:\n  sm: 8px\n  md: 16px\n---\n# Tickets'
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    try {
+      await page.setContent(`<!doctype html><style>
+        body{margin:0}
+        article{padding:13px 8px;margin-top:13px}
+        aside{padding:8px 13px;margin-left:13px}
+        footer{padding:13px}
+        nav,header{display:grid;grid-template-columns:repeat(2,1fr);gap:13px 8px}
+        header{gap:8px 13px}
+        @media(max-width:400px){article{padding-inline:24px}}
+      </style><article>取件信息</article><aside>取件码</aside><footer>取件须知</footer>
+        <nav><i>甲</i><i>乙</i><i>丙</i></nav><header><i>一</i><i>二</i><i>三</i></header>`)
+      const m=await measure(page),report=auditDesign(rules,m)
+      const rows=report.rows.filter(r=>r.status==='review')
+      const names=['内边距（上下）','内边距（左右）','内边距','外边距（上）','外边距（左）','排列间距（行）','排列间距（列）']
+      assert.deepEqual(rows.map(r=>r.label).sort(),names.sort())
+      assert.equal(report.review,7)
+      assert.ok(rows.every(r=>r.recommendation?.value==='16px' && r.count===1))
+      const pick=(label:string)=>({index:report.rows.findIndex(r=>r.label===label),value:'16px'})
+      const aside=m.nodes.find(n=>n.tag==='aside')!
+      const chosen=['内边距（上下）','外边距（上）','排列间距（行）'].map(pick)
+      const plan=designPatch(rules,m,[aside.selector],report,chosen)
+      assert.deepEqual(plan.changes.map(c=>c.property).sort(),['margin-top','padding-bottom','padding-top','row-gap'])
+      const moved=structuredClone(m)
+      const card=moved.nodes.find(n=>n.tag==='article')!
+      Object.assign(card.style,{'margin-top':'0px','margin-bottom':'13px'})
+      assert.throws(()=>designPatch(rules,moved,[],report,[pick('外边距（上）')]),/位置或数量/)
+      assert.throws(()=>designPatch(rules,m,[aside.selector],report,[pick('内边距（左右）')]),/锁定/)
+      const old=auditDesign(rules,m,undefined,false)
+      const index=old.rows.findIndex(x=>x.label==='内边距' && x.status==='review')
+      assert.equal(old.rows[index].count,3)
+      assert.equal(designPatch(rules,m,[],old,[{index,value:'16px'}]).changes.length,8)
+      await page.addStyleTag({content:toCss(plan.changes)})
+      const next=await measure(page)
+      verifyDesignPatch(next,plan.changes)
+      assert.equal(auditDesign(rules,next).review,4)
+      await page.setViewportSize({width:320,height:740})
+      assert.equal(await page.locator('article').evaluate(e=>getComputedStyle(e).padding),'16px 24px')
+      assert.equal(await page.locator('aside').evaluate(e=>getComputedStyle(e).padding),'8px 13px')
+      assert.equal(await page.locator('header').evaluate(e=>getComputedStyle(e).gap),'8px 13px')
+      assert.equal(await page.locator('nav').evaluate(e=>getComputedStyle(e).gap),'16px 8px')
+    } finally {await page.close()}
+  })
+})
