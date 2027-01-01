@@ -63,6 +63,10 @@
 .design-audit .rejected-trials li strong{display:block;overflow-wrap:anywhere}
 .design-audit .preview-all .gap-source{display:inline-block;min-width:32px;padding:2px 3px;color:var(--accent);background:transparent;border:0;text-decoration:underline;text-underline-offset:3px;font:inherit}
 .design-audit .preview-all .gap-source:hover{background:var(--hover)}
+.design-audit .gap-sample{border-left:3px solid #14756c;padding-left:10px;margin:10px 0;line-height:1.6;font-size:14px}
+.design-audit .gap-sample button{min-height:36px;white-space:normal;max-width:100%;font-size:13px}
+.design-audit .saved-gaps .preview-frame{max-width:min(100%,420px);margin:6px 0}
+.design-audit .saved-gaps summary{font-size:14px}
 .design-audit .color-proof{border-top:1px solid var(--line);margin:10px 0;max-width:720px}
 .design-audit .color-proof summary{line-height:1.6}
 .design-audit .color-proof table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
@@ -81,6 +85,7 @@
 .design-audit .preview-frame .preview-layer{position:absolute}
 .design-audit .preview-frame img{display:block;width:100%;height:100%;margin:0;padding:0;border:0;border-radius:0;max-width:none;max-height:none}
 .design-audit .tap-marker{position:absolute;pointer-events:none;border-radius:3px;box-shadow:inset 0 0 0 1px white,0 0 0 2px #a1360a,0 0 0 3px white}
+.design-audit .tap-marker.measured{box-shadow:inset 0 0 0 1px white,0 0 0 2px #14756c,0 0 0 3px white}
 @media(forced-colors:active){.design-audit .tap-marker{outline:2px solid CanvasText;outline-offset:-2px}}
 .design-audit .preview-pair b{font-size:13px;color:var(--muted)}
 .design-audit .preview-pair div:last-child>b{color:var(--accent)}
@@ -156,14 +161,28 @@ function designFieldName(rows,items,index) {
   return items.some(x=>x.index!==index && rows[x.index].label===row.label)?row.label+'（原值 '+row.actual+'）':row.label
 }
 
+// 试算只回传相对当前选择的改动。先还原两份选择，再只标注不同项。
+// 未选或暂缓的项沿用各画面自己的原值，不套用主画面实测值。
+function trialCaptions(rows,picks,first,second) {
+  const choices=[first,second].map(plan=>{
+    const values=new Map(picks.map(p=>[p.index,pickText(p)]))
+    if (plan?.index!==undefined) values.delete(plan.index)
+    for (const p of plan?.changes ?? []) values.set(p.index,pickText(p))
+    return values
+  })
+  const indices=new Set([...choices[0].keys(),...choices[1].keys()])
+  const diff=[...indices].filter(i=>choices[0].get(i)!==choices[1].get(i)).map(index=>({index}))
+  return choices.map(values=>diff.map(({index})=>designFieldName(rows,diff,index)+' '+(values.get(index) ?? '原值')).join(' · '))
+}
+
 // 同一批次的建议和失败试算共享只读入口，切换画面或改选后丢弃迟到的响应。
-function trialProofs(advice,items,rows,picks,screens,captures,source,expired,open,links,location) {
+function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferred},rows,picks,screens,source,expired,open,links,baseline) {
   const {token,options=[]}=captures ?? {}
   let latest=0
   const notes=el('div',{className:'scope',role:'status'})
   const reading=size=>/^(theme\/)?reading\//.test(size)
   const whereOf=({size,mode})=>screens.get(size)+(reading(size)?' · '+({normal:'原字号',large:'字号 200%',spacing:'加大间距'})[mode]:'')
-  async function view(button,{size,mode,trial,kind},title,labels,reason) {
+  async function view(button,{size,mode,trial,kind},title,labels,reason,captions) {
     const ticket=++latest
     const current=()=>ticket===latest && button.isConnected
     notes.textContent='正在读取本次试算截图…'
@@ -176,7 +195,7 @@ function trialProofs(advice,items,rows,picks,screens,captures,source,expired,ope
         return expired(data.error || '试算截图已变化，请重新检查。')
       notes.textContent=''
       compareSize(title,data.width,key=>'data:image/png;base64,'+data[key],labels,
-        {reason,boxes:data.boxes,height:data.height,differences:data.differences})
+        {reason,boxes:data.boxes,height:data.height,differences:data.differences,spacings:data.spacings,captions})
       $('proof').addEventListener('close',()=>$('proofImages').replaceChildren(),{once:true})
     } catch {
       if (current()) notes.textContent='无法打开试算截图，请重试。'
@@ -184,7 +203,10 @@ function trialProofs(advice,items,rows,picks,screens,captures,source,expired,ope
   }
   if (options.length && token) {
     const {kind}=options[0]
-    const labels={before:kind==='both'?'暂缓一组':'当前选择',png:kind==='deferred'?'暂缓一组':'加选内边距'}
+    const labels={before:kind==='both'?'暂缓一组':baseline,png:kind==='deferred'?'暂缓一组':'加选内边距'}
+    const captions=trialCaptions(rows,picks,kind==='both'?deferred:undefined,paddingExtension ?? deferred)
+    const gap=paddingExtension?.padding[0]?.gap ?? deferred?.index
+    const location=captures.gapLocations?.find(x=>x.index===gap)
     const menu=el('select',{'aria-label':'建议对照画面'},options.map(o=>el('option',{},whereOf(o))))
     const index=options.findIndex(o=>o.size===location?.size && o.mode===location.mode)
     if (index>=0) menu.selectedIndex=index
@@ -192,7 +214,7 @@ function trialProofs(advice,items,rows,picks,screens,captures,source,expired,ope
     const button=el('button',{type:'button'},kind==='both'?'对照两个方案':'对照建议')
     button.onclick=()=>{
       const option=options[menu.selectedIndex]
-      view(button,option,whereOf(option),labels,'仅查看本次检查的截图，不会改动勾选。')
+      view(button,option,whereOf(option),labels,'查看不会改动勾选。',captions)
     }
     advice.prepend(el('div',{className:'option-proof'},options.length>1?menu:whereOf(options[0]),button,
       el('span',{className:'scope'},labels.before+' 与 '+labels.png+' · 仅列出已保留且有差异的画面'),notes))
@@ -210,7 +232,7 @@ function trialProofs(advice,items,rows,picks,screens,captures,source,expired,ope
       link.setAttribute('aria-label',label)
       link.title=label
     }
-    button.onclick=()=>view(button,{size,mode,trial},where+' · '+values,{before:'当前选择',png:'未通过的试算'},reason)
+    button.onclick=()=>view(button,{size,mode,trial},where+' · '+values,{before:baseline,png:'未通过的试算'},reason)
     if (link) link.onclick=button.onclick
     item.append(button)
     return item
@@ -222,26 +244,84 @@ function trialProofs(advice,items,rows,picks,screens,captures,source,expired,ope
     notes.parentNode?null:notes,el('ul',{},list)))
 }
 
+/* gapSampleText */
+
+// 把标记放到经核验的同一份图片数据上。收起后释放图片，再打开时重新核验。
+function savedGapView(proof,picture) {
+  const heading='主画面间距实测 · '+proof.width+'×'+proof.height+(proof.dark?' 深色':' 浅色')+' · 第 '+proof.screen+' 屏'
+  const integrity='sha256-'+btoa(String.fromCharCode(...proof.shot.match(/../g).map(x=>parseInt(x,16))))
+  return el('div',{className:'saved-gaps'},el('strong',{},heading),
+    el('p',{className:'scope'},'对比上一个方案与本次成稿，每组展示一对控件。其他尺寸和阅读模式需单独复查。'),
+    proof.samples.map(sample=>{
+      const {comparison,detail,note}=gapSampleText(sample)
+      const area=el('div',{role:'status'})
+      const view=el('details',{},el('summary',{},'查看成稿中的两个控件'),area)
+      let version=0
+      view.ontoggle=async()=>{
+        const id=++version
+        area.replaceChildren()
+        if (!view.open) return
+        const active=()=>id===version && view.open && view.isConnected
+        area.textContent='正在核对成稿截图…'
+        try {
+          const response=await fetch(picture(),{integrity,cache:'no-store',mode:'same-origin'})
+          if (!response.ok) throw new Error()
+          const blob=await response.blob()
+          if (!active()) return
+          const reader=new FileReader()
+          const src=await new Promise((resolve,reject)=>{
+            reader.onload=()=>resolve(reader.result)
+            reader.onerror=reject
+            reader.readAsDataURL(blob)
+          })
+          if (!active()) return
+          const image=el('img',{alt:'成稿控件间距局部截图',src})
+          await image.decode()
+          if (!active()) return
+          const crop=changeCrop(sample.after,proof.width/proof.height)
+          const marks=sample.after.map(b=>el('span',{className:'tap-marker measured','aria-hidden':'true',
+            style:'left:'+b.x+'%;top:'+b.y+'%;width:'+b.w+'%;height:'+b.h+'%'}))
+          const layer=el('div',{className:'preview-layer'},image,marks)
+          Object.assign(layer.style,{width:10000/crop.w+'%',height:10000/crop.h+'%',left:-100*crop.x/crop.w+'%',top:-100*crop.y/crop.h+'%'})
+          const frame=el('div',{className:'preview-frame'},layer)
+          frame.style.setProperty('--ratio',String(proof.width*crop.w/(proof.height*crop.h)))
+          const hide=el('input',{type:'checkbox',onchange:()=>marks.forEach(m=>m.hidden=hide.checked)})
+          area.replaceChildren(el('label',{className:'risk-filter'},hide,'隐藏标记'),frame)
+        } catch {
+          if (active()) area.textContent='无法核对成稿截图，仅显示保存时的读数。'
+        }
+      }
+      return el('div',{className:'gap-sample'},el('strong',{},sample.label+' '+sample.from+'px → '+sample.css+'px'),
+        el('div',{},comparison),el('div',{className:'scope'},detail),note?el('div',{className:'scope'},note):null,view)
+    }))
+}
+
 // 选项一变即丢弃旧结果。仅浏览不同画面时保留汇总，避免把局部建议当作全部画面的建议。
 function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
   const total=records.length+1, reading=records.some(x=>x.reading)
   const theme=records.find(x=>x.theme)?.theme
   const unit=reading?' 组':' 个画面'
-  const title=records.length?'检查全部 '+total+unit:'试算其他规范值'
+  const standard=records.length?'检查全部 '+total+unit:'试算其他规范值'
+  let title=standard,probes=[]
   const start=el('button',{type:'button'},title)
+  const intro=el('div',{className:'scope',hidden:true})
   const status=el('div',{role:'status',className:'scope',tabIndex:-1})
   const list=el('ul',{}), advice=el('div',{})
   const only=el('input',{type:'checkbox'})
   const filter=el('label',{className:'risk-filter',hidden:true},only,'只看需留意的结果')
-  const panel=el('div',{className:'preview-all',hidden:!records.length},start,
+  const panel=el('div',{className:'preview-all',hidden:!records.length},intro,start,
     theme?el('div',{className:'scope'},'主画面为'+(theme.dark?'深色':'浅色')+'。'+(total===2?'':'每组都')+'模拟切换'+(theme.source==='class'?'主题类名':' '+theme.source)+'，系统偏好保持不变。'):null,
     theme && total===2?null:el('div',{className:'scope'},!records.length?'仅检查主画面。先试单项，需要时再试组合。':reading?'包含主画面、已查过的布局和阅读设置。每组阅读设置检查原字号、字号 200% 和加大间距。':'包含主画面和已查过的布局尺寸、配色。'),status,filter,list,advice)
   let active, picks, captures
-  function reset(next) {
+  function reset(next,blank=probes) {
     active?.abort()
     active=null
     captures=undefined
     picks=next
+    probes=blank
+    title=probes.length?'试算可用间距':standard
+    intro.hidden=!probes.length
+    intro.textContent=probes.length?'试算起点 · '+probes.map(p=>designFieldName(rows,picks,p.index)+' '+p.value).join('、')+'。仅在试用后填入目标值。':''
     region.classList.remove('has-batch')
     filter.hidden=true
     only.checked=false
@@ -249,10 +329,11 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
     list.classList.remove('issues-only')
     list.replaceChildren()
     advice.replaceChildren()
+    if (region.querySelector('.gap-sample.gap-selection')) invalidate()
     region.querySelectorAll('.gap-back,.gap-selection').forEach(x=>x.remove())
     status.textContent=''
     start.textContent=title
-    if (!records.length) panel.hidden=true
+    panel.hidden=!records.length && !probes.length
   }
   function run() {
     if (!picks) return
@@ -304,7 +385,7 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
         finished=true
         const count=risks+failed
         const incomplete=!row.complete || failed>0
-        const checked='已检查 '+total+unit+'，'
+        const checked=(probes.length?'试算起点 · ':'')+'已检查 '+total+unit+'，'
         const summary=incomplete?'有 '+failed+unit+'无法复核，暂不推荐替代值。':
           checked+(risks?risks+(reading?' 组需留意':' 个需留意'):'未发现预览风险')
         const filtered=incomplete?summary+' 当前显示 '+count+unit:checked+'仅显示 '+count+unit+'需留意的结果'
@@ -316,6 +397,22 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
         }
         if (incomplete) return
         captures=row.captures
+        if (!risks && captures?.token) for (const sample of row.gapSamples ?? []) {
+          const {size,mode,index}=sample
+          const field=designFieldName(rows,picks,index)
+          const view=seen.get(size)+(records.find(x=>x.key===size)?.reading?' · '+({normal:'原字号',large:'字号 200%',spacing:'加大间距'})[mode]:'')
+          const {title,detail,note}=gapSampleText(sample)
+          const button=el('button',{type:'button','aria-label':'查看'+field+' · '+view+'的两个控件'},'查看'+view+'的两个控件')
+          const origin={sample,token:captures.token,button}
+          button.onclick=()=>show(size,mode,false,origin)
+          advice.append(el('div',{className:'gap-sample'},el('strong',{},field+' '+title),
+            note?el('div',{className:'scope'},note):null,el('div',{className:'scope'},detail),button))
+        }
+        if (probes.length && !risks) {
+          const action=offer(probes,run)
+          if (action) advice.append(action)
+          return
+        }
         const trialLinks=new Map()
         function showProofs() {
           if (!row.rejected?.length && !captures?.options?.length) return
@@ -326,10 +423,8 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
             status.textContent=message
             status.focus()
           }
-          const gap=row.paddingExtension?.padding[0]?.gap ?? row.deferred?.index
-          trialProofs(advice,row.rejected ?? [],rows,picks,seen,captures,source,expired,
-            row.rejected?.length===1 && !advice.querySelector('button'),trialLinks,
-            captures?.gapLocations?.find(x=>x.index===gap))
+          trialProofs(advice,row,rows,picks,seen,source,expired,
+            row.rejected?.length===1 && !advice.querySelector('button'),trialLinks,probes.length?'试算起点':'当前选择')
         }
         function gapSource(index,text) {
           const location=captures?.gapLocations?.find(x=>x.index===index)
@@ -358,7 +453,7 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
             })
             container.append(el('p',{className:'scope'},'按控件尺寸不变估算所需间距。'+(linked?'点带下划线的数值查看对应控件。':'')),
               el('table',{className:'gap-plan','aria-label':'排列间距试用明细'},
-                el('thead',{},el('tr',{},['原间距','约需','已选','试用'].map(t=>el('th',{scope:'col'},t)))),
+                el('thead',{},el('tr',{},['原间距','约需',probes.length?'起点':'已选','试用'].map(t=>el('th',{scope:'col'},t)))),
                 el('tbody',{},lines)))
             return
           }
@@ -477,7 +572,7 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
           advice.append(el('p',{className:'scope'},'没有通用的近似文字色。按'+(theme?'页面主题':'系统浅色和深色')+'分别设置后，所查画面均未发现预览风险。'))
           const choice=offer(row.themed,run)
           if (choice) advice.append(choice)
-        } else if (row.alternatives.length) {
+        } else if (!probes.length && row.alternatives.length) {
           advice.append(el('p',{className:'scope'},'以下文字色在全部画面的原字号下均达到对比度要求。试用后会重新检查全部画面。'))
           for (const item of row.alternatives) {
             const choice=offer(item,run)
@@ -513,7 +608,7 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
     auditPreviewTask=auditPreviewTask.then(async()=>{
       if (!current()) return
       try {
-        await readDesignResults({...source(),picks,sizes:records.map(x=>x.key),capture:true},controller.signal,receive)
+        await readDesignResults({...source(),picks,sizes:records.map(x=>x.key),capture:true,...(probes.length?{probe:true}:{})},controller.signal,receive)
         if (!finished) throw new Error('检查中断，请重新检查。')
       } catch(e) {
         if (current()) {
@@ -532,7 +627,7 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
     start.textContent='重新'+title
     status.textContent='已停止，保留当前结果。'
   }
-  return {panel,reset,run,snapshot:size=>captures?.sizes.includes(size)?captures.token:undefined,
+  return {panel,reset,run,start,snapshot:size=>captures?.sizes.includes(size)?captures.token:undefined,
     hasCaptures:()=>!!captures}
 }
 
@@ -576,19 +671,22 @@ function designPreview(picture, source, run, menus, apply) {
   const undoText=el('span',{}), undo=el('button',{type:'button'},'撤销试用')
   const undoRow=el('div',{className:'trial-undo',hidden:true},undoText,undo)
   region.append(batch.panel,undoRow)
-  if (fits.length) region.append(el('label',{className:'preview-size'},'预览画面',sizes))
+  const sizeLabel=el('label',{className:'preview-size'},'预览画面',sizes)
+  if (fits.length) region.append(sizeLabel)
   if (settings.length) region.append(modeLabel)
   const head=el('div',{className:'preview-head'},status,expand)
   region.append(head,content)
-  let timer, revision = 0, selection, snapshot
+  let timer, revision = 0, selection, snapshot,probes=[],effective
   modes.onchange=()=>update(selection,true)
   sizes.onchange=()=>update(selection)
   measureAgain.onclick=()=>{
-    batch.reset(selection)
+    batch.reset(effective)
     showPreview(sizes.value,modes.value)
   }
   function offer(item,again,added=[],actionLabel) {
-    const changes=Array.isArray(item)?item:[item]
+    const plan=Array.isArray(item)?item:[item]
+    // 服务端只返回相对试算起点的变动。未替换的空项也必须按实际复核过的值一起试用。
+    const changes=plan.concat(probes.filter(p=>!plan.some(x=>x.index===p.index)))
     const available=()=>changes.every(({index,value,themes})=>{
       const menu=menus.get(index)
       const valid=added.includes(index) ? !selection?.some(p=>p.index===index) &&
@@ -603,6 +701,7 @@ function designPreview(picture, source, run, menus, apply) {
     const fields=defer?selection:changes
     const fieldName=x=>designFieldName(run.designAudit.rows,fields,x.index)
     const label=defer?'暂缓'+fieldName(changes[0])+'，试用其余 '+(selection.length-1)+' 组':
+      probes.length?(added.length?'加选并试用':'试用')+changes.map(x=>fieldName(x)+' '+pickText(x)).join('、'):
       !added.length && changes.some(x=>x.themes) && changes.every(x=>x.value.startsWith('#'))?'分主题试用 · '+changes.map(x=>'原色 '+run.designAudit.rows[x.index].actual+' → '+pickText(x)).join('，'):
       added.length || changes.length>1?(added.length?'加选并试用 · ':'一起试用 · ')+changes.map(x=>{
       const row=run.designAudit.rows[x.index]
@@ -613,17 +712,19 @@ function designPreview(picture, source, run, menus, apply) {
     return el('button',{type:'button',onclick:()=>{
       if (!available()) return
       const previous=defer?selection:changes.map(({index})=>selection.find(p=>p.index===index) ?? {index,value:menus.get(index).value,checked:false})
-      apply(changes)
+      // 暂缓空项时维持留空，之后重新勾选也不能把试算起点当作手选值。
+      apply(changes.map(p=>p.checked===false && probes.some(x=>x.index===p.index)?{...p,value:''}:p))
       undoText.textContent=defer?'已暂缓'+row.label+'，保留 '+row.actual+'。'+changes.slice(1).map(x=>'已试用'+fieldName(x)+' '+pickText(x)).join('、'):
         '已试用'+changes.map(x=>fieldName(x)+' '+pickText(x)).join('、')
       undoRow.hidden=false
       undo.onclick=()=>{
         apply(previous,defer)
-        status.focus({preventScroll:true})
+        if (probes.length) batch.start.focus()
+        else status.focus({preventScroll:true})
       }
       if (again) again()
       else status.focus({preventScroll:true})
-    }},actionLabel ?? label)
+    }},probes.length && changes.length>plan.length?label:actionLabel ?? label)
   }
   function display({png,before,width,height,boxes,targetPairs,review,canTry,pageDark,previous=run.designAudit.review,warnings=[],alternatives=[],readings=[],riskModes=[],reused,fromBatch},link) {
     const src = {before:before?'data:image/png;base64,'+before:picture(), after:'data:image/png;base64,'+png}
@@ -637,7 +738,7 @@ function designPreview(picture, source, run, menus, apply) {
       return {key,frame,layer,image}
     })
     // 前后共用取景范围，标记跟随各自原图缩放，整屏对照和另存仍用原始截图。
-    let target=targetPairs?.[link?.pair ?? 0]
+    let target=link?.sample ?? targetPairs?.[link?.pair ?? 0]
     function locate(active) {
       const area=active?[...target.before,...target.after]:boxes
       const crop=area.length?changeCrop(area,width/height):{x:0,y:0,w:100,h:100}
@@ -655,7 +756,7 @@ function designPreview(picture, source, run, menus, apply) {
         image.removeAttribute('aria-description')
         if (!active) continue
         const positions=target[key].map(({x,y,w,h})=>{
-          const mark=el('span',{className:'tap-marker','aria-hidden':'true'})
+          const mark=el('span',{className:link?.sample?'tap-marker measured':'tap-marker','aria-hidden':'true'})
           Object.assign(mark.style,{left:x+'%',top:y+'%',width:w+'%',height:h+'%'})
           layer.append(mark)
           return '距左 '+Math.round(x*width/100)+'、距顶 '+Math.round(y*height/100)+'，大小 '+Math.round(w*width/100)+' × '+Math.round(h*height/100)
@@ -675,6 +776,16 @@ function designPreview(picture, source, run, menus, apply) {
     status.textContent=themeLabel+(modeLabel.hidden?estimate:modes.selectedOptions[0].textContent)+origin
     if (!modeLabel.hidden) status.append(el('div',{},'按原字号验收，'+estimate))
     content.replaceChildren(pair)
+    if (link?.sample) {
+      const {comparison,detail}=gapSampleText(link.sample)
+      const focus=el('input',{type:'checkbox',checked:true,onchange:()=>locate(focus.checked)})
+      const back=el('button',{type:'button',className:'gap-back',onclick:()=>{
+        link.button.focus({preventScroll:true})
+        link.button.scrollIntoView({block:'center'})
+      }},'返回间距实测值')
+      content.prepend(el('div',{className:'gap-sample gap-selection'},el('strong',{},comparison),
+        el('div',{className:'scope'},detail),el('label',{className:'risk-filter'},focus,'标出实测的两个控件'),back))
+    }
     if (readings.length) status.append(el('div',{},readings.join(' ')))
     if (warnings.length) {
       const risk=el('div',{className:'preview-risk'},el('p',{role:'alert'},warnings.join(' ')))
@@ -740,18 +851,23 @@ function designPreview(picture, source, run, menus, apply) {
   function update(picks,reuse=false,link) {
     if (!reuse || picks!==selection) snapshot=undefined
     clearPreview()
-    if (picks!==selection) {
-      batch.reset(picks)
+    const changed=picks!==selection
+    if (changed) {
+      probes=picks?.filter(p=>!p.value).map(({index})=>({index,value:run.designAudit.rows[index].gapProbe})) ?? []
+      effective=probes.length?picks.map(p=>probes.find(x=>x.index===p.index) ?? p):picks
+      batch.reset(effective,probes)
       undoRow.hidden=true
       undo.onclick=null
     }
     selection=picks
     const size=sizes.value || undefined
-    modeLabel.hidden=!fits.find(x=>x.key===size)?.reading
+    const waiting=changed && probes.length>0
+    sizeLabel.hidden=waiting
+    modeLabel.hidden=waiting || !fits.find(x=>x.key===size)?.reading
     const mode=modeLabel.hidden?undefined:modes.value
     const id = revision
     region.hidden = !picks
-    if (!picks) return
+    if (!picks || waiting) {status.textContent='';return}
     status.textContent = '正在预览修正效果…'
     const current = () => id === revision && region.isConnected
     const load = async () => {
@@ -760,11 +876,12 @@ function designPreview(picture, source, run, menus, apply) {
       const ticket=batch.snapshot(size ?? '') ?? (mode && !batch.hasCaptures()?snapshot ?? true:undefined)
       try {
         if (link && ticket!==link.token) link=undefined
-        const response = await fetch('/api/previewDesign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...source(),picks,size,mode,snapshot:ticket})})
+        const response = await fetch('/api/previewDesign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...source(),picks:effective,size,mode,snapshot:ticket})})
         const data = await response.json()
         if (!response.ok) throw new Error(data.error)
         if (!current()) return
-        if (link && (!data.fromBatch || data.snapshot!==link.token || data.targetPairs?.[link.pair]?.gap?.index!==link.index))
+        if (link && (!data.fromBatch || data.snapshot!==link.token ||
+          (link.sample ? data.warnings?.length : data.targetPairs?.[link.pair]?.gap?.index!==link.index)))
           throw new Error('间距对应的控件已变化，请重新检查。')
         snapshot=data.fromBatch?undefined:data.snapshot
         measureAgain.hidden=!data.snapshot
@@ -773,7 +890,7 @@ function designPreview(picture, source, run, menus, apply) {
       } catch (e) {
         if (!current()) return
         const remeasure=mode || typeof ticket==='string'
-        if (remeasure) batch.reset(picks)
+        if (remeasure) batch.reset(effective)
         snapshot=undefined
         status.textContent = '无法预览，' + (e instanceof TypeError ? '请检查与 GlowUI 的连接' : e.message)
         content.replaceChildren(el('button',{type:'button',onclick:()=>showPreview(sizes.value,mode)},remeasure?'重新测量':'重新预览'))
@@ -816,6 +933,8 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
   if (run.designRepair) {
     const {count,previous} = run.designRepair
     panel.append(el('p',{className:'fix-result'},'已按所选值另存 ' + count + ' 处修正，复查待核对项 ' + previous + ' → ' + report.review + '。'))
+    const proof=checkedGapProof(run.designRepair.gapProof)
+    if (proof) panel.append(savedGapView(proof,picture))
   }
   const scope = size ? ' ' + size.replace('x','×').replace('-dark',' 深色') + ' 的截图' : '当前屏'
   if (count) panel.append(note('按出稿时的规范 ' + (run.designSha || '').slice(0,8) + ' 核对' + scope + '。' +
@@ -862,9 +981,13 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
     const update = () => {
       let n = 0, missing = false
       for (const [i,v] of selected) { n += report.rows[i].count; missing ||= !v.value }
-      hint.textContent = missing ? '请为已选偏差选择目标值' : n ? '已选 ' + n + ' 处，另存新方案，不用 AI' : '勾选要修正的偏差，另存新方案，不用 AI'
+      const canProbe=missing && !blocked && preview && picks().every(p=>{
+        const row=report.rows[p.index]
+        return p.value || (row.gapProbe && row.choices?.includes(row.gapProbe))
+      })
+      hint.textContent = canProbe?'可先试算间距，也可手选目标值':missing ? '请为已选偏差选择目标值' : n ? '已选 ' + n + ' 处，另存新方案，不用 AI' : '勾选要修正的偏差，另存新方案，不用 AI'
       action.disabled = blocked || missing || !n
-      preview?.update(action.disabled ? null : picks())
+      preview?.update(action.disabled && !canProbe ? null : picks())
     }
     action.onclick = async () => {
       action.disabled = true
@@ -892,6 +1015,8 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
       const suggestion = row.recommendation
       const recommended = row.choices?.includes(suggestion?.value) ? suggestion.value : ''
       const tip = recommended && value(!size && row.label.endsWith('文字颜色')?'主画面推荐':'推荐',recommended)
+      const shortfall=row.gapNote
+      if (shortfall) sample.append(el('div',{className:'scope'},shortfall))
       if (tip && (canPick || size)) {
         tip.className = 'recommended'
         const reason=!size && row.label.endsWith('文字颜色')?'按原字号和背景试色':suggestion.reason
@@ -912,6 +1037,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
           menus.set(index,menu)
           // 手选或试算后，原先按距离给出的推荐只供参考，避免与已复查的值混淆。
           const originalTip = tip?.textContent
+          if (shortfall) for (const control of [box,menu]) control.setAttribute('aria-description',shortfall)
           function updateTip() {
             if (!tip) return
             if (!recommended.startsWith('#')) {

@@ -96,3 +96,6 @@ figure a:target{display:block;outline:3px solid #d52a00;outline-offset:1px;box-s
   .jump,.comparison input,.comparison label,.comparison summary b{display:none}
   .sample,.comparison{break-inside:avoid}
 }
+.saved-gaps .crops{grid-template-columns:minmax(0,420px)}
+.saved-gaps .observed{border-color:var(--accent)}
+.saved-gaps summary{cursor:pointer}

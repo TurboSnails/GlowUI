@@ -32,7 +32,7 @@ export type Node = {
   /** 阅读检查使用不含 ID 的结构路径，用于把标注对应到当前元素。 */
   structure?: string
   control?: boolean
-  /** 规范修正时记录可命中控件的精确视口坐标。间距边界不能按截图倍率或四舍五入后的框判断。 */
+  /** 规范验收和修正时记录可命中控件的精确视口坐标。间距边界不能按截图倍率或四舍五入后的框判断。 */
   tapBox?: Rect & { path:string }
   /** 隐藏溢出导致控件外框被裁切，供修正前后按结构配对。 */
   clippedTapPath?: string
@@ -84,8 +84,8 @@ export type Node = {
   designTypography?: string
   fontFamily?: string
   gapLayout?: boolean
-  /** 仅用于预览时把按钮的结构路径对应到实际的排列容器。 */
-  gapFlow?: {path:string; vertical:boolean}
+  /** 核对规范和预览时将按钮对应到排列容器。固定单行还可估算裁切前的间距上限。 */
+  gapFlow?: {path:string; vertical:boolean; cap?:{axis:string; maximum:number}}
   style: Record<string, string>
   /** 选中、勾选、展开等语义状态。 */
   state: string
@@ -148,14 +148,14 @@ export function measureComparison(page:Page) {
 }
 
 export type ComparedPage = {m:Measurement; imageNames?:ImageName[]; fields:ComparedField[]; submission:Submission; links:ComparedLink[]}
-export async function measurePage(page:Page,forReading:ReadingMeasurement,withPaths:boolean,mode?:'file'|'project'|'rewrite'):Promise<ComparedPage> {
+export async function measurePage(page:Page,forReading:ReadingMeasurement,withPaths:boolean,mode?:'file'|'project'|'rewrite',spacing=false):Promise<ComparedPage> {
   // 过渡动画没走完时读到的是旧值，会把生效的改动误判为没生效。
   await pauseTransitions(page)
   await markScroller(page)
   // 淡入动画的第一帧是全透明的，这时测量会以为内容不见了。与截图的处理一致：有终点的走到终点，无限循环的回到静止状态。
   const animations=await page.evaluateHandle(settleAnimations)
   const widgets=mode && mode!=='rewrite' ? await page.evaluateHandle(ariaOptions).catch(async e=>{await animations.dispose(); throw e}) : null
-  const {identities,nativeKeys,anchors,...result}=await page.evaluate(([props, mainAttr, reading, paths, capture, aria, animated]: readonly [readonly string[], string, ReadingMeasurement, boolean, 'file'|'project'|'rewrite'|undefined, ReturnType<typeof ariaOptions>|null, ReturnType<typeof settleAnimations>]) => {
+  const {identities,nativeKeys,anchors,...result}=await page.evaluate(([props, mainAttr, reading, paths, capture, aria, animated, targets]: readonly [readonly string[], string, ReadingMeasurement, boolean, 'file'|'project'|'rewrite'|undefined, ReturnType<typeof ariaOptions>|null, ReturnType<typeof settleAnimations>, boolean]) => {
     const comparing = capture==='rewrite' ? undefined : capture
     const main = document.querySelector(`[${mainAttr}]`), down = scrollY + (main?.scrollTop ?? 0)
     const round = (n: number) => Math.round(n * 10) / 10
@@ -598,6 +598,27 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
     const editors = new Set<HTMLElement>()
     const sharedSelector='button,a[href],input,select,textarea,[role="button"],[role="link"],[role="tab"]'
     const tapSelector='button,a[href],summary,input:is([type=button i],[type=submit i],[type=reset i],[type=image i]),[role~="button" i],[role~="link" i],[role~="tab" i],[role~="switch" i],[role~="menuitem" i]'
+    // 仅估算从起点排列、不会伸缩的单排控件。按末端实测余量均分，保留小数和内边距。
+    function gapCap(el:Element,r:DOMRect,s:CSSStyleDeclaration) {
+      if (!s.display.includes('flex') || s.flexWrap!=='nowrap' || !['normal','flex-start'].includes(s.justifyContent) ||
+          s.writingMode!=='horizontal-tb' || s.transform!=='none') return
+      const x=s.flexDirection.startsWith('row')
+      if (!['hidden','clip'].includes(x?s.overflowX:s.overflowY)) return
+      const gap=x?s.columnGap:s.rowGap
+      if (!gap.endsWith('px') || el.children.length<2) return
+      const reverse=s.flexDirection.endsWith('reverse')!==(x && s.direction==='rtl')
+      let room=Infinity
+      for (const child of el.children) {
+        if (!child.matches(tapSelector)) return
+        const c=getComputedStyle(child), box=child.getBoundingClientRect()
+        if (!box.width || !box.height || c.flexShrink!=='0' || c.flexGrow!=='0' ||
+            c.position!=='static' || c.transform!=='none') return
+        const free=x ? reverse?box.left-r.left-parseFloat(s.borderLeftWidth):r.right-box.right-parseFloat(s.borderRightWidth)
+          : reverse?box.top-r.top-parseFloat(s.borderTopWidth):r.bottom-box.bottom-parseFloat(s.borderBottomWidth)
+        room=Math.min(room,free)
+      }
+      if (room>=0) return {axis:x?'column-gap':'row-gap',maximum:parseFloat(gap)+room/(el.children.length-1)}
+    }
     function tapBox(el:Element,r:DOMRect,s:CSSStyleDeclaration) {
       if (r.left<0 || r.top<0 || r.right>innerWidth || r.bottom>innerHeight ||
           s.display==='inline' || s.pointerEvents==='none' || !el.matches(tapSelector) ||
@@ -745,7 +766,7 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
       const control = disclosure || paths && el.matches('button,a[href],input,select,textarea,[role]')
       const identity=byElement.get(el) ?? (disclosure && el.localName==='summary' ? byElement.get(el.parentElement!) : undefined)
       const readingControl=reading && seen ? readControl(el,s) : undefined
-      const tap=reading==='preview' && seen && !shownRect && tapBox(el,r,s)
+      const tap=targets && seen && !shownRect && tapBox(el,r,s)
       let clippedTap=false,tapClip:Node['tapClip']
       if (reading==='preview' && (!seen || shownRect) && el.matches(tapSelector)) {
         const cut=(element:Element,padding:string,amount:number)=>{
@@ -782,8 +803,8 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
         : undefined
       const structure = paths && selector.startsWith('#') ? selectorOf(el,true) : undefined
       const gapLayout=/flex|grid/.test(s.display)
-      const gapFlow=reading==='preview' && gapLayout && (s.rowGap!=='normal' || s.columnGap!=='normal') ?
-        {path:structure ?? (selector.startsWith('#')?selectorOf(el,true):selector), vertical:s.writingMode!=='horizontal-tb'} : undefined
+      const gapFlow=targets && gapLayout && (s.rowGap!=='normal' || s.columnGap!=='normal') ?
+        {path:structure ?? (selector.startsWith('#')?selectorOf(el,true):selector), vertical:s.writingMode!=='horizontal-tb',cap:gapCap(el,r,s)} : undefined
       if (comparing==='file') noteFlow(structure ?? selector,s)
       const effects=animated.get(el)
       if (effects && seen) motion.push({index:nodes.length,path:selectorOf(el,true),effects})
@@ -870,7 +891,7 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
       }
     }
     return { identities,nativeKeys,anchors,fields, submission, links, m:{ ...(markers.length===1?{pageTheme:markers[0]}:{}),rootFontSize: parseFloat(getComputedStyle(d).fontSize), ...(Object.keys(tabFlows).length?{tabFlows}:{}), ...(motion.length?{motion}:{}),width: innerWidth, height: innerHeight, top: round(down), step: main?.clientHeight ?? innerHeight, lead: main ? round(main.getBoundingClientRect().top) : 0, scrollWidth: d.scrollWidth, scrollHeight: d.scrollHeight + (main ? main.scrollHeight - main.clientHeight : 0), nodes } }
-  }, [STYLE_PROPS, MAIN, forReading, withPaths || !!mode, mode, widgets, animations] as const).finally(()=>Promise.all([widgets?.dispose(),animations.dispose()]))
+  }, [STYLE_PROPS, MAIN, forReading, withPaths || !!mode, mode, widgets, animations, spacing || forReading==='preview'] as const).finally(()=>Promise.all([widgets?.dispose(),animations.dispose()]))
   if (anchors.length) rememberAuditAnchors(result.m,anchors)
   for (const [index,keys] of nativeKeys) rememberIdentifiers(result.submission.native!.controls[index]!,keys)
   for (const [index,keys] of identities) rememberIdentifiers(result.m.nodes[index],keys)

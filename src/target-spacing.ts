@@ -21,7 +21,7 @@ function clearance(a:Box,b:Box) {
 }
 
 export type TargetPair = {before:Rect[];after:Rect[];detail:string;gap?:{index:number;minimum:number}}
-type Risk = {a:Box;b:Box;gap:ReturnType<typeof clearance>;hint?:TargetPair['gap']}
+type Risk = {a:Box;b:Box;gap:ReturnType<typeof clearance>;remaining?:ReturnType<typeof clearance>;hint?:TargetPair['gap']}
 const bySeverity=(x:Risk,y:Risk)=>x.gap.margin-y.gap.margin ||
   Math.min(x.a.y,x.b.y)-Math.min(y.a.y,y.b.y) || x.a.x-y.a.x
 const displayLimit=50
@@ -53,7 +53,7 @@ export function mergeGapHints(into:GapHints,from:GapHints) {
   for (const [key,value] of from) into.set(key,Math.max(value,into.get(key) ?? 0))
 }
 
-function gapHint(a:Box,b:Box,shortfall:number,layouts:Map<string,Node>,hints:GapHints,targets?:ReadonlyMap<string,number>) {
+function gapHint(a:Box,b:Box,shortfall:number,layouts:Map<string,Node>) {
   // 只有一条轴分离时才推测方向。斜对角和重叠的控件仍告警，不推算间距。
   const horizontal=a.x+a.w<=b.x || b.x+b.w<=a.x
   const vertical=a.y+a.h<=b.y || b.y+b.h<=a.y
@@ -71,53 +71,167 @@ function gapHint(a:Box,b:Box,shortfall:number,layouts:Map<string,Node>,hints:Gap
     if (!current?.endsWith('px')) return
     const key=gapKey(owner.selector,axis)
     // 按控件大小不变、间距增加多少就分开多少估算。换行、轨道伸缩等由重放验证。
-    const minimum=parseFloat(current)+shortfall
-    hints.set(key,Math.max(minimum,hints.get(key) ?? 0))
-    const index=targets?.get(key)
-    return index===undefined?undefined:{index,minimum}
+    const css=parseFloat(current)
+    return {key,css,minimum:css+shortfall}
   }
 }
 
-export function targetCrowding(before:Measurement,after:Measurement,targetsByGap?:ReadonlyMap<string,number>) {
-  const boxes=(m:Measurement)=>m.nodes.flatMap(n=>n.tapBox?[n.tapBox]:[])
-  const targets=boxes(after)
+const percent=(m:Measurement,{x,y,w,h}:Box)=>({x:100*x/m.width,y:100*y/m.height,w:100*w/m.width,h:100*h/m.height})
+type Space={axis:'x'|'y';px:number;boxes:Rect[]}
+export type TargetTrace={paths:[string,string];current:Space}
+export type MeasuredSpace={pair:number;current:Space;actual:Space}
+
+// gap 是轨道间距。轨道伸展后，两个可点击外框之间的实际空白可能更大。
+function space(m:Measurement,a:Box,b:Box):Space|undefined {
+  const x=Math.max(a.x-b.x-b.w,b.x-a.x-a.w)
+  const y=Math.max(a.y-b.y-b.h,b.y-a.y-a.h)
+  if ((x>=0)===(y>=0)) return
+  return {axis:x>=0?'x':'y',px:Math.max(x,y),boxes:[percent(m,a),percent(m,b)]}
+}
+
+// 仅在本轮试算期间按结构路径匹配。裁切、换行导致轴改变或只剩一项时，省略这对读数。
+export function measureSpaces(m:Measurement,traces?:TargetTrace[]):MeasuredSpace[] {
+  if (!traces?.length) return []
+  const taps=new Map(m.nodes.flatMap(n=>n.tapBox?[[n.tapBox.path,n.tapBox] as const]:[]))
+  return traces.flatMap(({paths,current},pair)=>{
+    const a=taps.get(paths[0]),b=taps.get(paths[1])
+    const actual=a && b && space(m,a,b)
+    return actual?.axis===current.axis?[{pair,current,actual}]:[]
+  })
+}
+
+const boxes=(m:Measurement)=>m.nodes.flatMap(n=>n.tapBox?[n.tapBox]:[])
+const layoutsOf=(m:Measurement)=>new Map(m.nodes.filter(n=>n.gapFlow).map(n=>[n.gapFlow!.path,n]))
+
+// 初次推荐和复查使用同一组几何判定。按影响范围的左边界排序，排除不可能相交的远处控件。
+function* nearbyPairs(targets:Box[],shrink=0) {
   if (!targets.some(small)) return
-  const original=new Map(boxes(before).map(b=>[b.path,b]))
-  const layouts=new Map(after.nodes.filter(n=>n.gapFlow).map(n=>[n.gapFlow!.path,n]))
-  const gaps:GapHints=new Map()
   targets.sort((a,b)=>left(a)-left(b))
-  const risks:Risk[]=[], paths=new Set<string>()
-  let count=0
   for (const [i,a] of targets.entries()) {
-    const end=right(a)
+    const end=right(a)+shrink
     for (let j=i+1;j<targets.length && left(targets[j])<end;j++) {
       const b=targets[j]
       if (!small(a) && !small(b)) continue
       const gap=clearance(a,b)
-      if (gap.margin>=0) continue
-      const oldA=original.get(a.path),oldB=original.get(b.path)
-      if (oldA && oldB && gap.margin>=clearance(oldA,oldB).margin) continue
-      paths.add(a.path).add(b.path)
-      const hint=layouts.size?gapHint(a,b,-gap.margin,layouts,gaps,targetsByGap):undefined
-      count++
-      risks.push({a,b,gap,hint})
-      // 密集网格可能产生大量相邻组合。只限制展示与另存，不截断计数和试算依据。
-      if (risks.length===displayLimit*2) risks.sort(bySeverity).splice(displayLimit)
+      if (gap.margin<shrink) yield {a,b,gap}
     }
+  }
+}
+
+export function initialGapHints(m:Measurement,maxShrink:number):GapHints {
+  const gaps:GapHints=new Map(),layouts=layoutsOf(m)
+  // 原稿恰好相切时余量为零。初选要考虑缩小后可能引入的风险，复查仍只报实测不足。
+  if (layouts.size) for (const {a,b,gap} of nearbyPairs(boxes(m),maxShrink)) {
+    const hint=gapHint(a,b,-gap.margin,layouts)
+    if (hint && hint.minimum>0) gaps.set(hint.key,Math.max(hint.minimum,gaps.get(hint.key) ?? 0))
+  }
+  return gaps
+}
+
+export type GapSample={
+  index:number;css:number;axis:Space['axis'];px:number;previous:number
+  distance:number;limit:number;before:Rect[];after:Rect[]
+}
+
+export type GapProof={
+  shot:string;width:number;height:number;screen:number;dark:boolean
+  samples:(Omit<GapSample,'index'|'before'> & {label:string;from:number})[]
+}
+
+// 运行文件可在工具外编辑。只有已知的规范名称和有效的百分比位置才用于标注截图。
+export function checkedGapProof(proof?:GapProof) {
+  if (!proof || typeof proof.shot!=='string' || !/^[a-f0-9]{64}$/.test(proof.shot) || typeof proof.dark!=='boolean' ||
+      ![proof.width,proof.height,proof.screen].every(n=>Number.isSafeInteger(n) && n>0) ||
+      !Array.isArray(proof.samples) || !proof.samples.length || proof.samples.length>12) return
+  for (const item of proof.samples) {
+    if (!item || !['排列间距','排列间距（列）','排列间距（行）'].includes(item.label) ||
+        !['x','y'].includes(item.axis) || ![12,24].includes(item.limit) || item.distance<item.limit ||
+        ![item.from,item.css,item.px,item.previous,item.distance].every(n=>Number.isFinite(n) && n>=0) ||
+        !Array.isArray(item.after) || item.after.length!==2 || !item.after.every(r=>r &&
+          [r.x,r.y,r.w,r.h].every(n=>Number.isFinite(n) && n>=0) && r.w>0 && r.h>0 &&
+          r.x+r.w<=100.00001 && r.y+r.h<=100.00001)) return
+  }
+  return proof
+}
+
+// 预览、保存记录和离线报告共用读数单位与精度。
+export function gapSampleText(sample:Omit<GapSample,'index'|'before'>) {
+  const px=(n:number)=>+(n.toFixed(3))+'px'
+  const {axis,previous,css,distance,limit}=sample
+  const detail=limit===24?'两个小控件中心相距 ':'小控件中心距相邻控件边缘 '
+  const difference=sample.px-css
+  return {title:px(css)+'，实测外框间距 '+px(sample.px),
+    note:Math.abs(difference)<0.001?'':'外框间距比设置值'+(difference>0?'大 ':'小 ')+px(Math.abs(difference))+'。对齐方式、网格轨道或外边距都可能影响实际距离。',
+    detail:detail+px(distance)+'（参考下限 '+limit+'px）',
+    comparison:(axis==='x'?'水平':'垂直')+'外框间距'+(previous===sample.px?'保持 ':' '+px(previous)+' → ')+px(sample.px)}
+}
+
+// 仅解释已检查的同一对控件。用余量比较中心距离和中心到边缘的距离，不能直接比较两种读数。
+export function gapSamples(before:Measurement,after:Measurement,selected:ReadonlyMap<string,number>) {
+  const result=new Map<number,GapSample>()
+  if (!selected.size) return result
+  const original=new Map(boxes(before).map(b=>[b.path,b]))
+  const layouts=layoutsOf(after),prior=layoutsOf(before)
+  for (const {a,b,gap} of nearbyPairs(boxes(after),24)) {
+    if (gap.margin<0) continue
+    const hint=gapHint(a,b,0,layouts)
+    if (!hint) continue
+    const index=selected.get(hint.key)
+    if (index===undefined) continue
+    const best=result.get(index)
+    if (best && best.distance-best.limit<=gap.margin) continue
+    const x=original.get(a.path),y=original.get(b.path)
+    if (!x || !y || gapHint(x,y,0,prior)?.key!==hint.key) continue
+    const from=space(before,x,y),to=space(after,a,b)
+    if (!from || !to || from.axis!==to.axis) continue
+    result.set(index,{index,css:hint.css,axis:to.axis,px:to.px,previous:from.px,
+      distance:gap.distance,limit:gap.limit,before:from.boxes,after:to.boxes})
+  }
+  return result
+}
+
+export function targetCrowding(before:Measurement,after:Measurement,targetsByGap?:ReadonlyMap<string,number>,traces?:TargetTrace[]) {
+  const original=new Map(boxes(before).map(b=>[b.path,b]))
+  const layouts=layoutsOf(after)
+  const gaps:GapHints=new Map()
+  const risks:Risk[]=[], paths=new Set<string>()
+  let count=0,remainingCount=0
+  for (const {a,b,gap} of nearbyPairs(boxes(after))) {
+    const oldA=original.get(a.path),oldB=original.get(b.path)
+    const old=oldA && oldB && clearance(oldA,oldB)
+    const remaining=old && gap.margin>=old.margin?old:undefined
+    // 普通比较只报新增或加重。主动修正了这一轴时，仍有缺口的方案不能通过试算。
+    if (remaining && !targetsByGap?.size) continue
+    const estimate=layouts.size?gapHint(a,b,-gap.margin,layouts):undefined
+    const index=estimate && targetsByGap?.get(estimate.key)
+    if (remaining && index===undefined) continue
+    if (remaining) remainingCount++
+    if (estimate) gaps.set(estimate.key,Math.max(estimate.minimum,gaps.get(estimate.key) ?? 0))
+    const hint=estimate && index!==undefined?{index,minimum:estimate.minimum}:undefined
+    paths.add(a.path).add(b.path)
+    count++
+    risks.push({a,b,gap,hint,remaining})
+    // 密集网格可能产生大量相邻组合。只限制展示与另存，不截断计数和试算依据。
+    if (risks.length===displayLimit*2) risks.sort(bySeverity).splice(displayLimit)
   }
   if (!count) return
   const selectors=new Set(after.nodes.flatMap(n=>n.tapBox && paths.has(n.tapBox.path)?[n.selector]:[]))
-  const percent=(m:Measurement,{x,y,w,h}:Box)=>({x:100*x/m.width,y:100*y/m.height,w:100*w/m.width,h:100*h/m.height})
   const findings:Finding[]=[], pairs:TargetPair[]=[]
   const limit=count>displayLimit?'仅列出最拥挤的 '+displayLimit+' 对。':''
-  for (const {a,b,gap,hint} of risks.sort(bySeverity).slice(0,displayLimit)) {
-    const px=Math.floor(gap.distance*100)/100+'px'
-    const detail=(gap.limit===24?'两个小控件中心相距 ':'小控件中心距相邻控件边缘 ')+px+'，不足 '+gap.limit+'px'
+  for (const {a,b,gap,hint,remaining} of risks.sort(bySeverity).slice(0,displayLimit)) {
+    const px=(value:number)=>Math.floor(value*100)/100+'px'
+    const prior=remaining?.limit===gap.limit && px(remaining.distance)!==px(gap.distance)?px(remaining.distance)+' → ':''
+    const detail=(remaining?'原有风险仍在。':'')+(gap.limit===24?'两个小控件中心相距 ':'小控件中心距相邻控件边缘 ')+
+      prior+px(gap.distance)+'，不足 '+gap.limit+'px'
     const oldA=original.get(a.path),oldB=original.get(b.path)
     // 仅关联规范行号和数值，不传控件标识。原图找不齐同一对时，不用新图位置猜测原位置。
     const pair={
       before:oldA && oldB ? [percent(before,oldA),percent(before,oldB)] : [],
       after:[percent(after,a),percent(after,b)],detail,...(hint?{gap:hint}:{})
+    }
+    if (hint && traces) {
+      const current=space(after,a,b)
+      if (current) traces.push({paths:[a.path,b.path],current})
     }
     pairs.push(pair)
     const prefix=count===1?'':'第 '+pairs.length+' / '+count+' 对 · '
@@ -127,7 +241,8 @@ export function targetCrowding(before:Measurement,after:Measurement,targetsByGap
       locations:[a,b].map(({path},i)=>({path,box:pair.after[i]}))
     })
   }
-  const message=count===1?findings[0].message:count+' 对控件可能误触。'+(limit || '请从最拥挤的一对开始核对。')
+  const existing=remainingCount?'其中 '+remainingCount+' 对所选间距仍有原有风险。':''
+  const message=count===1?findings[0].message:count+' 对控件可能误触。'+existing+(limit || '请从最拥挤的一对开始核对。')
   return {selectors,findings,pairs,message,gaps}
 }
 

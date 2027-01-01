@@ -21,6 +21,13 @@
     svg { width:16px; height:16px }
     #children svg { width:18px; height:18px }
   }
+  .compact { container-type:inline-size }
+  .compact section:first-of-type div { column-gap:6.5px }
+  .compact section:first-of-type button { padding:0 }
+  .compact section:first-of-type svg { width:16px; height:16px }
+  @container (max-width:20em) {
+    .compact section:first-of-type svg { width:14px; height:14px }
+  }
 </style>
 <main>
   <header><h1>选择票数</h1><small>周六下午场</small></header>

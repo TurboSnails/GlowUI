@@ -277,3 +277,64 @@ test('系统深色两条改色共用一对截图，按勾选项分别验证位�
   assert.throws(()=>report(true,false),/主题截图或位置已变化/)
   assert.doesNotMatch(report(false,false),/购买|#828282|<image|<svg/)
 })
+
+test('间距实测使用同一次成稿，离线禁用脚本可看两个标记，文字版和换图后不嵌图',async()=>{
+  const run=newRun(c.id,'design'),dir=runDir(c.id,run.id),file=join(dir,'after.png')
+  const {sha256}=await import('../src/store.ts')
+  const image=new PNG({width:390,height:844})
+  for (let i=0;i<image.data.length;i+=4) image.data.writeUInt32BE(0x145758ff,i)
+  const data=PNG.sync.write(image)
+  const after=[{x:10,y:20,w:4,h:2},{x:16,y:20,w:4,h:2}]
+  const proof={width:390,height:844,screen:1,dark:false,shot:sha256(data),samples:[
+    {label:'排列间距（列）',axis:'x' as const,from:8,css:7,px:8,previous:8,distance:24,limit:24,after}
+  ]}
+  run.status='candidate'
+  run.designRepair={groups:1,count:1,previous:1,gapProof:proof}
+  // 导出前用户改了案例设置，生成时的条件仍应与主画面读数一致。
+  const changed:Case={...c,viewport:{...c.viewport,width:360},colorScheme:'dark',screen:2}
+  const report=(images:boolean)=>readFileSync(saveReport(changed,run,images),'utf8')
+  const text=report(false)
+  assert.match(text,/主画面间距实测 · 390×844 浅色 · 第 1 屏/)
+  assert.doesNotMatch(text,/360×844 深色 · 第 2 屏/)
+  assert.match(text,/外框间距保持 8px/)
+  assert.match(text,/比设置值大 1px/)
+  assert.doesNotMatch(text,/<svg|<image|data:image|查看成稿中的两个控件/)
+  assert.ok(!text.includes(proof.shot))
+  writeFileSync(file,data)
+  const full=report(true)
+  assert.equal(full.match(/data:image\/png;base64,/g)?.length,1)
+  const offline=join(home,'间距实测.html')
+  writeFileSync(offline,full)
+  writeFileSync(file,png)
+  const stale=report(true)
+  assert.match(stale,/成稿截图缺失或已变化/)
+  assert.match(stale,/中心相距 24px/)
+  assert.doesNotMatch(stale,/data:image|<use |查看成稿中的两个控件/)
+  proof.samples[0].label='<img src=x onerror="alert(1)">'
+  assert.doesNotMatch(report(true),/onerror|主画面间距实测/)
+  proof.samples[0].label='排列间距（列）'
+  after[0].x=-5
+  assert.doesNotMatch(report(false),/主画面间距实测/)
+  rmSync(dir,{recursive:true})
+  await withBrowser(async b=>{
+    for(const width of [320,1100]){
+      const page=await b.newPage({viewport:{width,height:800},offline:true,javaScriptEnabled:false})
+      try {
+        const requests:string[]=[]
+        page.on('request',r=>requests.push(r.url()))
+        await page.goto(pathToFileURL(offline).href)
+        const record=page.locator('.saved-gaps')
+        await record.locator('summary').press('Enter')
+        assert.equal(await record.locator('rect:visible').count(),2)
+        assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth),width)
+        await record.getByRole('checkbox',{name:'隐藏标记'}).check()
+        assert.equal(await record.locator('rect:visible').count(),0)
+        const crop=PNG.sync.read(await record.locator('svg').screenshot())
+        // 截图边缘可能包含 SVG 的描边，取图像中心验证离线引用的原图。
+        const center=4*(Math.floor(crop.height/2)*crop.width+Math.floor(crop.width/2))
+        assert.equal(crop.data.toString('hex',center,center+3),'145758')
+        assert.deepEqual(requests,[pathToFileURL(offline).href])
+      } finally {await page.close()}
+    }
+  })
+})

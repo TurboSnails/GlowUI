@@ -180,3 +180,27 @@ test('单个已验证建议与当前选择对照，超限时保留已选截图�
   lost.commit()
   cache.clear()
 })
+
+test('阅读截图按原控件对匹配两次实测，任一侧缺失、模式不同或间距相同都不报数',()=>{
+  const cache=new PreviewSnapshots(),batch=cache.beginBatch()
+  batch.capture('reading',frames,details)
+  const sample=(pair:number,px:number,axis:'x'|'y'='x')=>{
+    const boxes=[{x:4,y:2,w:2,h:3},{x:8,y:2,w:2,h:3}]
+    return {pair,current:{axis,boxes,px:6.25},actual:{axis,boxes,px}}
+  }
+  const extra=batch.beginOption('padding')
+  extra.capture('reading','large',Buffer.from('added'),[sample(0,11),sample(1,12.5),sample(3,9),sample(4,12)])
+  extra.capture('reading','spacing',Buffer.from('spacing-added'),[sample(1,12)])
+  extra.commit()
+  const defer=batch.beginOption('deferred')
+  defer.capture('reading','large',Buffer.from('held'),[sample(1,8),sample(2,10),sample(3,9),sample(4,10,'y')])
+  defer.capture('reading','spacing',Buffer.from('spacing-held'))
+  defer.commit()
+  const {token,options}=batch.finish('key',new Map())!
+  for (const {mode,trial} of options!) {
+    const proof=cache.read(token,'key',mode,'reading',trial)!
+    assert.ok('spacings' in proof)
+    assert.deepEqual(proof.spacings?.map(s=>s.px),mode==='large'?[[8,12.5]]:[])
+  }
+  cache.clear()
+})

@@ -904,3 +904,75 @@ test('关联内边距不能绕过第七处锁定、旧稿和规范选项，也�
     } finally {await page.close()}
   })
 })
+
+test('原稿已拥挤时按整组实际控件估算间距，保留手选，最近一档仍有风险时不推荐',async()=>{
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:360,height:720},deviceScaleFactor:2})
+    try {
+      const rules='---\nname: Tickets\nspacing:\n  small: 7px\n  medium: 8px\n  wide: 12px\n---\n# Tickets'
+      await page.setContent(`<style>nav{display:flex;gap:6.75px 6.5px;margin:12px}
+        button{width:16px;height:16px;border:none;padding:0}
+        nav:last-child button{width:14.25px}</style>`+
+        '<nav><button></button><button></button></nav>'.repeat(8))
+      const current=await measure(page,'preview')
+      const report=auditDesign(rules,current)
+      const row=report.rows.find(r=>r.actual==='6.5px')!
+      assert.equal(row.count,8)
+      assert.equal(row.locations.length,6)
+      assert.equal(row.recommendation?.value,'12px')
+      assert.match(row.recommendation!.reason,/估算.*9.75px/)
+      assert.deepEqual(row.choices,['7px','8px','12px'])
+      assert.equal(report.rows.find(r=>r.actual==='6.75px')?.recommendation?.value,'7px')
+      const limited=auditDesign(rules.replace('12px','40px'),current).rows.find(r=>r.actual==='6.5px')!
+      assert.equal(limited.recommendation,undefined)
+      assert.match(limited.gapNote!,/9.75px/)
+      await page.addStyleTag({content:'nav:last-child button{width:16px}'})
+      const equal=auditDesign(rules,await measure(page,'preview')).rows.find(r=>r.actual==='6.5px')!
+      assert.equal(equal.recommendation?.value,'8px')
+    } finally {await page.close()}
+  })
+})
+
+test('刚好相切的小控件不推荐缩小间距，保留手选，空间充足时仍选最近一档',async()=>{
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    try {
+      const rules='---\nname: Booking\nspacing:\n  small: 7px\n  wide: 12px\n---\n# Booking'
+      async function row(css:string,design=rules) {
+        await page.setContent(`<style>nav{display:flex;column-gap:8px}
+          button{flex:none;width:16px;height:16px;border:none;padding:0}
+          ${css}</style><nav><button></button><button></button></nav>`)
+        return auditDesign(design,await measure(page,'preview')).rows.find(r=>r.label.startsWith('排列间距'))!
+      }
+      assert.equal((await row('')).recommendation?.value,'12px')
+      assert.equal((await row('nav{writing-mode:vertical-rl}')).recommendation?.value,'12px')
+      assert.equal((await row('nav{display:grid;grid-auto-flow:column;width:max-content}')).recommendation?.value,'12px')
+      assert.equal((await row('button{width:17px}')).recommendation?.value,'7px')
+      assert.equal((await row('button{width:20px}',rules.replace('12px','9px'))).recommendation,undefined)
+      assert.equal((await row('',rules.replace('12px','9px'))).recommendation?.value,'9px')
+      const short=await row('',rules.replace('12px','6px'))
+      assert.equal(short.recommendation,undefined)
+      assert.match(short.gapNote!,/小于 8px.*误触/)
+      assert.doesNotMatch(short.gapNote!,/原有/)
+      const constrained='nav{box-sizing:border-box;padding-inline-start:6.875px;overflow:hidden;width:47px;direction:rtl}'
+      const blocked=await row(constrained)
+      assert.equal(blocked.recommendation,undefined)
+      assert.equal(blocked.gapProbe,'7px')
+      assert.equal((await row(constrained,rules.replace('7px','2px'))).gapProbe,'2px')
+      assert.equal((await row('',rules.replace('7px','44px').replace('12px','60px'))).gapProbe,undefined)
+      assert.match(blocked.gapNote!,/误触.*裁切/)
+      assert.deepEqual(blocked.choices,['7px','12px'])
+      assert.equal((await row(constrained.replace('47px','51px'))).recommendation?.value,'12px')
+      const capped=await row('button{width:20px}nav{width:48px;overflow:hidden}',rules.replace('12px','8.5px'))
+      assert.equal(capped.recommendation?.value,'7px')
+      assert.match(capped.recommendation!.reason,/容器.*8px/)
+      assert.equal((await row('nav{flex-direction:column;column-gap:normal;row-gap:8px;height:40px;overflow:clip}')).recommendation,undefined)
+      await row('nav{width:70px;overflow:hidden;flex-direction:row-reverse}')
+      await page.locator('nav').evaluate(el=>el.append(document.createElement('button')))
+      const three=await measure(page,'preview')
+      const review=(limit:string)=>auditDesign(rules.replace('12px',limit),three).rows.find(r=>r.label==='排列间距（列）')!
+      assert.equal(review('11px').recommendation?.value,'11px')
+      assert.match(review('12px').gapNote!,/超过 11px.*裁切/)
+    } finally {await page.close()}
+  })
+})

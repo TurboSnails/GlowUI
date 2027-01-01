@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { withBrowser } from '../src/browser.ts'
 import { measure, type Measurement } from '../src/measure.ts'
-import { clippedTargets, crowdedTargets, gapKey, mergeGapHints, targetCrowding } from '../src/target-spacing.ts'
+import { clippedTargets, crowdedTargets, gapKey, gapSamples, measureSpaces, mergeGapHints, targetCrowding, type TargetTrace } from '../src/target-spacing.ts'
 
 test('竖排控件交换位置后仍按原控件配对，原图缺一项时不猜位置',async()=>{
   await withBrowser(async b=>{
@@ -189,5 +189,127 @@ test('只有新增的不可滚动裁切会给原本完整的控件报风险，�
       assert.equal(clippedTargets(safe,await sample('scroll',12)),undefined)
       assert.equal(clippedTargets(safe,await sample('hidden',40))?.rule,'pointer-clipped')
     } finally {await page.close()}
+  })
+})
+
+test('试算只追踪原先拥挤的那对控件，换轴、隐藏和裁切后不沿用外框间距',async()=>{
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:740},deviceScaleFactor:2})
+    try {
+      await page.setContent(`<style>
+        #pair{display:flex;flex-direction:column;gap:10px;width:max-content}
+        button{flex:none;width:16px;height:16px;padding:0;border:none}
+      </style><div id="pair"><button></button><button></button></div><button></button>`)
+      const original=await measure(page,'preview')
+      const edit=await page.addStyleTag({content:'#pair{gap:6.25px}'})
+      const read=async(css:string)=>{
+        await edit.evaluate((el,text)=>el.textContent=text,css)
+        return measure(page,'preview')
+      }
+      const traces:TargetTrace[]=[]
+      targetCrowding(original,await measure(page,'preview'),new Map([[gapKey('#pair','row-gap'),1]]),traces)
+      assert.equal(traces.length,1)
+      const [sample]=measureSpaces(await read('#pair{gap:10px}button+button{margin-top:3.5px}'),traces)
+      assert.equal(sample.current.axis,'y')
+      assert.equal(sample.current.px,6.25)
+      assert.equal(sample.actual.px,13.5)
+      assert.ok(Math.abs(sample.actual.boxes[1].y-sample.actual.boxes[0].y-100*29.5/740)<1e-6)
+      assert.doesNotMatch(JSON.stringify(sample),/path|button|selector/)
+      for (const css of ['#pair{flex-direction:row}','button+button{display:none}',
+        '#pair{height:34px;overflow:hidden}','button+button{position:relative;left:32px}']) {
+        assert.deepEqual(measureSpaces(await read(css),traces),[],css)
+      }
+    } finally {await page.close()}
+  })
+})
+
+test('只复核已勾选间距的原有风险，变好但不足仍需提示，正好相切才通过',async()=>{
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    try {
+      await page.setContent(`<style>nav{display:flex;column-gap:6.5px;margin:12px}
+        button{width:16px;height:16px;padding:0;border:0}</style>
+        <nav id="days"><button></button><button></button></nav>
+        <nav id="other"><button></button><button></button></nav>`)
+      const from=await measure(page,'preview')
+      const selected=new Map([[gapKey('#days','column-gap'),3]])
+      await page.addStyleTag({content:'#days{column-gap:7px}'})
+      const next=await measure(page,'preview')
+      assert.equal(targetCrowding(from,next),undefined)
+      assert.equal(targetCrowding(from,next,new Map([[gapKey('#days','row-gap'),3]])),undefined)
+      const risk=targetCrowding(from,next,selected)!
+      assert.equal(risk.pairs.length,1)
+      assert.deepEqual(risk.pairs[0].gap,{index:3,minimum:8})
+      assert.equal(risk.gaps.size,1)
+      assert.match(risk.message,/原有.*22.5px.*23px.*不足 24px/)
+      assert.match(targetCrowding(from,from,selected)!.message,/原有/)
+      await page.addStyleTag({content:'#days{column-gap:8px}'})
+      assert.equal(targetCrowding(from,await measure(page,'preview'),selected),undefined)
+    } finally {await page.close()}
+  })
+})
+
+test('同组按实际余量找最近阈值的一对，保留亚像素，换轴、隐藏和未选方向都不定位',async()=>{
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:360,height:750},deviceScaleFactor:2})
+    try {
+      await page.setContent(`<style>nav{display:flex;flex-direction:column;row-gap:3px;margin:12px}
+        button{flex:none;width:16px;height:16px;border:0;padding:0}
+        #mixed button+button{width:24px;height:24px}
+        #small button{height:20px}</style>
+        <nav id="mixed"><button id="secret"></button><button></button></nav>
+        <nav id="small"><button></button><button></button></nav>`)
+      const from=await measure(page,'preview')
+      const mixed=gapKey('#mixed','row-gap'),small=gapKey('#small','row-gap')
+      const both=new Map([[mixed,0],[small,0]])
+      const read=async(css:string)=>{
+        await page.addStyleTag({content:css})
+        return measure(page,'preview')
+      }
+      const fixed=await read('nav{row-gap:4.125px}#small{row-gap:4.0625px}')
+      const closest=gapSamples(from,fixed,both).get(0)!
+      assert.equal(closest.distance,24.0625)
+      assert.equal(closest.limit,24)
+      const pair=gapSamples(from,fixed,new Map([[mixed,3]])).get(3)!
+      assert.equal(pair.axis,'y')
+      assert.equal(pair.distance,12.125)
+      assert.equal(pair.limit,12)
+      assert.equal(pair.previous,3)
+      assert.equal(pair.px,4.125)
+      assert.doesNotMatch(JSON.stringify(pair),/secret|mixed|path|button/)
+      assert.equal(gapSamples(from,fixed,new Map([[gapKey('#mixed','column-gap'),3]])).size,0)
+      assert.equal(gapSamples(from,from,both).size,0)
+      assert.equal(gapSamples(from,await read('#small{visibility:hidden}#mixed{flex-direction:row;column-gap:8px}'),
+        new Map([...both,[gapKey('#mixed','column-gap'),0]])).size,0)
+    } finally {await page.close()}
+  })
+})
+
+test('两端对齐的 Flex 和 Grid 保留实际空白，横竖排、反向、屏幕倍率与小数宽度不影响读数',async()=>{
+  await withBrowser(async browser=>{
+    for (const deviceScaleFactor of [1,2]) {
+      const page=await browser.newPage({viewport:{width:390,height:844},deviceScaleFactor})
+      try {
+        for (const writing of ['horizontal-tb','vertical-rl']) for (const dir of ['ltr','rtl'])
+          for (const layout of ['flex','grid']) for (const width of [40,40.5,43]) {
+            await page.setContent(`<style>
+              nav{display:${layout};grid-auto-flow:column;justify-content:space-between;writing-mode:${writing};
+                  direction:${dir};inline-size:${width}px;column-gap:8px}
+              button{padding:0;border:0;width:16px;height:16px;flex:none}
+            </style><nav><button></button><button></button></nav>`)
+            const before=await measure(page,'preview')
+            await page.addStyleTag({content:'nav{column-gap:7px}'})
+            const key=gapKey(before.nodes.find(n=>n.tag==='nav')!.selector,'column-gap')
+            const sample=gapSamples(before,await measure(page,'preview'),new Map([[key,4]])).get(4)
+            assert.ok(sample,JSON.stringify({writing,dir,layout,width,deviceScaleFactor}))
+            assert.equal(sample.css,7)
+            assert.equal(sample.axis,writing==='horizontal-tb'?'x':'y')
+            assert.equal(sample.previous,width-32)
+            assert.equal(sample.px,width-32)
+            assert.equal(sample.distance,width-16)
+            assert.equal(sample.limit,24)
+          }
+      } finally {await page.close()}
+    }
   })
 })

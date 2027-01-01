@@ -4,6 +4,7 @@ import { colorMath } from './color-math.ts'
 import { locationLabels } from './check.ts'
 import { compareVariants, variantGaps } from './variants.ts'
 import { changeCrop } from './change-crop.ts'
+import { checkedGapProof, gapSampleText } from './target-spacing.ts'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
 
@@ -18,6 +19,7 @@ export function workbenchPage(name:'home'|'lab'|'studio'|'review') {
 export function inspectionPage(name: 'lab' | 'studio' | 'review') {
   const part = ['locations', 'change-view', ...(name === 'review' ? [] : ['image-slider', 'color-preview', 'reading', 'report', 'design-audit', 'variants']), ...(name === 'studio' ? ['combination','consistency'] : [])].map(file => readFileSync(new URL(`./${file}.html`, import.meta.url), 'utf8')).join('\n')
   const tools = part.replace('/* changeCrop */', () => changeCrop.toString())
+    .replace('/* gapSampleText */', () => gapSampleText.toString()+'\n'+checkedGapProof.toString())
     .replace('/* variantGaps */', () => variantGaps.toString())
     .replace('/* compareVariants */', () => compareVariants.toString())
     .replace('/* colorMath */', () => colorMath.toString())

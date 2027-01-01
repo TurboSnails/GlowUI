@@ -486,7 +486,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         const sizes=(parent.fit ?? []).map(x=>({key:x.size,screen:x.screen,shots:!!x.shot && !!checkedSize(x.size)}))
         return {parent,spec:designText(p),sizes}
       }
-      const run=previewAll(source,b.picks,b.sizes,()=>closing || !!busy,m=>message(m,p.agent),b.capture===true?snapshots:undefined)
+      const run=previewAll(source,b.picks,b.sizes,()=>closing || !!busy,m=>message(m,p.agent),b.capture===true?snapshots:undefined,b.probe===true)
       if (!site && !p.url) {site=await openSite();pointTo(p,site.url)}
       return new JsonStream(run)
     },

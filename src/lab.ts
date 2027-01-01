@@ -495,7 +495,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         const {r,spec}=repairSource(b)
         return {parent:r,spec,sizes:fits(r.case,r)}
       }
-      return new JsonStream(previewAll(source,b.picks,b.sizes,()=>closed || !!busy,message,b.capture===true?snapshots:undefined))
+      return new JsonStream(previewAll(source,b.picks,b.sizes,()=>closed || !!busy,message,b.capture===true?snapshots:undefined,b.probe===true))
     },
     previewDesign: async (b: any) => {
       if (closed || busy) return fail('正在处理，请稍等')

@@ -2,7 +2,7 @@ import { auditDesign, eligibleInk, inkBackground, nearbyColors, recommendInk, ty
 import { hex } from './designmd.ts'
 import { check, contrast, minimumContrast, onScreen } from './check.ts'
 import { colorMath } from './color-math.ts'
-import { clippedTargets, gapKey, mergeGapHints, targetCrowding, type GapHints } from './target-spacing.ts'
+import { clippedTargets, gapKey, mergeGapHints, targetCrowding, type GapHints, type TargetTrace } from './target-spacing.ts'
 import type { Measurement, Node } from './measure.ts'
 import { currentValue, DIRECTIONS, RADIUS_PROPERTIES, resolveChanges, type Change, type ResolvedChange, type ThemeColors } from './patch.ts'
 
@@ -512,7 +512,7 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
 // 预览只返回数值与提示，不把页面文字、元素路径或补丁内容发给浏览器。
 export function previewFeedback(from:Measurement,next:Measurement,main:Measurement,patch:ReturnType<typeof designPatch>,
   batch?:ReturnType<typeof inkTrial>,size='',dark?:boolean,
-  {readingRisks,crowded,gaps}:{readingRisks?:{mode:string;message:string}[];crowded?:Set<string>;gaps?:GapHints}={}) {
+  {readingRisks,crowded,gaps,traces}:{traces?:TargetTrace[];readingRisks?:{mode:string;message:string}[];crowded?:Set<string>;gaps?:GapHints}={}) {
   const warnings:string[]=[]
   if (patch.pageTheme) {
     if (next.pageTheme?.source!==patch.pageTheme.source || from.pageTheme?.source!==patch.pageTheme.source || from.pageTheme.dark!==next.pageTheme.dark)
@@ -572,7 +572,7 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
   const prior=warnings.length
   const clipped=clippedTargets(from,next)
   if (clipped) warnings.push((readingRisks?'原字号 · ':'')+clipped.message)
-  const crowd=targetCrowding(from,next,gaps?patch.gapTargets:undefined)
+  const crowd=targetCrowding(from,next,patch.gapTargets,traces)
   // 对照图只解释首条警告，不能把后续的控件位置配给较早的对比度等问题。
   const firstWarningBoxes=prior ? undefined : clipped
     ? clipped.locations?.flatMap(l=>l.box?[l.box]:[]).slice(0,1) : crowd?.pairs[0].after

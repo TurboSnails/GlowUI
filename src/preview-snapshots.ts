@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs'
 import type { previewFeedback } from './design-repair.ts'
 import type { Rect } from './measure.ts'
 import type { ReadingMode } from './reading.ts'
-import type { TargetPair } from './target-spacing.ts'
+import type { MeasuredSpace, TargetPair } from './target-spacing.ts'
 import { previewRegions } from './visual-diff.ts'
 import { sha256, storedPath } from './store.ts'
 
@@ -17,7 +17,9 @@ type Details = Omit<ReturnType<typeof previewFeedback>,'targetPairs'|'firstWarni
 type Frames = {normal:Frame} & Partial<Record<ReadingMode,Frame>>
 type Option = 'padding'|'deferred'
 type Comparison = {size:string;mode:Mode;trial:number;kind:Option|'both'}
-type Trial = {mode:Mode;png:Buffer;boxes:Rect[];before?:Buffer;kind?:Comparison['kind']}
+type OptionShot={png:Buffer;spaces:MeasuredSpace[]}
+type Spacing={axis:'x'|'y';px:number[];boxes:Rect[]}
+type Trial = {spacings?:Spacing[];mode:Mode;png:Buffer;boxes:Rect[];before?:Buffer;kind?:Comparison['kind']}
 type Entry = { frames:Frames; details:Details; bytes:number; trials?:Map<number,Trial> }
 const limit=16*1024*1024
 
@@ -77,7 +79,7 @@ export class PreviewSnapshots {
     this.clear()
     const entries=this.entries
     let used=0,nextTrial=0,generation=0
-    const verified=new Map<Option,Map<Entry,Map<Mode,Buffer>>>()
+    const verified=new Map<Option,Map<Entry,Map<Mode,OptionShot>>>()
     return {
       capture:(size:string,frames:Frames,details:Details)=>{
         if (entries!==this.entries || this.current || entries.has(size) || nextTrial || generation) return
@@ -112,21 +114,21 @@ export class PreviewSnapshots {
       },
       // 每个候选独立暂存，整轮复查通过才占用剩余预算。后续试算不接收迟到的旧画面。
       beginOption:(kind:Option)=>{
-        const id=++generation,shots=new Map<Entry,Map<Mode,Buffer>>()
+        const id=++generation,shots=new Map<Entry,Map<Mode,OptionShot>>()
         const active=()=>generation===id && entries===this.entries && !this.current && !verified.has(kind)
         let bytes=0
         return {
-          capture:(size:string,mode:Mode,png:Buffer)=>{
+          capture:(size:string,mode:Mode,png:Buffer,spaces:MeasuredSpace[]=[])=>{
             const entry=entries.get(size),frame=entry?.frames[mode]
             if (!active() || !entry || !frame || shots.get(entry)?.has(mode)) return
             // 两种建议都可能与某个尺寸的当前选择完全相同。
-            const match=[frame.png,frame.before,verified.get('padding')?.get(entry)?.get(mode)].find(p=>p?.equals(png))
+            const match=[frame.png,frame.before,verified.get('padding')?.get(entry)?.get(mode)?.png].find(p=>p?.equals(png))
             if (!match) {
               if (used+bytes+png.length>limit) return
               bytes+=png.length
             }
             if (!shots.has(entry)) shots.set(entry,new Map())
-            shots.get(entry)!.set(mode,match ?? png)
+            shots.get(entry)!.set(mode,{png:match ?? png,spaces})
           },
           commit:()=>{
             if (!active()) return
@@ -154,12 +156,19 @@ export class PreviewSnapshots {
         const kind=padding && deferred?'both':padding?'padding':'deferred'
         if (verified.size) for (const [size,entry] of entries) {
           for (const mode of ['normal','large','spacing'] as const) {
-            const before=kind==='both'?deferred!.get(entry)?.get(mode):entry.frames[mode]?.png
-            const png=(padding ?? deferred)?.get(entry)?.get(mode)
-            if (!before || !png || before.equals(png)) continue
+            const left=kind==='both'?deferred!.get(entry)?.get(mode):undefined
+            const before=kind==='both'?left?.png:entry.frames[mode]?.png
+            const right=(padding ?? deferred)?.get(entry)?.get(mode)
+            if (!before || !right || before.equals(right.png)) continue
+            // 两个方案可能各自丢失不同的控件。只能匹配同一画面原来同一对的两次测量。
+            const spacings=right.spaces.flatMap(({pair,current,actual})=>{
+              const a=left?left.spaces.find(m=>m.pair===pair)?.actual:current
+              if (!a || a.axis!==actual.axis || a.px===actual.px) return []
+              return [{axis:a.axis,px:[a.px,actual.px],boxes:[...a.boxes,...actual.boxes]}]
+            })
             const trial=++nextTrial
             entry.trials ??=new Map()
-            entry.trials.set(trial,{mode,before,png,kind,boxes:[]})
+            entry.trials.set(trial,{mode,before,png:right.png,kind,boxes:[],spacings})
             options.push({size,mode,kind,trial})
           }
         }
@@ -187,7 +196,7 @@ export class PreviewSnapshots {
       if (!shot || shot.mode!==mode) throw new Error('请选择本次检查中对应的试算画面。')
       const before=shot.before ?? frame.png
       return {...encodeFrame({...frame,before,png:shot.png,boxes:shot.boxes,targetPairs:undefined}),
-        trial,kind:shot.kind,differences:shot.kind?previewRegions(before,shot.png):undefined,snapshot:token,reused:true,fromBatch:true}
+        trial,kind:shot.kind,spacings:shot.spacings,differences:shot.kind?previewRegions(before,shot.png):undefined,snapshot:token,reused:true,fromBatch:true}
     }
     return {...entry.details,...encodeFrame(frame),snapshot:token,reused:true,fromBatch:!!current.evidence}
   }

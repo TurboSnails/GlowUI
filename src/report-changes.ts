@@ -3,6 +3,7 @@ import { changeCrop } from './change-crop.ts'
 import { changeTarget } from './patch.ts'
 import type { Rect } from './measure.ts'
 import { checkedPositions, type ChangePosition } from './positions.ts'
+import { gapSampleText, type GapProof } from './target-spacing.ts'
 import type { Run } from './store.ts'
 
 export const escape = (value: unknown) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
@@ -26,6 +27,26 @@ function cropImage(pic: Picture, side: string, crop: Rect, box: Rect | undefined
     <svg role="img" aria-label="${side}局部截图" viewBox="${crop.x} ${crop.y} ${crop.w} ${crop.h}" preserveAspectRatio="none" style="aspect-ratio:${pic.ratio*crop.w/crop.h}">
       <use href="#src-${pic.id}"/>${rect ? `<rect ${rect} stroke="white" stroke-width="5"/><rect ${rect} stroke="#ce320d" stroke-width="2"/>` : ''}
     </svg></div>`
+}
+
+// 成稿只有一侧的截图。共用报告内的原图，纯文字版不读图，缺图时只保留历史读数。
+export function gapRecord(proof:GapProof, pic:Picture|undefined, images:boolean) {
+  const items=proof.samples.map((sample,i)=>{
+    const {detail,comparison,note}=gapSampleText(sample)
+    const text=`<b>${escape(sample.label)} ${sample.from}px → ${sample.css}px</b>
+      <div>${comparison}</div><small>${detail}</small>${note?`<small>${note}</small>`:''}`
+    if (!pic) return `<div class="observed">${text}</div>`
+    const crop=changeCrop(sample.after,pic.ratio)
+    const marks=sample.after.map(b=>`<rect x="${b.x}" y="${b.y}" width="${b.w}" height="${b.h}" vector-effect="non-scaling-stroke" stroke="#14756c" stroke-width="2"/>`).join('')
+    return `<div class="observed">${text}<details class="comparison">
+      <summary>查看成稿中的两个控件</summary>
+      <input type="checkbox" id="gap-hide-${i}"><label for="gap-hide-${i}">隐藏标记</label>
+      <div class="crops"><svg role="img" aria-label="成稿控件间距局部截图" viewBox="${crop.x} ${crop.y} ${crop.w} ${crop.h}" preserveAspectRatio="none" style="aspect-ratio:${pic.ratio*crop.w/crop.h}">
+      <use href="#src-${pic.id}"/>${marks}</svg></div></details></div>`
+  })
+  return `<div class="saved-gaps"><h3>主画面间距实测 · ${proof.width}×${proof.height} ${proof.dark?'深色':'浅色'} · 第 ${proof.screen} 屏</h3>
+    <p>对比上一个方案与本次成稿，每组展示一对控件。其他尺寸和阅读模式需单独复查。</p>
+    ${images && !pic?'<p>成稿截图缺失或已变化，仅显示保存时的读数。</p>':''}${items.join('')}</div>`
 }
 
 // 只为纯色加色块。样式中不接受 URL、变量或任意 CSS 片段。

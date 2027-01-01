@@ -10,10 +10,19 @@
 #proof .row b{overflow-wrap:anywhere;min-width:0;flex:1}
 #proof figure{margin:12px 0 0}
 #proof img{display:block;width:100%;height:auto;margin:0;max-width:none}
-#proof .proof-detail{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;margin:6px 0;font-size:13px}
-#proof .proof-detail [role=status]{color:var(--muted)}
+#proof .proof-detail{display:flex;align-items:center;flex-wrap:wrap;gap:6px 8px;margin:6px 0 10px;font-size:13px}
+#proof .proof-detail button{padding-inline:7px;min-height:36px}
+#proof .proof-detail [role=status]{color:var(--muted);margin-left:auto}
 #proof .proof-detail select{min-height:36px;max-width:100%;font-size:13px}
-#proof .local-view{aspect-ratio:var(--crop-ratio)}
+#proof .proof-panes{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+#proof .proof-panes figure{display:flex;flex-direction:column;justify-content:flex-end;min-width:0;margin:0}
+#proof .proof-panes figcaption{font-size:13px;overflow-wrap:anywhere;margin:0 0 6px;padding:0}
+#proof .proof-panes .distance{color:var(--text);display:block;font-variant-numeric:tabular-nums}
+#proof .proof-panes strong{color:var(--text);display:block;font-size:14px}
+#proof .proof-panes figure>div{outline:1px solid var(--line)}
+#proof .proof-viewer{container-type:inline-size}
+@container (max-width:560px){#proof .proof-panes{grid-template-columns:minmax(0,1fr)}}
+#proof .local-view{position:relative;overflow:clip;aspect-ratio:var(--crop-ratio)}
 #proof .local-view img{position:absolute;inset:auto;left:var(--crop-x);top:var(--crop-y);width:var(--crop-width);height:var(--crop-height)}
 /* 分隔线按可见窗口移动，裁切比例相对于整张原图。 */
 #proof .local-view img+img{clip-path:inset(0 0 0 calc(var(--start) + var(--split) * var(--span)))}
@@ -28,59 +37,91 @@ function compareSize(title, width, src, labels={expected:'设计稿',actual:'实
   const dlg = $('proof')
   dlg.style.width = (width + 30) + 'px'
   $('proofTitle').textContent = title
+  const viewer=el('div',{className:'proof-viewer'})
   const missing = () => {
-    if (pair.isConnected) $('proofImages').replaceChildren(el('p',{role:'alert'},'截图已更新或无法读取，请关闭后刷新记录。'))
+    if (viewer.isConnected) viewer.replaceChildren(el('p',{role:'alert'},'截图已更新或无法读取，请关闭后刷新记录。'))
   }
-  const [left,right] = Object.entries(labels).map(([kind,alt])=>el('img',{src:src(kind),alt,onerror:missing}))
-  const spots=issue?.differences && changeSpots(issue.differences.boxes,width,issue.height)
-  let crop=spots?.[0]?.crop ?? (issue?.boxes?.length && trialCrop(issue.boxes,width,issue.height))
-  const pair = compareImages(left,right,{split:spots?50:crop?.split ?? 50})
-  if (issue) {
-    const detail=el('div',{},el('span',{id:'proofIssue'},issue.reason))
-    pair.prepend(detail)
-    const slider=pair.querySelector('input')
-    slider.setAttribute('aria-describedby',crop?'proofIssue proofScope':'proofIssue')
-    if (crop) {
-      const line=pair.querySelector('.compare')
-      const note=el('span',{role:'status',id:'proofScope'}),toggle=el('button',{type:'button'})
-      const controls=el('div',{className:'proof-detail'},note,toggle)
-      detail.append(controls)
-      if (spots?.length>1) {
-        const menu=el('select',{'aria-label':'查看变化位置'},spots.map(({position},i)=>
-          el('option',{text:(i+1)+' / '+spots.length+' · '+position})))
-        menu.onchange=()=>{crop=spots[menu.selectedIndex].crop;display(true)}
-        controls.prepend(menu)
-      }
-      const partial=spots && issue.differences.total>spots.reduce((sum,s)=>sum+s.count,0)
-      const hint=partial?'仅放大部分变化，查看整屏可核对其余位置。':
-        spots?'按像素差异放大，两侧显示同一区域。':'按试算位置放大，两侧显示同一区域。'
-      function display(local) {
-        const {x,y,w,h}=crop
-        for (const [key,value] of Object.entries({
-          'crop-ratio':w/h,'crop-x':-100*x/w+'%','crop-y':-100*y/h+'%',
-          'crop-width':100*width/w+'%','crop-height':100*issue.height/h+'%',start:100*x/width+'%',span:w/width
-        })) line.style.setProperty('--'+key,value)
-        line.classList.toggle('local-view',local)
-        dlg.style.width=((local?Math.max(340,Math.min(640,w*4)):width)+30)+'px'
-        note.textContent=local?hint:'当前显示整屏。'
-        toggle.textContent=local?'查看整屏':spots?'放大变化位置':'放大问题位置'
-        dlg.scrollTop=0
-      }
-      toggle.onclick=()=>display(!line.classList.contains('local-view'))
-      display(true)
-    }
-  }
-  $('proofImages').replaceChildren(pair)
+  const images=Object.entries(labels).map(([kind,alt])=>el('img',{src:src(kind),alt,onerror:missing}))
+  const spots=issue?.differences && changeSpots(issue.differences.boxes,width,issue.height,issue.spacings)
+  const crop=spots?.[0]?.crop ?? (issue?.boxes?.length && trialCrop(issue.boxes,width,issue.height))
+  const pair=compareImages(images[0],images[1],{split:spots?50:crop?.split ?? 50})
+  const slider=pair.querySelector('input')
+  viewer.append(pair)
+  const focus=issue?trialViewer(viewer,images,pair,slider,width,issue,spots,crop):slider
+  $('proofImages').replaceChildren(viewer)
   dlg.showModal()
-  dlg.scrollTop = 0
-  pair.querySelector('input').focus({preventScroll:true})
+  dlg.scrollTop=0
+  focus.focus({preventScroll:true})
+}
+
+// 两种视图共用同一对截图和取景参数。切换时保留滑块、焦点和所选区域。
+function trialViewer(viewer,images,pair,slider,width,issue,spots,crop) {
+  const dlg=$('proof'),line=pair.querySelector('.compare')
+  const mode=el('button',{type:'button'}),zoom=el('button',{type:'button'})
+  const controls=el('div',{className:'proof-detail'},mode,crop?zoom:null)
+  const note=el('span',{role:'status',id:'proofScope'})
+  viewer.prepend(el('div',{id:'proofIssue'},issue.reason),controls)
+  slider.setAttribute('aria-describedby',crop?'proofIssue proofScope':'proofIssue')
+  const frames=images.map(()=>el('div',{}))
+  const readings=images.map(()=>el('span',{className:'distance'}))
+  const panes=el('div',{className:'proof-panes'},images.map((img,i)=>el('figure',{},
+    el('figcaption',{},el('strong',{},img.alt),issue.captions?.[i],readings[i]),frames[i])))
+  let dual=!!issue.captions,local=!!crop
+  if (spots?.length>1) {
+    const menu=el('select',{'aria-label':'查看变化位置'},spots.map(({position},i)=>
+      el('option',{text:(i+1)+' / '+spots.length+' · '+position})))
+    menu.onchange=()=>{crop=spots[menu.selectedIndex].crop;local=true;display()}
+    controls.prepend(menu)
+  }
+  if (crop) controls.append(note)
+  const partial=spots && issue.differences.total>spots.reduce((sum,s)=>sum+s.count,0)
+  function display() {
+    const size=local?Math.max(340,Math.min(640,crop.w*4)):width
+    dlg.style.width=((dual?Math.min(1280,size*2+12):size)+30)+'px'
+    dlg.scrollTop=0
+    if (!crop) return
+    const {x,y,w,h}=crop
+    for (const [key,value] of Object.entries({
+      'crop-ratio':w/h,'crop-x':-100*x/w+'%','crop-y':-100*y/h+'%',
+      'crop-width':100*width/w+'%','crop-height':100*issue.height/h+'%',start:100*x/width+'%',span:w/width
+    })) viewer.style.setProperty('--'+key,value)
+    for (const frame of [line,...frames]) frame.classList.toggle('local-view',local)
+    const spacing=local && crop.spacing
+    readings.forEach((label,i)=>{
+      if (!spacing) {label.textContent='';return}
+      const px=spacing.px[i]
+      const rounded=Math.round(px*100)/100
+      label.textContent='实测外框'+(spacing.axis==='x'?'水平':'垂直')+'间距 '+(rounded===px?'':'约 ')+rounded+'px'
+    })
+    note.textContent=!local?'当前显示整屏。':partial?'仅放大部分变化，查看整屏可核对其余位置。':
+      spots?'按像素差异放大，两图显示同一区域。':'按试算位置放大，两图显示同一区域。'
+    zoom.textContent=local?'查看整屏':spots?'放大变化位置':'放大问题位置'
+  }
+  function render() {
+    if (dual) {
+      frames.forEach((frame,i)=>frame.append(images[i]))
+      pair.replaceWith(panes)
+    } else if (panes.parentNode) {
+      line.prepend(...images)
+      panes.replaceWith(pair)
+    }
+    mode.textContent=dual?'滑动对照':'双图对照'
+    display()
+  }
+  mode.onclick=()=>{dual=!dual;render()}
+  zoom.onclick=()=>{local=!local;display()}
+  render()
+  return dual?mode:slider
+}
+function inCrop(crop,box,width,height) {
+  return crop.x<=width*box.x/100 && crop.y<=height*box.y/100 &&
+    crop.x+crop.w>=width*(box.x+box.w)/100 && crop.y+crop.h>=height*(box.y+box.h)/100
 }
 // 变化按像素数降序返回，已被前一个窗口完整展示的小区域无需重复跳转。
-function changeSpots(boxes,width,height) {
+function changeSpots(boxes,width,height,spacings=[]) {
   const spots=[]
   for (const box of boxes) {
-    const enclosing=spots.find(({crop})=>crop.x<=width*box.x/100 && crop.y<=height*box.y/100 &&
-      crop.x+crop.w>=width*(box.x+box.w)/100 && crop.y+crop.h>=height*(box.y+box.h)/100)
+    const enclosing=spots.find(({crop})=>inCrop(crop,box,width,height))
     if (enclosing) {enclosing.count++;continue}
     const crop=trialCrop([box],width,height)
     if (!crop) continue
@@ -88,7 +129,12 @@ function changeSpots(boxes,width,height) {
     const position=(y<33?['左上方','上方','右上方']:y>67?['左下方','下方','右下方']:['左侧','中间','右侧'])[x<33?0:x>67?2:1]
     spots.push({crop,position,count:1})
   }
-  return spots
+  // 优先展示能实测的控件对。多个读数落在同一窗口时不猜测其归属。
+  for (const {crop} of spots) {
+    const visible=spacings.filter(s=>s.boxes.every(b=>inCrop(crop,b,width,height)))
+    if (visible.length===1) crop.spacing=visible[0]
+  }
+  return spots.sort((a,b)=>Number(!!b.crop.spacing)-Number(!!a.crop.spacing))
 }
 // 按问题或变化位置取景，靠边时平移窗口。用 CSS 像素留白，避免长截图把小控件缩得太小。
 function trialCrop(boxes,width,height) {

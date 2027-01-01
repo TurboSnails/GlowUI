@@ -4,11 +4,12 @@ import { issueLocation, minimumContrast, onScreen, type IssueLocation } from './
 import { colorMath, oklab } from './color-math.ts'
 import { DIRECTIONS, RADIUS_PROPERTIES } from './patch.ts'
 import { hex } from './designmd.ts'
+import { gapKey, initialGapHints, type GapHints } from './target-spacing.ts'
 import type { Measurement, Node } from './measure.ts'
 
 type Status = 'review' | 'unknown' | 'match'
 type Recommendation = { value: string; reason: string }
-type Row = { recommendation?: Recommendation; choices?: string[]; status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
+type Row = { recommendation?: Recommendation; gapNote?:string; gapProbe?:string; choices?: string[]; status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
 export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string; pageTheme?:Measurement['pageTheme']; spacingBySide?:true }
 type AuditTarget = { node: Node; properties: string[] }
 export type AuditTargets = Map<Row, AuditTarget[]>
@@ -65,7 +66,7 @@ export function recommendInk(actual:string, choices:string[], backgrounds:InkBac
 }
 
 // 只为同组所有元素都可选的值排序。推荐不参与判定，也不改变可手选的规范值。
-function recommend(row: Row, hits: AuditTarget[]): Recommendation | undefined {
+function recommend(row: Row, hits: AuditTarget[], minimum:number, maximum:number): Recommendation | undefined {
   if (!row.choices || row.choices.length < 2) return
   const property = hits[0].properties[0]
   if (property === 'color') {
@@ -75,10 +76,17 @@ function recommend(row: Row, hits: AuditTarget[]): Recommendation | undefined {
   // 背景可能覆盖多层子元素，不能只看自身的文字颜色。
   const limit = limits[RADIUS_PROPERTIES.includes(property)?'border-radius':property]
   if (limit === undefined) return
-  const value=closest(row.choices.map(value => ({
+  const candidates=row.choices.map(value => ({
     value, distance: Math.abs(parseFloat(value) - parseFloat(row.actual)),
-  })).filter(x => x.distance <= limit))
-  return value ? {value,reason:'最接近实测值'} : undefined
+  })).filter(x => x.distance <= limit)
+  const fits=candidates.filter(x=>parseFloat(x.value)>=minimum && parseFloat(x.value)<=maximum)
+  const value=closest(fits)
+  const constrained=minimum>parseFloat(row.actual) || candidates.some(x=>parseFloat(x.value)<minimum)
+  if (value) {
+    const reason=constrained?'按控件大小估算，间距至少需 '+px(minimum):
+      fits.length<candidates.length?'按容器余量估算，间距最多可用 '+px(maximum):'最接近实测值'
+    return {value,reason}
+  }
 }
 
 export function auditDesign(text: string, m: Measurement, targets?: AuditTargets, spacingBySide = true): DesignAudit {
@@ -92,10 +100,37 @@ export function auditDesign(text: string, m: Measurement, targets?: AuditTargets
       result.note = '规范有格式错误，仅列出可解析的项目。请核对 DESIGN.md。'
       return result
     }
+    let gaps:GapHints|undefined
     for (const row of result.rows) {
       if (row.status !== 'review') continue
-      const suggestion = recommend(row, hits.get(row)!)
+      const group=hits.get(row)!
+      let minimum=-Infinity,maximum=Infinity
+      if (group[0].properties.some(p=>p==='column-gap' || p==='row-gap')) {
+        gaps ??= initialGapHints(m,Math.max(limits['row-gap'],limits['column-gap']))
+        for (const {node,properties} of group) for (const property of properties) {
+          minimum=Math.max(minimum,gaps.get(gapKey(node.selector,property)) ?? 0)
+          const cap=node.gapFlow?.cap
+          if (cap?.axis===property) maximum=Math.min(maximum,cap.maximum)
+        }
+      }
+      const suggestion = recommend(row, group, minimum, maximum)
       if (suggestion) row.recommendation = suggestion
+      else if (minimum>0 || Number.isFinite(maximum)) {
+        const risks=[]
+        if (minimum>parseFloat(row.actual)) risks.push('原有控件可能误触。估算间距至少需 '+px(minimum))
+        else if (row.choices?.some(v=>parseFloat(v)<minimum)) risks.push('按原布局估算，间距小于 '+px(minimum)+' 可能误触')
+        if (row.choices?.some(v=>parseFloat(v)>maximum)) risks.push('保持原内边距时，间距超过 '+px(maximum)+' 可能裁切控件')
+        if (risks.length) {
+          row.gapNote=risks.join('。')+'。请预览核对。'
+          // 仅供主动试算，不写入推荐或用户选择。先实测可放下的近邻档，才能定位误触并试算加选内边距。
+          if (row.choices && row.choices.length>1) {
+            const distance=(v:string)=>Math.abs(parseFloat(v)-parseFloat(row.actual))
+            const options=row.choices.filter(v=>distance(v)<=limits[group[0].properties[0]])
+            options.sort((a,b)=>Number(parseFloat(a)>maximum)-Number(parseFloat(b)>maximum) || distance(a)-distance(b))
+            if (options.length) row.gapProbe=options[0]
+          }
+        }
+      }
     }
     return result
   } catch {

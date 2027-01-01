@@ -4,7 +4,8 @@ import { reportHead, reportMedia, saveHtml } from './report-media.ts'
 import { join } from 'node:path'
 import { themeFiles, themeName } from './theme-proof.ts'
 import { mainPositions, type ChangePosition } from './positions.ts'
-import { changeList, escape, type Evidence } from './report-changes.ts'
+import { checkedGapProof, type GapProof } from './target-spacing.ts'
+import { changeList, escape, gapRecord, type Evidence } from './report-changes.ts'
 import { recheckResult } from './recheck.ts'
 import { locationLabels, type Finding } from './check.ts'
 import { comparisonExamples, comparisonText, type FitComparison } from './fit-comparison.ts'
@@ -13,6 +14,7 @@ import { fitDir, runDir, savedFit, storedPath, type Case, type Run, type ThemeRe
 
 type Section = {
   primary?: boolean
+  proof?: GapProof
   designAudit?: Run['designAudit']
   fitKey?: string
   title: string
@@ -37,10 +39,11 @@ function sections(c: Case, run: Run | undefined, project: boolean, changes: bool
   if (run) {
     if (run.status === 'failed') throw new Error('请选择有结果的方案')
     const dir = runDir(c.id, run.id)
-    const key = keyFor(c.viewport.width, c.viewport.height, c.colorScheme === 'dark')
+    const proof = checkedGapProof(run.designRepair?.gapProof)
+    const key = proof ? keyFor(proof.width,proof.height,proof.dark) : keyFor(c.viewport.width, c.viewport.height, c.colorScheme === 'dark')
     const theme = run.themeProof?.find(p=>p.mode==='page') ?? run.themeProof?.[0]
-    const size = theme ? themeSize(c,run,theme,true) : sizeLabel(key,run.screen ?? c.screen ?? 1)
-    list.push({ primary:true, title: '方案生成时', size, date: run.createdAt, findings: run.findings, designAudit:run.designAudit,
+    const size = theme ? themeSize(c,run,theme,true) : sizeLabel(key,proof?.screen ?? run.screen ?? c.screen ?? 1)
+    list.push({ primary:true, proof, title: '方案生成时', size, date: run.createdAt, findings: run.findings, designAudit:run.designAudit,
       comparison: changes ? {main:true,...mainPositions(run,images)} : undefined,
       rejected: run.status === 'rejected', shot: join(dir, 'after.png'), before: run.kind === 'design' ? undefined : join(dir, 'before.png') })
   }
@@ -133,7 +136,7 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
   const changed = (s: Section) => Boolean(s.delta?.added.count || s.delta?.absent.count || s.delta?.overflow)
   list.sort((a,b) => rank(a) - rank(b) || Number(changed(b)) - Number(changed(a)))
   const rows = list.map((s, i) => {
-    const reading = s.before?.endsWith('normal.png'), shot = image(s.shot), before = image(s.before)
+    const reading = s.before?.endsWith('normal.png'), shot = image(s.shot,s.proof?.shot), before = image(s.before)
     const entries = s.findings.map((f, j) => {
       const positions=f.locations?.flatMap(p=>{
         if (!reading || !before || !p.normalBox) return [p]
@@ -157,7 +160,7 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
     const auditLabel = !audit ? '' : audit.review + audit.match + audit.unknown ?
       `规范待核对 ${audit.review} · 符合 ${audit.match} · 无法判断 ${audit.unknown}` : '规范需人工核对'
     const deviations = audit?.rows.filter(x=>x.status!=='match').map((row,j)=>{
-      const advice = row.recommendation ? '　推荐 ' + escape(row.recommendation.value) + '（' + escape(row.recommendation.reason) + '）' : ''
+      const advice = row.recommendation ? '　推荐 ' + escape(row.recommendation.value) + '（' + escape(row.recommendation.reason) + '）' : row.gapNote?'　'+escape(row.gapNote):''
       const places = row.locations.map((place,k)=>position(shot,place,`audit-${i}-${j}-${k}`,'查看位置')).join('')
       return `<li><small>${row.status==='review'?'待核对':'无法判断'} · ${escape(row.count)} 处</small>${escape(row.label)}　实测 ${escape(row.actual)}　规范 ${escape(row.expected)}${advice}${places}</li>`
     }).join('')
@@ -175,6 +178,7 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
   const ledger = run && evidence.length ? changeList(run,[...themes.evidence,...evidence],images) : ''
   const content = rows.map(({ s, i, shot, before, reading, entries, auditDetails }) => {
     const status = rank(s)
+    const proof = s.proof
     const delta = s.delta, examples = delta ? comparisonExamples(delta) : []
     return `<section id="check-${i}" tabindex="-1">
       <div class="bar"><strong class="v${status}">${verdicts[status]}</strong><span>${dateLabel(s.date)}</span><a href="#top">回到目录 ↑</a>${s.comparison ? '<a class="back-changes" href="#changes">改动清单 ↑</a>' : ''}</div>
@@ -186,7 +190,8 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
       ${reading ? `<p>${s.title === '字号 200%' ? '保持视口宽度，将各元素的字号翻倍。' : '将行高、段后距、字距和词距分别提高到至少 1.5、2、0.12 和 0.16 倍字号。'}只报告新增问题。</p>` : ''}
       ${entries ? `<ol>${entries}</ol>` : !auditDetails ? `<p>${verdicts[status]}</p>` : ''}
       ${auditDetails}
-      ${images ? `<div class="shots">${s.before ? figure(before, reading ? '原字号' : delta ? '对照' : '改前', !!s.comparison) : ''}${figure(shot, s.title==='原字号对比度' ? '原字号' : reading ? s.title : delta ? '本次' : run ? '方案' : '原页面', !!s.comparison)}</div>` : ''}
+      ${proof?gapRecord(proof,shot,images):''}
+      ${images ? `<div class="shots">${s.before ? figure(before, reading ? '原字号' : delta ? '对照' : '改前', !!s.comparison) : ''}${figure(shot, s.title==='原字号对比度' ? '原字号' : reading ? s.title : delta ? '本次' : run ? '方案' : '原页面', !!s.comparison || !!proof)}</div>` : ''}
       ${s.primary ? themes.html : ''}
     </section>`
   }).join('')

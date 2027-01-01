@@ -17,7 +17,7 @@ import { PNG } from 'pngjs'
 import { runAgent, type AgentId } from './agents.ts'
 import { planWidths, type Size } from './breakpoints.ts'
 import { pointerBlocks, pointerFindings, type PointerBlock } from './pointer.ts'
-import { clippedTargets, mergeGapHints, targetCrowding, type GapHints, type TargetPair } from './target-spacing.ts'
+import { clippedTargets, gapSamples, measureSpaces, mergeGapHints, targetCrowding, type GapSample, type TargetTrace, type GapHints, type TargetPair } from './target-spacing.ts'
 import { collectImageNames, imageNameFindings, noteVariableImages } from './image-names.ts'
 import { brokenControlErrors, collectControls, noteVariableControls, semanticFindings, type Control } from './controls.ts'
 import { issueIndex, lastBatch, reviewOriginal } from './fit-comparison.ts'
@@ -79,8 +79,8 @@ async function toScreen(page: Page, c: Case): Promise<void> {
 }
 
 /** 测量。上方的同类元素变高会把整屏推下去，所以先以本屏第一段文字对齐滚动位置，再看屏内的相对位移。 */
-async function measureAt(page: Page, ref?: Measurement, o: { reading?: ReadingMeasurement; withPaths?: boolean; compare?: Comparison } = {}): Promise<ComparedPage> {
-  const read = () => measurePage(page, o.reading ?? false, !!o.withPaths, o.compare)
+async function measureAt(page: Page, ref?: Measurement, o: { reading?: ReadingMeasurement; spacing?:boolean; withPaths?: boolean; compare?: Comparison } = {}): Promise<ComparedPage> {
+  const read = () => measurePage(page, o.reading ?? false, !!o.withPaths, o.compare, o.spacing)
   const shot = await read(), { m } = shot
   if (!ref?.top) return shot
   const by = new Map(m.nodes.map((n) => [n.selector, n]))
@@ -125,12 +125,12 @@ const calm = (page: Page) => page.evaluate(async () => {
 })
 
 /** 渲染基线，或基线 + CSS 补丁，或一份完整的候选 HTML。 */
-async function render(b: Browser, c: Case, o: { css?: string; changes?: ResolvedChange[]; html?: string; locked?: string[]; audit?: boolean; reading?: boolean; keyboard?: boolean; controls?: boolean; withPaths?: boolean; compare?: Comparison; ref?: ComparedPage } = {}): Promise<Shot> {
+async function render(b: Browser, c: Case, o: { css?: string; changes?: ResolvedChange[]; html?: string; locked?: string[]; audit?: boolean; spacing?:boolean; reading?: boolean; keyboard?: boolean; controls?: boolean; withPaths?: boolean; compare?: Comparison; ref?: ComparedPage } = {}): Promise<Shot> {
   const { page, blocked } = await open(b, c, o.html, o.ref, o.compare)
   const css = o.css ?? (o.changes && toCss(o.changes, true))
   const style = css ? await page.addStyleTag({ content: css }) : null, live = c.source.kind === 'url' && !o.html
   if (style && live) await calm(page)
-  const snapshot = await measureAt(page, o.ref?.m, { reading:o.reading?'preview':false, withPaths: o.withPaths || o.controls, compare: o.compare })
+  const snapshot = await measureAt(page, o.ref?.m, { reading:o.reading?'preview':false, spacing:o.spacing, withPaths: o.withPaths || o.controls, compare: o.compare })
   const { m } = snapshot
   const audit = o.audit ? await auditPage(page,m) : [], unsure = o.audit && !css ? await doubts(page, c, m) : []
   const pointer = o.audit ? await pointerBlocks(page) : []
@@ -435,7 +435,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
       if (mode === 'html') {
         const html = parseHtml(upstream ?? res.text)
         writeFileSync(join(runDir(caseId, run.id), 'candidate.html'), html)
-        const next = await render(b, c, { html, audit: true, compare: 'rewrite' })
+        const next = await render(b, c, { html, audit: true, spacing:!!design, compare: 'rewrite' })
         finish(run, base, next, rewriteFindings(c,base,next,direction.properties), design)
       } else {
         const { accepted, rejected } = resolveChanges(from.m, direction, parseChanges(res.text), locked)
@@ -443,9 +443,9 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
         below.push(...parseUnmet(res.text).map((x): Finding => ({ rule: 'unmet', level: 'warn', message: `没做到：${x}` })))
         if (!accepted.length) return failed(run, 'no_valid_change', '模型没有给出可用的改动')
         run.changes = mergeChanges(parent?.changes ?? [], accepted)
-        let next = await render(b, c, { changes: run.changes, audit: true, ref: base })
+        let next = await render(b, c, { changes: run.changes, audit: true, spacing:!!design, ref: base })
         const trimmed = verify(c, base, next).some(trimmable) ? await trim(b, c, base, run, new Set((parent?.changes ?? []).map((x) => `${x.selectors[0]}|${x.property}`))) : []
-        if (trimmed.length) next = await render(b, c, { changes: run.changes, audit: true, ref: base })
+        if (trimmed.length) next = await render(b, c, { changes: run.changes, audit: true, spacing:!!design, ref: base })
         finish(run, base, next, [...trimmed, ...await pruneChecked(b,c,base,run,next), ...verify(c, base, next), ...below], design)
       }
     } catch (e) { if (e instanceof Unstable) throw e; return failed(run, 'parse_failed', (e as Error).message) }
@@ -908,16 +908,18 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
   const frame=(sample:typeof before,mode:string)=>({dark,m:sample.measurements.get(mode)!,png:sample.screenshots.get(mode)!})
   const view=(a:typeof before,z:typeof after)=>{
     const risks:ReadingRisk[]=readingPreviewRisks(a.report,z.report)
-    const pairs=new Map<string,TargetPair[]>(),crowded=new Set<string>()
+    const pairs=new Map<string,TargetPair[]>(),crowded=new Set<string>(),traces=new Map<string,TargetTrace[]>()
     const gaps:GapHints=new Map()
     for (const mode of readingModes) {
       const from=a.measurements.get(mode)!,next=z.measurements.get(mode)!
       const label=mode==='large'?'字号 200% · ':'加大间距 · '
       const clipped=clippedTargets(from,next)
       if (clipped) risks.push({mode,message:label+clipped.message,boxes:clipped.locations?.flatMap(l=>l.box?[l.box]:[]).slice(0,1)})
-      const crowd=targetCrowding(from,next,gapTargets)
+      const tracked:TargetTrace[]=[]
+      const crowd=targetCrowding(from,next,gapTargets,tracked)
       if (!crowd) continue
       pairs.set(mode,crowd.pairs)
+      traces.set(mode,tracked)
       for (const selector of crowd.selectors) crowded.add(selector)
       mergeGapHints(gaps,crowd.gaps)
       risks.push({mode,message:label+crowd.message,boxes:crowd.pairs[0].after})
@@ -930,7 +932,7 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
           if (issue) return issue
         }
       },
-      display:(mode:string)=>({from:frame(a,mode),next:frame(z,mode),targetPairs:pairs.get(mode)})
+      display:(mode:string)=>({from:frame(a,mode),next:frame(z,mode),targetPairs:pairs.get(mode),traces:traces.get(mode)})
     }
   }
   return {...view(before,after),simulate:async()=>{
@@ -945,8 +947,8 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
   }}
 }
 type PreviewSource={parent:Run;spec:string;sizes:PreviewSize[]}
-type PreviewBatch={sizes:PreviewSize[];send:(item:unknown)=>void;fresh:()=>boolean;capture?:ReturnType<PreviewSnapshots['beginBatch']>}
-type FrameView={from:ThemeFrame;next:ThemeFrame;targetPairs?:TargetPair[]}
+type PreviewBatch={sizes:PreviewSize[];send:(item:unknown)=>void;fresh:()=>boolean;probe:boolean;capture?:ReturnType<PreviewSnapshots['beginBatch']>}
+type FrameView={from:ThemeFrame;next:ThemeFrame;targetPairs?:TargetPair[];traces?:TargetTrace[]}
 type PreviewView={from:ThemeFrame;next:ThemeFrame & {dark:boolean};readingIssue?:()=>TrialIssue|undefined;risks?:ReadingRisk[]
   crowded?:Set<string>;gaps?:GapHints;display?:(mode:string)=>FrameView}
 
@@ -961,7 +963,7 @@ function readingFrames(view:FrameView,display:(mode:string)=>FrameView,selected:
 }
 
 /** 与展示给用户的所有记录逐项对齐。缺图的记录也要报告，不能悄悄缩小推荐范围。 */
-export function previewAll(source:()=>PreviewSource,input:unknown,keys:unknown,busy:()=>boolean,explain:(msg:string)=>string,snapshots?:PreviewSnapshots) {
+export function previewAll(source:()=>PreviewSource,input:unknown,keys:unknown,busy:()=>boolean,explain:(msg:string)=>string,snapshots?:PreviewSnapshots,probe=false) {
   const current=()=>{
     const {parent,spec,sizes}=source()
     const theme=parent.designAudit?.pageTheme?[{key:'theme',shots:true}]:[]
@@ -976,7 +978,7 @@ export function previewAll(source:()=>PreviewSource,input:unknown,keys:unknown,b
     keys.some(key=>!known.has(key))) throw new Error('检查范围已变化，请重新选择方案')
   const picks=designPicks(parent.designAudit,input)
   return async(send:PreviewBatch['send'],disconnected:()=>boolean)=>{
-    const batch={sizes,send,fresh:()=>signature(current())===initial,capture:snapshots?.beginBatch()}
+    const batch={sizes,send,probe,fresh:()=>signature(current())===initial,capture:snapshots?.beginBatch()}
     try {await renderDesignRepair(parent,spec,picks,{preview:true,stopped:()=>busy() || disconnected(),batch})}
     catch (e) {send({error:explain((e as Error).message)})}
     finally {batch.capture?.discard()}
@@ -1059,7 +1061,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       }}
     }
     const read=(item:ReadingTarget,attempt:Attempt)=>replayReading(b,c,parent,item,html,attempt.candidate,attempt.changes,remember,stopped,
-      batch?.capture && attempt===selected?attempt.patch.gapTargets:undefined)
+      attempt.patch.gapTargets)
     let opposite:Awaited<ReturnType<typeof simulateTheme>>|undefined
     const otherTheme=async(attempt:Attempt)=>{
       opposite ??= await simulateTheme(b,c,from,html,parent.changes,compare)
@@ -1094,14 +1096,25 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const scores=new Map<string,Pick<DesignAudit,'review'|'unknown'>>()
       const crowded=new Set<string>()
       const gaps:GapHints=new Map()
+      const tracked=new Map<string,Partial<Record<TrialMode,TargetTrace[]>>>()
+      const samples=new Map<number,GapSample & {size:string;mode:TrialMode}>()
+      let hasWarnings=false
+      function sampleGaps(size:string,mode:TrialMode,frame:FrameView) {
+        for (const [index,item] of gapSamples(frame.from.m,frame.next.m,selected.patch.gapTargets)) {
+          const prior=samples.get(index)
+          if (!prior || item.distance-item.limit<prior.distance-prior.limit)
+            samples.set(index,{...item,size,mode})
+        }
+      }
       let complete=true, layoutRisk=false
       type ScopeTrial={index?:number;previous:number;review:number}
       type PartialTrial=ScopeTrial & {index:number;changes:DesignPick[];tried:number}
       // 试算和当前选择共用风险判定。每档独立重放，不能把试算背景混入所选文字色的推荐。
       const assess=(size:string,view:View,attempt:Attempt,colors=trial,scope?:ScopeTrial):TrialIssue|undefined=>{
         const {from,next,readingIssue,risks=[]}=view
+        const traces:TargetTrace[]=[]
         const {targetPairs,firstWarningBoxes,...feedback}=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors,size,next.dark,
-          {readingRisks:view.risks,...(attempt===selected?{crowded,gaps}:{})})
+          {readingRisks:view.risks,...(attempt===selected?{crowded,gaps,traces}:{})})
         const {warnings,readings,layoutRisk:layout,onlyContrast}=feedback
         const originalHits:AuditTargets|undefined=scope?new Map():undefined
         const actualHits:AuditTargets|undefined=scope?new Map():undefined
@@ -1136,11 +1149,29 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         if (view.gaps) mergeGapHints(gaps,view.gaps)
         if (current.review>previous.review) warnings.push('规范待核对项增加。')
         if (current.unknown>previous.unknown) warnings.push('无法判断的规范项增加。')
+        // 留空时的试算起点也可能被试用，和其他候选一样检查仍存在的裁切、溢出和重叠。
+        if (batch.probe && !warnings.length) {
+          const issue=trialLayoutIssue(next.m,'normal') ?? readingIssue?.()
+          if (issue) {
+            const label=issue.mode==='large'?'字号 200% · ':issue.mode==='spacing'?'加大间距 · ':''
+            warnings.push(label+issue.reason)
+            if (readingIssue) feedback.riskModes.push(issue.mode)
+            layoutRisk=true
+          }
+        }
         scores.set(size,{review:current.review,unknown:current.unknown})
+        hasWarnings ||= warnings.length>0
         layoutRisk ||= layout || risks.some(r=>r.mode!=='normal')
         const info={previous:previous.review,review:current.review,pageDark:next.m.pageTheme?.dark}
         if (batch.capture) {
+          const byMode:Partial<Record<TrialMode,TargetTrace[]>>={normal:traces}
+          if (view.display) for (const mode of readingModes) byMode[mode]=view.display(mode).traces
+          tracked.set(size,byMode)
           const normal={from,next,targetPairs}
+          if (!hasWarnings && complete && selected.patch.gapTargets.size) {
+            sampleGaps(size,'normal',normal)
+            if (view.display) for (const mode of readingModes) sampleGaps(size,mode,view.display(mode))
+          }
           const frames=view.display?readingFrames(normal,view.display,selectors):{normal:previewFrame(normal,selectors)}
           batch.capture.capture(size,frames,{...info,...feedback,canTry:false})
         }
@@ -1207,8 +1238,10 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
             const issue=assess(key,view,attempt,colors,scope)
             if (!issue) {
               if (option) {
-                option.capture(key,'normal',view.next.png)
-                if (view.display) for (const mode of readingModes) option.capture(key,mode,view.display(mode).next.png)
+                const capture=(mode:TrialMode,next:ThemeFrame)=>
+                  option.capture(key,mode,next.png,measureSpaces(next.m,tracked.get(key)?.[mode]))
+                capture('normal',view.next)
+                if (view.display) for (const mode of readingModes) capture(mode,view.display(mode).next)
               }
               return true
             }
@@ -1319,6 +1352,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       if (complete) verifyScreens(evidence)
       if (batchKey && batchKey!==snapshotBase(parent,spec,picks)) throw new Error('检查期间方案已变化，请重新检查。')
       const captures=complete && batchKey?batch.capture?.finish(batchKey,evidence,minimums):undefined
+      // 必须能回到取得该读数的原始画面。超出截图预算时不使用其他画面替代。
+      const measured=captures && !hasWarnings?[...samples.values()].filter(x=>captures.sizes.includes(x.size)):[]
       const relatedBlocked=relatedRisk && !background && !extension && !mixed?.changes.length && !verifiedLayout
       const backgroundBlocked=complete && !layoutRisk && trial.canTryBackground() && !background && !extension
       const comparisons=complete?trial.comparisons(themed ?? [...colors.alternatives,...(background?.changes ?? [])]):[]
@@ -1326,7 +1361,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         const minimum=minimums.get(index)
         return minimum && parseFloat(value)>=minimum ? [{index,minimum:Math.ceil(minimum*100)/100}] : []
       })
-      batch.send({done:true,complete,captures,dimensions,deferred,paddingExtension,rejected:complete && rejected.length?rejected:undefined,
+      batch.send({done:true,complete,captures,gapSamples:measured.length?measured:undefined,dimensions,deferred,paddingExtension,rejected:complete && rejected.length?rejected:undefined,
         gapEstimates:estimates.length?estimates:undefined,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,themed,...colors})
     }
     return result
@@ -1429,10 +1464,20 @@ export async function repairDesign(parent: Run, spec: string, input: unknown, st
     run.baselineSha = parent.baselineSha
     finish(run,base,next,[...prune(run,base,next),...verify(c,base,next)],spec)
   }
-  const crowd=targetCrowding(from.m,next.m)
+  const crowd=targetCrowding(from.m,next.m,patch.gapTargets)
   if (crowd) run.findings.push(...crowd.findings)
   const clipped=clippedTargets(from.m,next.m)
   if (clipped) run.findings.push(clipped)
+  // 另存时重新测主画面。补丁的 before.png 指向基线，不能把父方案上的坐标画在那张图上。
+  if (run.status==='candidate' && !crowd && !clipped && patch.gapTargets.size) {
+    const samples=[...gapSamples(from.m,next.m,patch.gapTargets).values()].map(({index,before,...sample})=>{
+      const {label,actual}=parent.designAudit!.rows[index]
+      return {...sample,label,from:parseFloat(actual)}
+    })
+    if (samples.length) run.designRepair.gapProof={
+      shot:sha256(next.png),width:next.m.width,height:next.m.height,screen:c.screen,dark:next.dark,samples
+    }
+  }
   saveRun(run)
   return run
 }
@@ -1479,7 +1524,7 @@ export async function merge(caseId: string, picks: { run: string; indexes?: numb
           rule:'baseline-changed',level:'warn',message:`第 ${screen} 屏：当前页面和原方案的改前画面不同，请对照截图确认改动的位置。`
         })
       }
-      return { c, base, next: await render(b, c, { changes, audit: true, ref: base }) }
+      return { c, base, next: await render(b, c, { changes, audit: true, spacing:!!palette?.spec, ref: base }) }
     }
     const { c, base, next } = await shoot(first!)
     for (const n of rest) { const r = await shoot(n); notes.push(...verify(r.c, r.base, r.next).map(f => ({ rule: f.rule, level: f.level, message: `第 ${n} 屏：${findingText(f)}` }))) }
@@ -1611,8 +1656,8 @@ async function follow(b: Browser, c: Case, run: Run): Promise<Case> {
 }
 
 /** 初稿直接渲染当次生成的 HTML，不依赖用户后来确认的基线。 */
-async function renderDesign(b: Browser, c: Case, html: string, keyboard = false) {
-  const next = await render(b, c, { html, audit: true, keyboard, controls:true })
+async function renderDesign(b: Browser, c: Case, html: string, keyboard = false, spacing=false) {
+  const next = await render(b, c, { html, audit: true, keyboard, controls:true, spacing })
   return { m: next.m, png: next.png, blocked: next.blocked, findings: designFindings(next) }
 }
 
@@ -1819,7 +1864,7 @@ async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progre
   const results: SizeShot[] = await withCaseBrowser(c0, (b) => batches(targets, async ({ size, dir, target }) => {
     const c = supplement ? {...target,screen:supplement.screen} : run ? await follow(b, target, run) : target
     if (html && run?.kind === 'design') {
-      const next = await renderDesign(b, c, html)
+      const next = await renderDesign(b, c, html, false, !!spec)
       return { size, screen: c.screen, findings: next.findings, dir, after: next.png, designAudit: fitAudit(run,spec,next.m) }
     }
     try {
@@ -1831,7 +1876,7 @@ async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progre
         if (!existsSync(file) || !readFileSync(file).equals(base.png))
           throw new Error('这一尺寸的原页面与另一版出稿时不同，请重新检查两版')
       }
-      const next = await render(b, c, html ? { html, audit: true, compare } : { changes: run.changes, audit: true, ref: base })
+      const next = await render(b, c, html ? { html, audit: true, spacing:!!spec, compare } : { changes: run.changes, audit: true, spacing:!!spec, ref: base })
       const checks = html
         ? rewriteFindings(c,base,next,findDirection(c,run.direction!).properties.concat(run.designRepair?.properties ?? []))
         : verify(c,base,next)
@@ -1963,7 +2008,7 @@ export async function fitFix(caseId: string, runId: string, sizes: { width: numb
       keep(c, [f])
     })
     all = all.filter((_, i) => usable[i]); bases = bases.filter((_, i) => usable[i])
-    const shoot = (i: number) => render(b, all[i]!, { changes: run.changes, audit: true, ref: bases[i]! })
+    const shoot = (i: number) => render(b, all[i]!, { changes: run.changes, audit: true, spacing:!!spec, ref: bases[i]! })
     for (let i = 0; i < all.length; i++) {
       if (!verify(all[i]!, bases[i]!, await shoot(i)).some(trimmable)) continue
       notes.push(...(await trim(b, all[i]!, bases[i]!, run, new Set())).map((f) => ({ ...f, message: `${name(all[i]!)}：${f.message}` })))
@@ -2047,7 +2092,7 @@ export async function design(caseId: string, o: { agent: AgentId; model?: string
   if (!res.ok) return failed(run, res.failure!, res.error!)
   return withCaseBrowser(c, async (b) => {
     try {
-      const html = parseHtml(res.text), next = await renderDesign(b, c, html, true)
+      const html = parseHtml(res.text), next = await renderDesign(b, c, html, true, !!spec)
       writeFileSync(join(runDir(caseId, run.id), 'candidate.html'), html)
       writeFileSync(join(runDir(caseId, run.id), 'after.png'), next.png)
       run.blockedRequests = next.blocked

@@ -3,6 +3,7 @@ import { createHash, randomBytes } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, resolve, sep } from 'node:path'
 import type { DesignAudit } from './design-audit.ts'
+import type { GapProof } from './target-spacing.ts'
 import type { AgentId, AgentResult } from './agents.ts'
 import type { Recheck } from './recheck.ts'
 import type { ChangePosition } from './positions.ts'
@@ -63,7 +64,7 @@ export type Run = {
   agent?: { id: AgentId; version: string; model: string | null; usage: unknown; durationMs: number; exitCode: number | null }
   /** 保存出稿时的核对结果，后续修改规范不能改变历史结论。 */
   designAudit?: DesignAudit
-  designRepair?: { groups: number; count: number; previous: number; properties?: string[] }
+  designRepair?: { groups: number; count: number; previous: number; properties?: string[]; gapProof?:GapProof }
   /** 发送的设计规范摘要。null 表示未附规范，旧记录没有这个字段。 */
   designSha?: string | null
   baselineSha?: string
