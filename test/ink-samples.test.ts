@@ -130,3 +130,33 @@ test('三组配色逐轮复测时保留完整的最差画面，中间一次失�
     assert.equal(result.sampleImages.length,result.samples.flat().length*(column+1))
   }
 })
+
+test('同类文字颜色和分数完全相同时，按实测元素标出多个规范色，位置变化后不借用相邻截图',()=>{
+  const shot=(stamp:number,shift=0)=>{
+    const result=frame(75,stamp)
+    const first=result.m.nodes[0]
+    result.m.nodes.push({...first,ref:'e2',selector:'#arrival',rect:{...first.rect,x:150+shift}})
+    return result
+  }
+  const keys=new Set(['#time','#arrival'])
+  const samples=new InkSamples()
+  samples.pair(0,keys,keys,shot(1),shot(2),new Set(['#arrival']))
+  samples.markLowest(0,0,'#arrival')
+  samples.markLowest(0,1,'#arrival')
+  samples.add(0,shot(3),2)
+  samples.commit(2)
+  samples.add(0,shot(4),3)
+  samples.commit(3)
+  const [first,second]=samples.finish(1,4).samples[0]
+  assert.equal(first.lowest,undefined)
+  assert.equal(second.supplemental,true)
+  assert.deepEqual(second.lowest,[0,1])
+  assert.ok(second.mark.left>first.mark.left)
+  assert.doesNotMatch(JSON.stringify([first,second]),/arrival|#time|预约|selector/)
+  samples.add(0,shot(5,6),4)
+  samples.commit(4)
+  const moved=samples.finish(1,5)
+  assert.equal(moved.samples[0].length,1)
+  assert.equal(moved.samples[0][0].lowest,undefined)
+  assert.deepEqual(moved.sampleGaps[0],[{related:false,lowest:[0,1],reason:'alignment'}])
+})

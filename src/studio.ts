@@ -4,6 +4,7 @@ import { projectStyles } from './consistency.ts'
 import { optionExamples } from './select-options.ts'
 import { displayRunChange, themeChange } from './theme-proof.ts'
 import { positions } from './positions.ts'
+import { randomUUID } from 'node:crypto'
 import { execFile, spawn } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { basename, join } from 'node:path'
@@ -24,7 +25,7 @@ import { plannedReadings, readingLabel, recheckPlan, recheckResult, revisionChoi
 import { loadReading, readingDir, readingEvidence, readingHistory, readingImage, readingKey, type ReadingReport } from './reading.ts'
 import { combinationPlan, selectedReadings, sourceKey } from './combination.ts'
 import { PreviewSnapshots } from './preview-snapshots.ts'
-import { compareCombinationInk, fillVariantChecks, fit, fitFix, restoreStyles, planFit, reading, readingBatch, previewAll, previewDesign, repairDesign, merge as mergeStyles } from './pipeline.ts'
+import { compareCombinationInk, replayCombinationInk, type InkReplay, fillVariantChecks, fit, fitFix, restoreStyles, planFit, reading, readingBatch, previewAll, previewDesign, repairDesign, merge as mergeStyles } from './pipeline.ts'
 import { loadCase, runDir, storedPath, saveRun, sha256, type Run } from './store.ts'
 
 const index = (i: unknown, length: number) => {
@@ -109,6 +110,7 @@ export type Studio = { url: string; busy: () => string | null; /** 最近一次�
 /** home 是全部项目的首页地址，从那里打开时可以回去。 */
 export async function studio(id: string, port: number, home?: string): Promise<Studio> {
   const snapshots=new PreviewSnapshots()
+  const inkDetails=new Map<string,{input:string;sourceHash:string;replay:InkReplay}>()
   const p = loadProject(id), page = inspectionPage('studio')
   let halted = false, busy: string | null = null, error: string | null = null, site: Running | null = null, login: { done: () => Promise<void> } | null = null, job: Promise<void> = Promise.resolve()
 
@@ -121,6 +123,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
   const work = (label: string, fn: () => Promise<void | Result>, usesAI = true) => {
     if (busy) throw new Error(`${busy}，请稍等`)
     snapshots.clear()
+    inkDetails.clear()
     failed = undefined; error = null; halted = false; say(label)
     // 等结果时人常常走开，Mac 空闲睡眠会让任务停在半路。只在干活期间阻止，屏幕照常熄灭。
     const awake = process.platform === 'darwin' ? spawn('caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore' }).on('error', () => {}) : null
@@ -413,9 +416,11 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       return new JsonStream(async(send,disconnected)=>{
         const stopped=()=>closing || !!busy || disconnected()
         try {
+          const sourceHash=sha256(JSON.stringify(loadCase(x.case)))
+          const replay:InkReplay={frames:[],choices:[]}
           const more=b.more===true
           const {proposal,alternatives,...result}=await compareCombinationInk(x.case,trial,[...readings.values()],checkedSize,send,stopped,spec,
-            {more,samples:b.samples===true})
+            {more,samples:b.samples===true,replay})
           source() // 再次核对选择和检查记录，过期的结果不能推荐。
           if (input!==inkInput(x,b.picks)) throw new Error('方案或检查记录已变化，请重新比较')
           const preview=(item:NonNullable<typeof proposal>,index=0)=>{
@@ -423,15 +428,54 @@ export async function studio(id: string, port: number, home?: string): Promise<S
             inkPreviews.delete(key)
             inkPreviews.set(key,{input,rank:index+1})
             if (inkPreviews.size>16) inkPreviews.delete(inkPreviews.keys().next().value!)
-            const {value,themes,rows}=item
-            return {value,themes,rows,key}
+            const {value,themes,rows,margin}=item
+            return {value,themes,rows,margin,key}
           }
-          send({...result,proposal:proposal && preview(proposal),alternatives:alternatives?.map(preview)})
+          // 规范色的最低余量可能落在另一处同类文字上。对齐失败的旧位置不重复加载。
+          if (result.samples) replay.frames=replay.frames.map((frame,i)=>{
+            const gaps=result.sampleGaps![i]
+            if (gaps.some(g=>g.reason==='budget')) return frame
+            const known=[...result.samples![i],...gaps]
+            if (frame && [...frame.spots.keys()].some(k=>!known.some(p=>p.lowest?.includes(k)))) return frame
+          })
+          const detailKey=replay.frames.some(Boolean)?randomUUID():undefined
+          if (detailKey) {
+            inkDetails.set(detailKey,{input,sourceHash,replay})
+            if (inkDetails.size>8) inkDetails.delete(inkDetails.keys().next().value!)
+          }
+          send({...result,detailKey,proposal:proposal && preview(proposal),alternatives:alternatives?.map(preview)})
         } catch(e) {
           if (stopped()) return
           const reason=(e as Error).message
           send({error:reason.startsWith('原页面已变化') || reason.startsWith('方案或检查记录已变化') ? reason :
             '无法稳定复核全部画面，请核对页面、检查记录和主题开关。'})
+        }
+      })
+    },
+    inkDetail(b) {
+      if (busy) throw new Error('正在处理，请稍等')
+      const x=at(b.page),entry=inkDetails.get(b.detailKey)
+      const stale='画面或选择已变化，请重新比较。'
+      if (!entry) throw new Error('局部图记录已过期，请重新比较。')
+      const source=()=>{
+        if (inkDetails.get(b.detailKey)!==entry || entry.input!==inkInput(x,b.picks) ||
+            entry.sourceHash!==sha256(JSON.stringify(loadCase(x.case)))) throw new Error(stale)
+        const {trial}=combination(x,b.picks)
+        if (!trial) throw new Error(stale)
+        return trial
+      }
+      const {frames,choices}=entry.replay
+      const record=frames[index(b.index,frames.length)]
+      if (!record) throw new Error('此画面无法补图，请重新比较。')
+      const trial=source()
+      return new JsonStream(async(send,disconnected)=>{
+        const stopped=()=>closing || !!busy || disconnected()
+        try {
+          const images=await replayCombinationInk(x.case,trial,record,choices,stopped)
+          source()
+          if (!stopped()) send({done:true,...images})
+        } catch {
+          if (!stopped()) send({error:'无法复现这次实测的画面，请重新比较。'})
         }
       })
     },
@@ -712,6 +756,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     url: server.url, busy: () => busy, seen: server.seen,
     close: async () => {
       snapshots.clear()
+      inkDetails.clear()
       closing = halted = true
       stopAgents(p)
       if (busy) await Promise.race([job, new Promise((r) => setTimeout(r, 20_000).unref())])

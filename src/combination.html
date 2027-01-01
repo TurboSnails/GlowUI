@@ -87,6 +87,12 @@
 #mixInk fieldset{min-width:0;border:0;margin:10px 0;padding:0;font-size:13px}
 #mixInk legend{padding:0;font-weight:600}
 #mixInk fieldset label{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:8px;margin-top:5px;padding:6px 9px;border:1px solid var(--line);border-radius:6px;cursor:pointer}
+#mixInk .ink-margin{grid-column:2/-1;margin-top:-5px;font-variant-numeric:tabular-nums}
+#mixInk .ink-margin b{color:var(--accent)}
+#mixInk .ink-jump{font-size:13px;margin:0 0 8px;padding:5px 9px;white-space:normal;text-align:left;max-width:100%}
+#mixInk .ink-actions{display:flex;gap:0 6px;flex-wrap:wrap}
+#mixInk .ink-actions button[hidden]{display:none}
+#mixInk td:focus{outline:2px solid var(--accent);outline-offset:-2px}
 #mixInk fieldset label:hover{background:var(--hover)}
 #mixInk fieldset label:has(:checked){border-color:var(--accent);background:color-mix(in srgb,var(--accent) 6%,var(--panel))}
 #mixInk fieldset label:has(:focus-visible){outline:2px solid var(--accent);outline-offset:1px}
@@ -99,7 +105,7 @@
 #mixInk summary:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
 #mixInk details ol{margin:0;padding:0 12px 10px 32px;font-variant-numeric:tabular-nums}
 #mixInk details li+li{margin-top:8px}
-#mixInk .ink-open{font-size:12px;min-height:28px;padding:2px 7px;margin-top:3px}
+#mixInk .ink-open{scroll-margin-block:80px 8px;font-size:12px;min-height:28px;padding:2px 7px;margin-top:3px}
 #inkPhotos{width:var(--photo-width,780px);overflow-wrap:anywhere}
 #inkPhotos header{display:flex;gap:8px;align-items:center;position:sticky;top:0;background:var(--panel);padding:12px 16px;border-bottom:1px solid var(--line)}
 #inkPhotos h3{font-size:17px;flex:1;margin:0}
@@ -109,6 +115,7 @@
 #inkPhotos button[aria-pressed=true]{color:var(--accent);border-color:var(--accent);font-weight:600}
 #inkPhotos .ink-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:10px}
 #inkPhotos figure{margin:0;border:1px solid var(--line);overflow:hidden;border-radius:7px}
+#inkPhotos figure.ink-lowest{border-color:var(--accent);box-shadow:inset 0 0 0 1px var(--accent)}
 #inkPhotos figcaption,#inkPhotos .ink-values{display:flex;align-items:center;gap:4px 10px;flex-wrap:wrap;justify-content:space-between;padding:8px 10px;font-size:13px;color:var(--text);font-variant-numeric:tabular-nums}
 #inkPhotos figcaption b{color:var(--ok)}
 #inkPhotos figcaption .below{color:var(--bad)}
@@ -145,19 +152,55 @@
 <dialog id="mixInk" aria-labelledby="mixInkTitle" aria-describedby="mixInkHelp"></dialog>
 <dialog id="inkPhotos" aria-labelledby="inkPhotoTitle" aria-describedby="inkPhotoFrame"></dialog>
 <script>
-function showInkPhotos(places,images,frame,names,choose) {
+// close 会排队触发，快速切换行时窗口可能已再次打开。关闭时先取消请求，清理时确认窗口仍关闭。
+function openInkDialog(dlg,controller) {
+  dlg.onbeforetoggle=e=>{if (e.newState==='closed') controller?.abort()}
+  dlg.onclose=()=>{
+    if (dlg.open) return
+    controller?.abort()
+    dlg.replaceChildren()
+    dlg.onclose=dlg.onbeforetoggle=null
+  }
+  dlg.showModal()
+}
+async function requestInkPhotos(body,frame,show) {
+  const dlg=$('inkPhotos'),request=new AbortController()
+  const status=el('p',{role:'status'},'正在重新加载这一画面，核对文字和配色…')
+  const close=el('button',{autofocus:true,onclick:()=>dlg.close()},'停止并返回')
+  dlg.style.setProperty('--photo-width','480px')
+  dlg.replaceChildren(el('header',{},el('h3',{id:'inkPhotoTitle'},'文字局部对照'),close),
+    el('section',{},el('b',{id:'inkPhotoFrame'},frame),status))
+  openInkDialog(dlg,request)
+  try {
+    let result
+    await readDesignResults(body,request.signal,row=>{result=row},'inkDetail')
+    if (!dlg.open || !status.isConnected) return
+    if (!result?.done) throw new Error(result?.error || '补图中断，请重试。')
+    if (!result.samples[0].length) throw new Error('文字位置无法对齐，无法显示局部图。')
+    show(result)
+  } catch(e) {
+    if (request.signal.aborted || !status.isConnected) return
+    status.textContent=e instanceof TypeError || e instanceof SyntaxError?'补图中断，请重试。':e.message
+    close.textContent='返回比较表'
+  }
+}
+function showInkPhotos(places,images,frame,names,choose,focus) {
   const dlg=$('inkPhotos')
   const grid=el('div',{className:'ink-grid'})
-  const tabs=places.map(place=>el('button',{onclick:()=>show(place)},place.related?'关联文字':'目标文字'))
+  const tabs=places.map(place=>{
+    const prefix=place.supplemental && focus===undefined?'规范色 '+place.lowest.map(i=>i+1).join('、')+' · ':''
+    return el('button',{onclick:()=>show(place)},prefix+(place.related?'关联文字':'目标文字'))
+  })
   function show(place) {
     tabs.forEach((button,i)=>button.setAttribute('aria-pressed',String(places[i]===place)))
     const {left,width,top}=place.mark
     const columns=place.versions.length===3?3:2
     dlg.style.setProperty('--photo-width',Math.min(940,Math.max(290,place.width+2)*columns+36+12*(columns-1))+'px')
     grid.replaceChildren(...place.versions.map((v,i)=>{
-      const name=names[i] ?? (choose?'规范色 '+(i-1):'规范色')
+      const title=names[i] ?? (choose?'规范色 '+(i-1):'规范色')
+      const name=focus===i-2?title+' · 最低余量':title
       const role=place.related?'关联文字':'目标文字'
-      return el('figure',{},el('figcaption',{},el('strong',{},name),
+      return el('figure',{className:focus===i-2?'ink-lowest':''},el('figcaption',{},el('strong',{},name),
         el('b',{className:v.pass?'':'below'},v.ratio+(v.pass?' 达标':' 低于 '+v.minimum+':1'))),
         el('div',{className:'ink-picture',style:'width:'+place.width+'px'},
           el('img',{src:'data:image/png;base64,'+images[v.image],alt:name+'的'+role+'局部截图'}),
@@ -166,14 +209,23 @@ function showInkPhotos(places,images,frame,names,choose) {
           choose && i>=2 && el('button',{onclick:()=>{dlg.close();choose(i-2)}},'选第 '+(i-1)+' 组')))
     }))
   }
+  const note=focus!==undefined?'下划线标出所选规范色余量最低的文字。所有版本对照同一处。':
+    places.some(p=>p.supplemental)?'下划线标出核对位置。带规范色编号的按钮会切换到该组余量最低的位置。':
+    '下划线标出核对位置。每类选取 A、B 中对比度与要求之比最低的一处。'
   dlg.replaceChildren(el('header',{},el('h3',{id:'inkPhotoTitle'},'文字局部对照'),
     el('button',{autofocus:true,onclick:()=>dlg.close()},'返回比较表')),
     el('section',{},el('b',{id:'inkPhotoFrame'},frame),el('div',{className:'ink-sites'},tabs.length>1?tabs:tabs[0].textContent),
-      el('p',{className:'note'},'下划线标出核对位置。每类选取 A、B 中对比度与要求之比最低的一处。'),grid))
+      el('p',{className:'note'},note),grid))
   show(places[0])
-  dlg.addEventListener('close',()=>{if (!dlg.open) dlg.replaceChildren()},{once:true})
-  dlg.showModal()
+  if (dlg.open) dlg.querySelector('header button').focus()
+  else openInkDialog(dlg)
   dlg.scrollTop=0
+  if (focus!==undefined) {
+    const selected=grid.children[focus+2]
+    Promise.allSettled([...grid.querySelectorAll('img')].map(img=>img.decode())).then(()=>{
+      if (dlg.open && selected.isConnected && !dlg.scrollTop) selected.scrollIntoView({block:'nearest'})
+    })
+  }
 }
 function mixAlert(source) {
   return source.large !== false || source.spacing !== false || !!source.contrast
@@ -240,8 +292,7 @@ async function compareMixInk(page,picks,conflict,choices,preview,more,samples) {
   const footer=el('footer',{hidden:true})
   dlg.replaceChildren(el('header',{},el('h3',{id:'mixInkTitle'},'对比两版文字色'),close),
     el('section',{tabIndex:0,'aria-label':'逐项实测结果'},help,table),status,footer)
-  dlg.addEventListener('close',()=>{controller.abort();if (!dlg.open) dlg.replaceChildren()},{once:true})
-  dlg.showModal()
+  openInkDialog(dlg,controller)
   const frame=row=>row.width+'×'+row.height+(row.screen>1?' 第 '+row.screen+' 屏':'')+
     (row.dark?' 系统深色':' 系统浅色')+(row.pageDark===undefined?'':row.pageDark?' · 页面深色':' · 页面浅色')
   const score=x=>el('td',{},x.related?el('small',{},'关联文字'):null,
@@ -294,33 +345,73 @@ async function compareMixInk(page,picks,conflict,choices,preview,more,samples) {
       if (gaps.length || row.samples.some(places=>!places.length)) {
         const available=row.samples.filter(places=>places.length).length
         const limited=gaps.some(g=>g.reason==='budget')
-        table.before(el('p',{className:'note'},available+' / '+row.count+' 个画面有局部图。',
+        table.before(el('p',{className:'note'},'实测时 '+available+' / '+row.count+' 个画面有局部图。',
           limited?'图片已达容量限制，优先保留对比度与要求之比最低的位置。':''))
       }
-      const pick=alternatives?i=>{
-        const radio=dlg.querySelectorAll('input[name=mix-color]')[i]
-        radio.click()
-        radio.focus()
-      }:undefined
-      measured.forEach((tr,i)=>{
-        const places=row.samples[i],missing=row.sampleGaps[i]
-        if (places.length) tr.cells[0].append(el('button',{className:'ink-open','aria-label':'看局部 · '+frames[i],
-          onclick:()=>showInkPhotos(places,row.sampleImages,frames[i],pair.map(x=>x.name),pick)},'看局部'))
-        const shared=!places.length && missing.every(g=>g.reason===missing[0].reason)
-        for (const gap of missing) {
-          const name=shared?'':gap.related?'关联文字 · ':'目标文字 · '
-          tr.cells[0].append(el('small',{},name+(gap.reason==='budget'?'图片容量不足':'位置无法对齐')))
-          if (shared) break
-        }
-        if (!places.length && !missing.length) tr.cells[0].append(el('small',{},'无可用局部图'))
+    }
+    const pick=alternatives?i=>{
+      const radio=dlg.querySelectorAll('input[name=mix-color]')[i]
+      radio.click()
+      radio.focus()
+    }:undefined
+    if (row.detailKey) table.before(el('p',{className:'note'},'补看时只重新加载所选画面。截图可能包含附近内容。'))
+    // 使用实测序号，表格会把未达标行移到前面。只缓存最近补看的一行。
+    let extra,refreshSpot=()=>{}
+    const cacheLabels=[]
+    const names=pair.map(x=>x.name)
+    function loadPhotos(i,show) {
+      requestInkPhotos({page,picks,detailKey:row.detailKey,index:i},frames[i],result=>{
+        cacheLabels[extra?.index]?.(false)
+        extra={...result,index:i}
+        cacheLabels[i]?.(true)
+        refreshSpot()
+        show()
       })
     }
+    measured.forEach((tr,i)=>{
+      const places=row.samples?.[i] ?? [],missing=row.sampleGaps?.[i] ?? []
+      const open=(items,images)=>showInkPhotos(items,images,frames[i],names,pick)
+      if (places.length) tr.cells[0].append(el('button',{className:'ink-open','aria-label':'看局部 · '+frames[i],
+        onclick:()=>open(places,row.sampleImages)},'看局部'))
+      const limited=[]
+      const shared=!places.length && missing.every(g=>g.reason===missing[0].reason)
+      for (const gap of missing) {
+        const name=shared?'':gap.related?'关联文字 · ':'目标文字 · '
+        const reason=el('small',{},name+(gap.reason==='budget'?'图片容量不足':'位置无法对齐'))
+        tr.cells[0].append(reason)
+        if (gap.reason==='budget') limited.push(reason)
+        if (shared) break
+      }
+      if (samples && !places.length && !missing.length) tr.cells[0].append(el('small',{},'无可用局部图'))
+      if (!row.detailKey || tr.cells.length!==3 || (samples && !missing.some(g=>g.reason==='budget'))) return
+      const button=el('button',{className:'ink-open'})
+      cacheLabels[i]=active=>{
+        for (const reason of limited) reason.style.display=active?'none':''
+        const name=active?'再看局部':'补看局部'
+        button.textContent=name
+        button.setAttribute('aria-label',name+' · '+frames[i])
+      }
+      cacheLabels[i](false)
+      button.onclick=()=>{
+        button.focus({preventScroll:true})
+        const show=()=>open(extra.samples[0],extra.sampleImages)
+        if (extra?.index===i) show()
+        else loadPhotos(i,show)
+      }
+      tr.cells[0].append(button)
+    })
     if (options.length && row.complete && !row.passA && !row.passB &&
         options.every(o=>o.rows.length===measured.length && o.rows.every(x=>x.pass))) {
       help.append(' 规范色取自项目 DESIGN.md，优先选择与两版色差都小的值。')
       footer.hidden=false
       const apply=el('button',{className:'primary',disabled:true},'试用规范色')
       const prefix='已查 '+row.count+' 个画面。两版都有未达标的位置。'
+      const percent=m=>m.percent?m.percent+'%':'不足 0.1%'
+      const role=x=>x.related?'关联文字':'目标文字'
+      const jump=el('button',{className:'ink-jump',id:'inkMargin',hidden:true})
+      const spot=el('button',{className:'ink-jump',hidden:true,'aria-describedby':'inkMargin'})
+      const actions=el('div',{className:'ink-actions'},jump,spot)
+      table.before(actions)
       function select(option) {
         if (!table.classList.contains('palette')) {
           table.classList.add('palette')
@@ -331,6 +422,38 @@ async function compareMixInk(page,picks,conflict,choices,preview,more,samples) {
           if (tr.cells[3]) tr.cells[3].replaceWith(cell)
           else tr.append(cell)
         })
+        const {margin}=option, weakest=option.rows[margin.index],cell=measured[margin.index].cells[3]
+        cell.tabIndex=-1
+        cell.append(el('small',{},'最低余量 '+percent(margin)))
+        jump.textContent='定位最低余量 · '+role(weakest)+' '+weakest.ratio+'（要求 '+weakest.minimum+':1）'
+        jump.hidden=false
+        jump.onclick=()=>{
+          cell.focus({preventScroll:true})
+          cell.scrollIntoView({block:'center'})
+        }
+        // 只认实测标记，同属关联文字或比值相同都不足以确认位置。
+        const i=margin.index,selected=options.indexOf(option)
+        const matches=p=>p.lowest?.includes(selected)
+        const attached=row.samples?.[i].find(matches)
+        const source=()=>attached?row:extra?.index===i?extra:undefined
+        const position=()=>attached ?? (extra?.index===i?extra.samples[0].find(matches):undefined)
+        refreshSpot=()=>{
+          const available=!!position()
+          const failed=row.sampleGaps?.[i].some(g=>matches(g) && g.reason==='alignment')
+          spot.hidden=!available && (failed || !row.detailKey || extra?.index===i)
+          spot.textContent=available?'查看此处':'补看此处'
+        }
+        refreshSpot()
+        spot.onclick=()=>{
+          spot.focus({preventScroll:true})
+          const show=()=>{
+            const exact=position()
+            if (!exact) throw new Error('无法对齐最低余量处的文字，请核对原页面。')
+            showInkPhotos([exact],source().sampleImages,frames[i],names,pick,selected)
+          }
+          if (position()) show()
+          else loadPhotos(i,show)
+        }
         const target=changeValue(option,sw)
         footer.replaceChildren(target,apply)
         apply.disabled=false
@@ -347,11 +470,21 @@ async function compareMixInk(page,picks,conflict,choices,preview,more,samples) {
         const shared=theme && ['light','dark'].find(k=>options.every(o=>o.themes[k]===theme[k]))
         const tone=(o,mode)=>el('b',{},sw(o.themes[mode]),(mode==='light'?'浅色 ':'深色 ')+o.themes[mode])
         const label=o=>shared?tone(o,shared==='light'?'dark':'light'):changeValue(o,sw)
-        table.before(el('fieldset',{},el('legend',{},title+'选择规范色查看逐屏结果'),
+        const highest=Math.max(...options.map(o=>o.margin.percent))
+        const leaders=options.filter(o=>o.margin.percent===highest)
+        const marginNote=o=>{
+          const m=o.margin,x=o.rows[m.index]
+          const where=m.index===index?'首行':frames[m.index]+' · '+x.ratio
+          return el('small',{className:'ink-margin'},
+            leaders.length===1 && o===leaders[0] && el('b',{},'余量优先 · '),
+            '最低余量 '+percent(m)+' · '+where+' · '+role(x))
+        }
+        actions.before(el('fieldset',{},el('legend',{},title+'选择规范色查看逐屏结果'),
           shared && el('small',{},themeCondition(theme.source)+' · 共用 ',tone(options[0],shared)),
-          el('small',{},'右侧为表格首行的对比度 · '+frames[index]),
+          el('small',{},'右侧为首行对比度 · '+frames[index]),
+          el('small',{},'最低余量按全部画面计算，表示对比度比要求高出多少。'),
           options.map(o=>el('label',{},el('input',{type:'radio',name:'mix-color',onchange:()=>select(o)}),
-            label(o),el('strong',{},o.rows[index].ratio)))))
+            label(o),el('strong',{},o.rows[index].ratio),marginNote(o)))))
         footer.append(el('span',{className:'note'},'先选一组规范色'),apply)
         status.replaceChildren(prefix,el('strong',{},options.length+' 组规范色全部达标。'),note)
       }

@@ -28,7 +28,7 @@ import { linkFindings, noteVariableLinks } from './link-comparison.ts'
 import { fieldFindings } from './form-comparison.ts'
 import { noteVariableSubmissions } from './form-submission.ts'
 import { markScroller, measure, measurePage, screens, scrollPage, type ComparedPage, type Measurement, type ReadingMeasurement } from './measure.ts'
-import { chosenInk, compareInks, paletteTrial, type InkChoice, type InkTrial } from './combination-contrast.ts'
+import { chosenInk, compareInks, displayScore, inkMargin, paletteTrial, type InkChoice, type InkTrial } from './combination-contrast.ts'
 import { InkSamples } from './ink-samples.ts'
 import { combinationConflict } from './combination.ts'
 import { changeTarget, DIRECTIONS, groupNodes, mergeChanges, parseChanges, parseUnmet, resolveChanges, toCss, currentValue, type Direction, type ResolvedChange } from './patch.ts'
@@ -530,10 +530,103 @@ async function simulateTheme(b:Browser,c:Case,main:Shot,html:string|undefined,ch
     return {m,png,dark:main.dark}
   } finally {await page.context().close()}
 }
+type InkSize={width:number;height:number;screen:number;dark:boolean}
+type InkRecord={size:InkSize;other:boolean;hash:string;pair:string;verified:string[];spots:Map<number,string>}
+export type InkReplay={frames:(InkRecord|undefined)[];choices:InkChoice[]}
+
+function inkFrameHash(size:InkSize,base:ThemeFrame) {
+  return sha256(JSON.stringify([size,base.m.pageTheme,sha256(base.png)]))
+}
+
+// 只留测量摘要。补图时要核对所有受影响的文字，不能只看表中四舍五入后的最差比值。
+function inkResultHash(watched:Set<string>,...results:Measurement[]) {
+  return sha256(JSON.stringify(results.map(m=>[m.top,m.nodes.filter(n=>watched.has(n.selector))])))
+}
+
+function inkCandidate(trial:InkTrial,choice:InkChoice) {
+  const ink=chosenInk(trial.a.ink,choice)
+  return {ink,changes:trial.a.changes.map(c=>c===trial.a.ink?ink:c)}
+}
+
+function inkRenderer(page:Page,ensure:()=>void,samples:boolean) {
+  const read=async()=> (await measureAt(page,undefined,{reading:'preview'})).m
+  const shot=()=>page.screenshot({animations:'disabled'})
+  const frame=async()=>({m:await read(),png:await shot()})
+  const other=async(start:ThemeFrame,live:boolean)=>{
+    ensure()
+    const verify=await switchPageTheme(page,start,await read(),live)
+    const base=await frame()
+    verify(base.m)
+    requireThemeChange(!start.png.equals(base.png))
+    return {base,verify}
+  }
+  const apply=async(changes:ResolvedChange[],base:ThemeFrame,verify?:(m:Measurement)=>void)=>{
+    ensure()
+    const style=await page.addStyleTag({content:toCss(changes)})
+    await calm(page)
+    const m=await read()
+    verify?.(m)
+    ensure()
+    const png=samples ? await page.screenshot({animations:'disabled',scale:'css'}) : undefined
+    await style.evaluate(el=>(el as Element).remove())
+    await calm(page)
+    if (!base.png.equals(await shot())) throw new Error('还原后画面不同，请在页面稳定后重试。')
+    return {m,png}
+  }
+  return {read,frame,other,apply}
+}
+
+// 仅复现用户点开的那一行。多个已通过的规范色在同一页依次试用，不再搜索或替换候选色。
+export async function replayCombinationInk(caseId:string,trial:InkTrial,record:InkRecord,choices:InkChoice[],stopped:()=>boolean) {
+  const original=loadCase(caseId)
+  const {width,height,screen,dark}=record.size
+  const c:Case={...original,viewport:{width,height,scale:original.viewport.scale},screen,colorScheme:dark?'dark':'light'}
+  const ensure=()=>{if (stopped()) throw new Error('已停止')}
+  const stale=()=>new Error('画面已变化，请重新比较。')
+  return withBrowser(async browser=>{
+    ensure()
+    const {page}=await open(browser,c)
+    try {
+      const render=inkRenderer(page,ensure,true)
+      const start=await render.frame()
+      const {base,verify}=record.other ? await render.other(start,c.source.kind==='url') : {base:start,verify:undefined}
+      if (inkFrameHash(record.size,base)!==record.hash) throw stale()
+      const a=await render.apply(trial.a.changes,base,verify),b=await render.apply(trial.b.changes,base,verify)
+      verify?.(await render.read())
+      const watched=new Set<string>()
+      const pair=compareInks(trial,base.m,a.m,b.m,dark,base.m,watched)
+      if (!pair.a || !pair.b || inkResultHash(watched,base.m,a.m,b.m)!==record.pair) throw stale()
+      const pictures=new InkSamples()
+      const wanted=new Set(record.spots.values())
+      const focus=new Set<string>()
+      if (wanted.size) for (const n of a.m.nodes) {
+        if (n.text && wanted.has(sha256(n.selector))) focus.add(n.selector)
+      }
+      pictures.pair(0,new Set([...trial.a.ink.selectors,...trial.b.ink.selectors]),watched,a,b,focus)
+      for (const [i,choice] of choices.entries()) {
+        const candidate=inkCandidate(trial,choice)
+        const actual=await render.apply(candidate.changes,base,verify)
+        verify?.(await render.read())
+        const checked=new Set(watched)
+        const {a:score}=compareInks({a:candidate,b:candidate},base.m,actual.m,actual.m,dark,base.m,checked)
+        if (!score?.pass || inkResultHash(checked,actual.m)!==record.verified[i]) throw stale()
+        if (record.spots.has(i)) {
+          if (record.spots.get(i)!==sha256(score.selector)) throw stale()
+          pictures.markLowest(0,i,score.selector)
+        }
+        pictures.add(0,actual,2+i)
+        pictures.commit(2+i)
+      }
+      ensure()
+      return pictures.finish(1,2+choices.length)
+    } finally {await page.context().close()}
+  })
+}
+
 // 同一页面依次打上两份交付 CSS，每次移除后都核对原图。只在内存中保留当前尺寸的测量。
-export async function compareCombinationInk(caseId:string,trial:InkTrial,readings:{width:number;height:number;screen:number;dark:boolean}[],
+export async function compareCombinationInk(caseId:string,trial:InkTrial,readings:InkSize[],
   checkedSize:(key:string)=>Size|undefined,send:(row:unknown)=>void,stopped:()=>boolean,spec?:string,
-  options:{more?:boolean;confirmThrough?:number;samples?:boolean}={}) {
+  options:{more?:boolean;confirmThrough?:number;samples?:boolean;replay?:InkReplay}={}) {
   const original=loadCase(caseId)
   const frames=new Map<string,Case>()
   const system=[trial.a.ink,trial.b.ink].some(c=>!c.themes?.source)
@@ -557,17 +650,19 @@ export async function compareCombinationInk(caseId:string,trial:InkTrial,reading
   const pictures=options.samples?new InkSamples():undefined
   const targets=new Set([...trial.a.ink.selectors,...trial.b.ink.selectors])
   const evidence:{hash:string;watched:Set<string>}[]=[]
-  type Score=NonNullable<ReturnType<typeof compareInks>['a']>
+  type Measured=NonNullable<ReturnType<typeof compareInks>['a']>
+  type Score=ReturnType<typeof displayScore<Measured>>
   const excluded:{index:number;value:string;score:Score}[]=[]
   let attempts=0,firstPass=0,tied=0,stop:'limit'|'exhausted'|'unverified'|undefined
   const originals:Record<number,string>={}
-  const passed:(InkChoice & {rows:Score[];capture:string;originals:Record<number,string>})[]=[]
+  const lowest:string[]=[]
+  const passed:(InkChoice & {rows:Score[];margin:ReturnType<typeof inkMargin>;capture:string;originals:Record<number,string>})[]=[]
   let complete=true,passA=true,passB=true,count=0
   const needsPage=[trial.a.ink,trial.b.ink].some(c=>c.themes?.source)
   await withBrowser(async browser=>{
     let main:Measurement|undefined
     const walk=async(candidate?:InkTrial['a'])=>{
-      const rows:Score[]=[]
+      const rows:Measured[]=[]
       let failed=false
       for (const c of frames.values()) {
         ensure()
@@ -576,9 +671,8 @@ export async function compareCombinationInk(caseId:string,trial:InkTrial,reading
         send({testing:info,...(candidate?{checkingPalette:true,attempt:attempts,limit:trialLimit}:{})})
         const {page}=await open(browser,c)
         try {
-          const read=async()=> (await measureAt(page,undefined,{reading:'preview'})).m
-          const shot=()=>page.screenshot({animations:'disabled'})
-          const start={m:await read(),png:await shot()}
+          const {read,frame,other,apply}=inkRenderer(page,ensure,!!pictures)
+          const start=await frame()
           main ??= start.m
           if (width===original.viewport.width && height===original.viewport.height && dark===(original.colorScheme==='dark')) {
             const hash=sha256(start.png)
@@ -587,58 +681,51 @@ export async function compareCombinationInk(caseId:string,trial:InkTrial,reading
               throw new Error('原页面已变化，请在当前页面重新出稿后比较。')
           }
           const compare=async(base:ThemeFrame,verify?:(m:Measurement)=>void)=>{
-            const apply=async(changes:ResolvedChange[])=>{
-              ensure()
-              const style=await page.addStyleTag({content:toCss(changes)})
-              await calm(page)
-              const m=await read()
-              verify?.(m)
-              const png=pictures ? await page.screenshot({animations:'disabled',scale:'css'}) : undefined
-              await style.evaluate(el=>(el as Element).remove())
-              await calm(page)
-              if (!base.png.equals(await shot())) throw new Error('还原后画面不同，请在页面稳定后重试。')
-              return {m,png}
-            }
-            const fingerprint=()=>sha256(JSON.stringify([info,base.m.pageTheme,sha256(base.png)]))
+            const fingerprint=()=>inkFrameHash(info,base)
             if (candidate) {
               const saved=evidence[rows.length]
               if (!saved || saved.hash!==fingerprint()) throw new Error('原页面已变化，请重新比较。')
-              const actual=await apply(candidate.changes)
+              const actual=await apply(candidate.changes,base,verify)
               verify?.(await read())
-              const {a:score}=compareInks({a:candidate,b:candidate},base.m,actual.m,actual.m,dark,main!,new Set(saved.watched))
+              const checked=new Set(saved.watched)
+              const {a:score}=compareInks({a:candidate,b:candidate},base.m,actual.m,actual.m,dark,main!,checked)
               if (!score?.pass) {
                 failed=true
-                if (score) excluded.push({index:rows.length,value:palette!.exclude(rows.length,candidate.ink),score})
+                if (score) excluded.push({index:rows.length,value:palette!.exclude(rows.length,candidate.ink),score:displayScore(score)})
                 else stop='unverified'
               } else {
+                const record=options.replay?.frames[rows.length]
+                if (record) record.verified[passed.length]=inkResultHash(checked,actual.m)
                 pictures?.add(rows.length,actual,2+passed.length)
                 rows.push(score)
               }
               return
             }
-            const a=await apply(trial.a.changes),b=await apply(trial.b.changes)
+            const a=await apply(trial.a.changes,base,verify),b=await apply(trial.b.changes,base,verify)
             verify?.(await read())
             const watched=new Set<string>()
             const row=compareInks(trial,base.m,a.m,b.m,dark,main!,watched)
-            if (row.a && row.b) pictures?.pair(count,targets,watched,a,b)
-            if (palette && row.a && row.b) {
-              palette.add(a.m,b.m,dark)
-              evidence.push({hash:fingerprint(),watched})
-            }
-            if (!row.a || !row.b) complete=false
-            else { passA &&= row.a.pass; passB &&= row.b.pass }
+            if (row.a && row.b) {
+              pictures?.pair(count,targets,watched,a,b)
+              const hash=fingerprint()
+              if (options.replay) options.replay.frames[count]={size:info,other:!!verify,hash,
+                pair:inkResultHash(watched,base.m,a.m,b.m),verified:[],spots:new Map()}
+              if (palette) {
+                palette.add(a.m,b.m,dark)
+                evidence.push({hash,watched})
+              }
+              passA &&= row.a.pass
+              passB &&= row.b.pass
+            } else complete=false
             count++
-            send({...info,pageDark:base.m.pageTheme?.dark,...row})
+            send({...info,pageDark:base.m.pageTheme?.dark,...row,
+              a:row.a && displayScore(row.a),b:row.b && displayScore(row.b)})
           }
           await compare(start)
           if (failed) return
           if (start.m.pageTheme) {
-            ensure()
-            const verify=await switchPageTheme(page,start,await read(),c.source.kind==='url')
-            const other={m:await read(),png:await shot()}
-            verify(other.m)
-            requireThemeChange(!start.png.equals(other.png))
-            await compare(other,verify)
+            const switched=await other(start,c.source.kind==='url')
+            await compare(switched.base,switched.verify)
             if (failed) return
           } else if (needsPage) complete=false
         } finally {await page.context().close()}
@@ -662,16 +749,17 @@ export async function compareCombinationInk(caseId:string,trial:InkTrial,reading
       const {choice}=next
       tried.add(JSON.stringify(choice))
       attempts++
-      const ink=chosenInk(trial.a.ink,choice)
-      const changes=trial.a.changes.map(c=>c===trial.a.ink?ink:c)
       // 估算只决定拿哪一档试。重新打开相同画面，复测继承文字色和 currentColor 背景。
-      const rows=await walk({ink,changes})
+      const rows=await walk(inkCandidate(trial,choice))
       if (complete && rows?.length===count) {
         pictures?.commit(2+passed.length)
         if (sameRank(next)) tied++
         if (!first) firstPass=attempts
         first ??= next
-        passed.push({...choice,rows,originals,capture:sha256(JSON.stringify([evidence.map(e=>e.hash),excluded]))})
+        const margin=inkMargin(rows)
+        lowest.push(rows[margin.index].selector)
+        passed.push({...choice,rows:rows.map(displayScore),margin,originals,
+          capture:sha256(JSON.stringify([evidence.map(e=>e.hash),excluded]))})
       } else {
         pictures?.discard(2+passed.length)
         if (!complete || passed.length+excluded.length!==attempts) stop='unverified'
@@ -681,6 +769,11 @@ export async function compareCombinationInk(caseId:string,trial:InkTrial,reading
   ensure()
   if (!count) throw new Error('没有可比较的画面')
   if (stop==='unverified') {passed.length=0;pictures?.discard(2)}
+  passed.forEach(({margin},i)=>{
+    pictures?.markLowest(margin.index,i,lowest[i])
+    options.replay?.frames[margin.index]?.spots.set(i,sha256(lowest[i]))
+  })
+  if (options.replay) options.replay.choices=passed.map(({value,themes})=>({value,themes}))
   return {done:true,count,complete,passA:complete && passA,passB:complete && passB,
     ...pictures?.finish(count,2+passed.length),
     proposal:passed.length===1?passed[0]:undefined,alternatives:passed.length>1?passed:undefined,

@@ -7,7 +7,7 @@ import { sha256 } from './store.ts'
 
 type Shot={m:Measurement;png?:Buffer}
 type Version=ReturnType<typeof displayScore> & {png:string}
-type Place={key:string;identity:string;related:boolean;crop:Rect;box:Rect;versions:Version[];rank:number;limitedAt?:number}
+type Place={key:string;identity:string;related:boolean;crop:Rect;box:Rect;versions:Version[];rank:number;limitedAt?:number;lowest?:number[];supplemental?:boolean}
 const maxBytes=8*1024*1024
 
 function area(m:Measurement,n:Node) {
@@ -45,7 +45,7 @@ export class InkSamples {
   constructor(limit=maxBytes) {this.limit=limit}
 
   // 目标和关联文字分别选一处，不能拿 A 的标题和 B 的标签直接对照。
-  pair(index:number,targets:Set<string>,watched:Set<string>,a:Shot,b:Shot) {
+  pair(index:number,targets:Set<string>,watched:Set<string>,a:Shot,b:Shot,focus=new Set<string>()) {
     const places:Place[]=[]
     this.frames[index]=places
     if (!a.png || !b.png) return
@@ -64,11 +64,25 @@ export class InkSamples {
       if (pos) places.push({...pos,key:item.node.selector,related,versions:[],rank:item.rank})
     }
     if (places.length===2) align(places[0],places[1])
+    // 补图时，候选色余量最低的位置可能与 A、B 两版都不同。只为这些位置增加取景。
+    for (const key of focus) {
+      const saved=places.find(p=>p.key===key)
+      if (saved) {saved.rank=-1;continue}
+      const node=a.m.nodes.find(n=>n.selector===key)
+      const pos=node && area(a.m,node)
+      if (pos) places.push({...pos,key,related:!targets.has(key),versions:[],rank:-1,supplemental:true})
+    }
     this.ranked.push(...places)
     this.ranked.sort((x,y)=>x.rank-y.rank)
     this.capture(index,a,0)
     this.capture(index,b,1)
     this.commit(1)
+  }
+
+  // 对外仅传对应的规范色序号，不回传元素选择器。
+  markLowest(index:number,option:number,key:string) {
+    const place=this.frames[index]?.find(p=>p.key===key)
+    if (place) (place.lowest??=[]).push(option)
   }
 
   private capture(index:number,{m,png}:Shot,column:number) {
@@ -142,9 +156,9 @@ export class InkSamples {
     }
     const rows=Array.from({length:count},(_,i)=>this.frames[i] ?? [])
     const samples=rows.map(places=>places.filter(p=>p.versions.length===columns)
-      .map(p=>({related:p.related,versions:p.versions.map(encode),width:p.crop.w,mark:mark(p)})))
+      .map(p=>({related:p.related,versions:p.versions.map(encode),width:p.crop.w,mark:mark(p),lowest:p.lowest,supplemental:p.supplemental})))
     const sampleGaps=rows.map(places=>places.filter(p=>p.versions.length!==columns)
-      .map(p=>({related:p.related,reason:p.limitedAt===undefined?'alignment':'budget'})))
+      .map(p=>({related:p.related,lowest:p.lowest,reason:p.limitedAt===undefined?'alignment':'budget'})))
     return {samples,sampleImages:[...images.keys()],sampleGaps}
   }
 }

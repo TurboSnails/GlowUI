@@ -408,6 +408,21 @@ test('冲突试色保留所选字号，实测主画面和历史窄屏，键盘�
     await tab.emulateMedia({colorScheme:'dark'})
     assert.deepEqual((await auditPage(tab)).map(i=>i.id),[])
     assert.ok(await dialog.evaluate(d=>[d,...d.querySelectorAll('footer,table')].every(e=>e.scrollWidth<=e.clientWidth+1)))
+    const view=narrow.getByRole('button',{name:/补看局部/})
+    const detail=tab.locator('#inkPhotos')
+    const aborted=tab.waitForEvent('requestfailed',r=>r.url().endsWith('/api/inkDetail'))
+    const loading=tab.waitForRequest(r=>r.url().endsWith('/api/inkDetail'))
+    await view.press('Enter')
+    await loading
+    await detail.getByRole('button',{name:'停止并返回'}).press('Enter')
+    await aborted
+    assert.ok(await view.evaluate(x=>x===document.activeElement))
+    await view.press('Enter')
+    await detail.locator('img').last().waitFor()
+    assert.equal(await detail.locator('img').count(),2)
+    assert.match(await detail.innerText(),/320×740.*页面深色/)
+    assert.deepEqual((await auditPage(tab)).map(i=>i.id),[])
+    await tab.keyboard.press('Escape')
     await dialog.getByRole('button',{name:'保留方案 B 的文字色'}).press('Enter')
     assert.equal(await tab.locator('#mix .mix-item input:checked').count(),2)
     assert.ok(await other.isChecked())
@@ -505,7 +520,7 @@ for (const [scenario,title] of Object.entries({
 })) test(title,{timeout:150000},async t=>{
   const badge=scenario==='badge',tie=scenario==='tie'
   const spec=tie?paletteSpec.replace('#9F9F9F','#B793B1').replace('#A0A0A0','#8DA77D'):paletteSpec
-  let visits=0
+  let visits=0,changed=false,styled=false,lightPanel=false
   const site=createServer((req,res)=>{
     if (req.url==='/order') visits++
     res.setHeader('Content-Type','text/html; charset=utf-8')
@@ -516,7 +531,9 @@ for (const [scenario,title] of Object.entries({
       [data-theme=dark] p{color:#eee}
       span{background:currentColor}em{color:white;font:16px system-ui}
       [data-theme=dark] em{color:#111}
-      @media(max-width:400px){[data-theme=dark] body{background:#343434}[data-theme=dark] em{color:#373737}}
+      ${styled?'html:has(head style:nth-of-type(2)) #pickup{letter-spacing:2px}':''}
+      @media(max-width:400px){[data-theme=light] body{background:${lightPanel?'#989898':'white'}}
+        [data-theme=dark] body{background:${changed?"#353535":"#343434"}}[data-theme=dark] em{color:#373737}}
       </style><main>自提服务<p id="pickup">取件码 102458${badge?' <span><em>尚未取件</em></span>':''}</p></main></html>`)
   })
   await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
@@ -617,15 +634,84 @@ for (const [scenario,title] of Object.entries({
       assert.equal(result.sampleImages,undefined)
       assert.equal(result.samples,undefined)
       assert.doesNotMatch(stream,/"png"/)
+      assert.ok(result.detailKey)
+      await dialog.getByText(/两版都有未达标/).waitFor()
+      const view=firstRow.getByRole('button',{name:/补看局部.*390×844.*页面深色/})
+      const response=tab.waitForResponse(r=>r.url().endsWith('/api/inkDetail'))
+      await view.press('Enter')
+      const more=await response
+      const body=more.request().postDataJSON()
+      assert.equal(body.index,3)
+      assert.equal(body.detailKey,result.detailKey)
+      const text=await more.text()
+      assert.doesNotMatch(text,/取件码|102458|#pickup|selector|originals|capture/)
+      const detail=JSON.parse(text)
+      assert.equal(detail.done,true,text.slice(0,120))
+      assert.equal(detail.samples.length,1)
+      assert.equal(detail.sampleImages.length,3)
+      assert.deepEqual(detail.samples[0][0].versions.map((x:any)=>x.text),['#909090','#949494','#9F9F9F'])
+      const photos=tab.locator('#inkPhotos')
+      await photos.locator('img').last().waitFor()
+      assert.match(await photos.innerText(),/390×844.*页面深色/)
+      await tab.keyboard.press('Escape')
+      assert.ok(await firstRow.locator('button').evaluate(x=>x===document.activeElement))
+      await firstRow.locator('button').press('Enter')
+      await photos.locator('img').last().waitFor()
+      await tab.keyboard.press('Escape')
+      await button('查看此处').press('Enter')
+      assert.match(await photos.innerText(),/规范色 · 最低余量[\s\S]*4.7:1/)
+      await tab.keyboard.press('Escape')
+      assert.equal(visits,comparedAt+1)
+      const fetchDetail=(extra:object)=>fetch(tool.url+'api/inkDetail',{method:'POST',
+        headers:{origin:new URL(tool.url).origin,'content-type':'application/json'},body:JSON.stringify({...body,...extra})})
+      for (const extra of [{index:-1},{index:4},{index:1.5},{detailKey:proposal.key},{picks:[]}])
+        assert.equal((await fetchDetail(extra)).status,400)
+      writeFileSync(P.designFile(p),spec+' changed')
+      assert.equal((await fetchDetail({})).status,400)
+      writeFileSync(P.designFile(p),spec)
+      P.pointTo(p,url+'/new')
+      assert.equal((await fetchDetail({})).status,400)
+      P.pointTo(p,url)
+      assert.equal(visits,comparedAt+1)
+      changed=true
+      const stale=await (await fetchDetail({})).json()
+      assert.match(stale.error,/重新比较/)
+      assert.equal(stale.sampleImages,undefined)
+      changed=false
+      // 原图未变，只有打上交付 CSS 时字距变化，即使比值相同也不能借用旧记录。
+      styled=true
+      const moved=await (await fetchDetail({})).json()
+      assert.match(moved.error,/重新比较/)
+      assert.equal(moved.sampleImages,undefined)
+      styled=false
+      assert.equal(visits,comparedAt+3)
+      // 同一帧退出并打开另一行，上一轮排队的 close 事件不能取消新请求。
+      await firstRow.locator('button').press('Enter')
+      await photos.locator('img').last().waitFor()
+      const next=dialog.locator('tbody tr').nth(1).locator('button')
+      await next.evaluate(button=>{
+        document.querySelector<HTMLDialogElement>('#inkPhotos')!.close()
+        if (button instanceof HTMLButtonElement) button.click()
+      })
+      await photos.locator('img').last().waitFor()
+      assert.match(await photos.innerText(),/640×480.*页面浅色/)
+      await tab.keyboard.press('Escape')
+      assert.equal(visits,comparedAt+4)
+      assert.equal(await firstRow.locator('button').innerText(),'补看局部')
+      assert.equal(await next.innerText(),'再看局部')
+      assert.ok(await next.evaluate(x=>x===document.activeElement))
     }
     if (tie) {
       assert.equal(result.proposal,undefined)
       assert.equal(result.paletteSearch.tied,2)
       assert.equal(result.paletteSearch.attempts,2)
       assert.notEqual(result.alternatives[0].key,proposal.key)
+      assert.deepEqual(result.alternatives.map((o:any)=>o.margin),[{index:3,percent:3},{index:3,percent:4.8}])
       await dialog.getByText(/色差并列/).first().waitFor()
       assert.equal(await radios.count(),2)
       assert.equal(await dialog.locator(':checked').count(),0)
+      assert.equal(await dialog.getByRole('radio',{name:/8DA77D.*余量优先.*4.8%/}).count(),1)
+      assert.equal(await dialog.getByRole('button',{name:/定位最低余量/}).count(),0)
       assert.equal(await firstRow.locator('td').count(),2)
       assert.ok(await button('试用规范色').isDisabled())
       await radios.first().press('Space')
@@ -634,10 +720,21 @@ for (const [scenario,title] of Object.entries({
       assert.ok(await radios.last().isChecked())
       assert.equal(await firstRow.locator('td').count(),3)
       assert.doesNotMatch(await firstRow.innerText(),/#B793B1/)
+      await dialog.getByRole('button',{name:/定位最低余量/}).press('Enter')
+      assert.ok(await firstRow.locator('td').last().evaluate(cell=>cell===document.activeElement))
+      assert.match(await firstRow.locator('td').last().innerText(),/最低余量/)
+      assert.ok(await radios.last().isChecked())
     } else await dialog.getByText(/两版都有未达标/).waitFor()
     const score=await firstRow.locator('td').last().innerText()
     assert.match(score,tie?/#8DA77D[\s\S]*4.71:1/:badge?/关联文字[\s\S]*#A0A0A0[\s\S]*4.55:1/:/#9F9F9F[\s\S]*4.7:1/)
     if (badge) {
+      assert.equal(proposal.margin.index,3)
+      await dialog.getByRole('button',{name:/定位最低余量.*关联文字/}).press('Enter')
+      assert.ok(await firstRow.locator('td').last().evaluate(cell=>cell===document.activeElement))
+      await button('查看此处').press('Enter')
+      assert.match(await tab.locator('#inkPhotos').innerText(),/关联文字[\s\S]*规范色 · 最低余量[\s\S]*4.55:1/)
+      await tab.keyboard.press('Escape')
+      assert.equal(visits,comparedAt)
       await dialog.getByText('为什么排除 1 个候选色').press('Enter')
       assert.match(await dialog.locator('details').innerText(),/#9F9F9F[\s\S]*390×844.*页面深色[\s\S]*关联文字[\s\S]*#373737[\s\S]*4.49:1[\s\S]*4.5:1/)
     } else assert.equal(await dialog.locator('details').count(),0)
@@ -683,11 +780,23 @@ for (const [scenario,title] of Object.entries({
       await button('实测两版对比度').waitFor()
       assert.ok(await save.isDisabled())
       assert.equal(await tab.locator('#mix .mix-item input:checked').count(),3)
+      // 两组的首行深色对比度不同，但最接近门槛的都是浅色窄屏，不能只凭首行推荐。
+      lightPanel=true
       await tab.getByRole('checkbox',{name:/多比较几组规范色/}).check()
       await button('实测两版对比度').press('Enter')
       await radios.last().waitFor({timeout:60000})
       assert.equal(await radios.count(),2)
       assert.ok(await button('试用规范色').isDisabled())
+      assert.equal(await dialog.getByRole('radio',{name:/最低余量 1.6%.*390×844.*页面浅色/}).count(),2)
+      assert.doesNotMatch(await dialog.locator('fieldset').innerText(),/余量优先/)
+      await firstRow.getByRole('button',{name:/补看局部/}).press('Enter')
+      await tab.locator('#inkPhotos').getByRole('button',{name:'选第 2 组'}).press('Enter')
+      assert.ok(await radios.last().isChecked())
+      assert.ok(await radios.last().evaluate(x=>x===document.activeElement))
+      await dialog.getByRole('button',{name:/定位最低余量.*4.57:1/}).press('Enter')
+      const lightRow=dialog.getByRole('row').filter({hasText:/390×844.*页面浅色/})
+      assert.ok(await lightRow.locator('td').last().evaluate(cell=>cell===document.activeElement))
+      assert.ok(await radios.last().isChecked())
       await radios.first().press('Space')
       await button('试用规范色').press('Enter')
       await button('撤销试用').waitFor()
@@ -789,6 +898,116 @@ test('关联文字始终未达标时只实测六组不同的候选色，允许�
   assert.deepEqual(one.proposal,three.alternatives![0])
 })
 
+test('规范色最低余量换到另一个同类标签，按实际位置补图并复用，切换规范色不串图',{timeout:60000},async t=>{
+  let visits=0
+  const site=createServer((req,res)=>{
+    if (req.url==='/ticket') visits++
+    res.setHeader('Content-Type','text/html; charset=utf-8')
+    res.end(`<!doctype html><html lang="zh"><title>入场凭证</title>
+      <style>body{background:white;font:16px/1.5 system-ui;padding:25px}
+      #ticket{color:#555}span{display:block;padding:16px 22px;margin-top:16px}
+      #private-deadline{background:black;margin-top:90px}</style>
+      <main>周末展览<p id="ticket">电子票<span>凭码入场</span><span id="private-deadline">截止入场 16:30</span></p></main></html>`)
+  })
+  await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const url='http://127.0.0.1:'+(site.address() as {port:number}).port
+  const p=P.createProject(url,{agent:'claude',viewport:{width:390,height:640,scale:1},want:'票务文字',pages:['/ticket']})
+  const x=p.pages[0]!
+  p.settled=true; x.ready=true; P.pointTo(p,url); P.saveProject(p)
+  writeFileSync(P.designFile(p),'---\nname: Ticket\ncolors:\n  primary: "#767676"\n  secondary: "#757575"\n---\n# Ticket')
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:p.viewport})
+    for (const value of ['#797979','#7B7B7B']) {
+      const run=newRun(x.case,'tune'),dir=runDir(x.case,run.id)
+      run.changes=[{...change('color',value,'#ticket'),label:'电子票',from:'rgb(85, 85, 85)'}]
+      await page.goto(url+'/ticket')
+      await page.screenshot({path:join(dir,'before.png')})
+      await page.addStyleTag({content:toCss(run.changes)})
+      await page.screenshot({path:join(dir,'after.png')})
+      run.status='candidate'
+      saveRun(run)
+    }
+    await page.close()
+    const tool=await studio(p.id,0)
+    t.after(()=>tool.close())
+    const tab=await browser.newPage({viewport:{width:1080,height:940}})
+    tab.setDefaultTimeout(12000)
+    const errors:string[]=[]
+    tab.on('pageerror',e=>errors.push(e.message))
+    await tab.goto(tool.url)
+    const button=(name:string)=>tab.getByRole('button',{name,exact:true})
+    await button('挑选改动').click()
+    await button('全选方案 A').click()
+    await tab.getByRole('checkbox',{name:/方案 B 第 1 条/}).press('Space')
+    for (const name of ['多比较几组规范色','附上文字局部图']) await tab.getByRole('checkbox',{name}).check()
+    const response=tab.waitForResponse(r=>r.url().endsWith('/api/compareInk'))
+    await button('实测两版对比度').press('Enter')
+    const stream=await (await response).text()
+    assert.doesNotMatch(stream,/selector|private-deadline|#ticket|截止入场/)
+    const result=JSON.parse(stream.trim().split('\n').at(-1)!)
+    assert.deepEqual(result.alternatives.map((o:any)=>o.value),['#767676','#757575'])
+    assert.equal(result.alternatives[1].rows[0].background,'#000000')
+    assert.equal(result.samples[0][1].versions[3].background,'#FFFFFF')
+    assert.ok(result.detailKey)
+    const compared=visits,dialog=tab.locator('#mixInk'),radios=dialog.getByRole('radio'),photos=tab.locator('#inkPhotos')
+    await radios.first().press('Space')
+    await button('查看此处').press('Enter')
+    assert.match(await photos.innerText(),/规范色 1 · 最低余量/)
+    await tab.keyboard.press('Escape')
+    assert.equal(visits,compared)
+    await radios.last().press('Space')
+    const request=tab.waitForResponse(r=>r.url().endsWith('/api/inkDetail'))
+    await button('补看此处').press('Enter')
+    const reply=await request
+    assert.equal(reply.request().postDataJSON().index,0)
+    const text=await reply.text()
+    assert.doesNotMatch(text,/selector|private-deadline|#ticket|截止入场/)
+    const detail=JSON.parse(text)
+    const exact=detail.samples[0].find((place:any)=>place.lowest?.includes(1))
+    assert.equal(exact.versions[3].background,'#000000')
+    assert.equal(exact.versions[3].ratio,'4.55:1')
+    const last=photos.locator('figure').last()
+    await last.waitFor()
+    assert.match(await last.innerText(),/规范色 2 · 最低余量[\s\S]*4.55:1[\s\S]*#757575[\s\S]*#000000/)
+    assert.ok((await last.locator('img').getAttribute('src'))?.endsWith(detail.sampleImages[exact.versions[3].image]))
+    assert.deepEqual((await auditPage(tab)).map(i=>i.id),[])
+    await tab.keyboard.press('Escape')
+    assert.ok(await button('查看此处').evaluate(b=>b===document.activeElement))
+    await tab.setViewportSize({width:320,height:720})
+    await tab.emulateMedia({colorScheme:'dark'})
+    await radios.first().press('Space')
+    await button('查看此处').press('Enter')
+    assert.match(await photos.innerText(),/规范色 1 · 最低余量[\s\S]*#FFFFFF/)
+    await tab.keyboard.press('Escape')
+    await radios.last().press('Space')
+    await button('查看此处').press('Enter')
+    assert.match(await last.innerText(),/规范色 2 · 最低余量[\s\S]*#000000/)
+    await tab.waitForFunction(()=>{
+      const dlg=document.querySelector('#inkPhotos')!
+      return dlg.querySelector('.ink-lowest')!.getBoundingClientRect().bottom<=dlg.getBoundingClientRect().bottom+1
+    })
+    assert.ok(await photos.evaluate(d=>d.scrollWidth<=d.clientWidth+1))
+    await button('选第 1 组').press('Enter')
+    assert.ok(await radios.first().isChecked())
+    assert.ok(await dialog.evaluate(d=>d.scrollWidth<=d.clientWidth+1))
+    assert.deepEqual((await auditPage(tab)).map(i=>i.id),[])
+    assert.equal(visits,compared+1)
+    assert.equal(P.pageRuns(x).length,2)
+    assert.deepEqual(errors,[])
+    await tab.close()
+  })
+})
+
+test('规范色最低余量按大字和正文各自门槛比较，显示同分时仍定位实测更低的一行',async()=>{
+  const {inkMargin}=await import('../src/combination-contrast.ts')
+  assert.throws(()=>inkMargin([]),/没有已验证的画面/)
+  assert.deepEqual(inkMargin([{ratio:3.3,minimum:3}]),{index:0,percent:10})
+  assert.deepEqual(inkMargin([{ratio:3.4,minimum:3},{ratio:4.6,minimum:4.5}]),{index:1,percent:2.2})
+  assert.deepEqual(inkMargin([{ratio:4.509,minimum:4.5},{ratio:4.501,minimum:4.5}]),{index:1,percent:0})
+  assert.deepEqual(inkMargin([{ratio:3,minimum:3},{ratio:4.5,minimum:4.5}]),{index:0,percent:0})
+})
+
 test('美术馆入场时间从系统深色开始，四种浅深搭配按色差列前三组，反选来源仍能复现第三组',async()=>{
   const {caseDir,saveCase}=await import('../src/store.ts')
   const {compareCombinationInk}=await import('../src/pipeline.ts')
@@ -819,6 +1038,8 @@ test('美术馆入场时间从系统深色开始，四种浅深搭配按色差�
   assert.deepEqual(choices.map(x=>x.themes),[
     {light:'#717171',dark:'#8E8E8E'},{light:'#707070',dark:'#8E8E8E'},{light:'#717171',dark:'#8F8F8F'}
   ])
+  // 首行是深色，第三组的最低余量却在浅色。前两组的最低余量相同。
+  assert.deepEqual(choices.map(x=>x.margin),[{index:0,percent:0.3},{index:0,percent:0.3},{index:1,percent:1.3}])
   for (const x of choices) {
     assert.equal(x.value,x.themes!.dark)
     assert.deepEqual(x.rows.map(r=>r.text),[x.themes!.dark,x.themes!.light])

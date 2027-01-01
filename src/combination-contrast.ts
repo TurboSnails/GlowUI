@@ -26,24 +26,33 @@ export function inkScore(n:Node) {
   const ratio=contrast(n),minimum=minimumContrast(n)
   const text=hex(n.style.color),background=n.backdrop && hex(n.backdrop)
   if (ratio===null || !text || !background) return
-  return {text:text.toUpperCase(),background:background.toUpperCase(),minimum,ratio}
+  return {text:text.toUpperCase(),background:background.toUpperCase(),minimum,ratio,pass:ratio>=minimum}
 }
 
-export function displayScore({ratio,...value}:NonNullable<ReturnType<typeof inkScore>>) {
-  return {...value,pass:ratio>=value.minimum,ratio:label(ratio)}
+type InkScore=NonNullable<ReturnType<typeof inkScore>>
+export function displayScore<T extends InkScore & {selector?:string}>({ratio,selector,...value}:T) {
+  return {...value,ratio:label(ratio)}
 }
 
 function score(nodes:Map<string,Node>,targets:Set<string>,ink:ResolvedChange) {
-  let worst:{text:string;background:string;minimum:number;ratio:number;related:boolean}|undefined
+  let worst:(InkScore & {related:boolean;selector:string})|undefined
   for (const selector of targets) {
     const n=nodes.get(selector)
     if (!n) return
     const value=inkScore(n)
     if (!value) return
     // 混合正文和大字时，列出相对于各自门槛余量最少的位置。先按原始比值判定，再格式化。
-    if (!worst || value.ratio/value.minimum<worst.ratio/worst.minimum) worst={...value,related:!ink.selectors.includes(selector)}
+    if (!worst || value.ratio/value.minimum<worst.ratio/worst.minimum) worst={...value,selector,related:!ink.selectors.includes(selector)}
   }
-  if (worst) return {...displayScore(worst),related:worst.related}
+  return worst
+}
+
+// 每行已取相对门槛最弱的一处。跨画面仍用未截断的比值，避免把正文与大字按绝对值排序。
+export function inkMargin(rows:{ratio:number;minimum:number}[]) {
+  if (!rows.length) throw new Error('没有已验证的画面')
+  const index=rows.reduce((i,r,j)=>r.ratio/r.minimum<rows[i].ratio/rows[i].minimum?j:i,0)
+  const {ratio,minimum}=rows[index]
+  return {index,percent:Math.floor(1000*ratio/minimum-1000)/10}
 }
 
 type InkPair={a:{ink:ResolvedChange};b:{ink:ResolvedChange}}
