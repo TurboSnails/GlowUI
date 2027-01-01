@@ -25,6 +25,7 @@ process.stdin.on('data', d => input += d).on('end', () => {
     : text.includes('看不到图片的测试') ? 'IMAGE_UNAVAILABLE' : title
     ? JSON.stringify({ changes: [{ ref: title, property: 'font-size', value: text.includes('放大标题') ? '20px' : '18px', reason: '突出标题' }] })
     : text.includes('跨尺寸规范样例') ? '<!doctype html><html lang="zh"><title>订单</title><style>body{margin:0}p{font:16px/24px sans-serif;margin:0}@media(max-width:480px){p{font-size:13px}}@media(prefers-color-scheme:dark){p{padding:9px}}</style><body><p data-design-typography="body">订单</p></body></html>'
+    : text.includes('书店圆角样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/pickup-corners.html',import.meta.url),'utf8'))}
     : text.includes('规范修正样例') ? '<!doctype html><html lang="zh"><title>订单</title><style>body{margin:0}p{font:14px/24px sans-serif;margin:0;padding:11px 8px;color:#333}p+p:not(:last-child){font-size:13px}</style><body><p data-design-typography="body">订单</p><p data-design-typography="amount">金额</p></body></html>'
     : text.includes('取件两项联动') ? '<!doctype html><html lang="zh"><title>取货</title><style>body{margin:0}button{display:flex;box-sizing:border-box;width:136px;padding:13px;border:0;border-radius:5px;color:white;background:#18345c}span{overflow:hidden;white-space:nowrap;font:17.25px/1.5 monospace}@media(max-width:350px){button{width:220px}}@media(width:360px){button{width:108px}}@media(prefers-color-scheme:dark){body{background:#121923}}</style><body><button id="pickup"><span>1234567890</span></button></body></html>'
     : text.includes('取件字号试算') ? '<!doctype html><html lang="zh"><title>取件</title><style>body{margin:16px;background:white;color:black}p{font:15.25px/1.5 monospace;white-space:nowrap;overflow:hidden}@media(max-width:350px){p{width:186px}}@media(prefers-color-scheme:dark){body{background:black;color:white}}</style><body><p>1234567890</p></body></html>'
@@ -4729,4 +4730,59 @@ test('两项联动在任一布局尺寸仍有裁切时拒绝推荐，检查记�
     assert.match(received,/检查记录已变化/)
     assert.doesNotMatch(received,/"done":true|#pickup|1234567890/)
   } finally {writeFileSync(file,saved)}
+})
+
+test('取书凭证只勾选顶部圆角，推荐值自动预览，另存后主画面和窄屏与预览一致',{timeout:60000},async()=>{
+  const design='---\nname: Bookshop\nrounded:\n  small: 8px\n  large: 16px\n---\n# Bookshop'
+  const {id}=await post('create',{...brief,title:'河岸书店',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['书店圆角样例']})
+  const count=calls().length,dir=runDir(id,run)
+  const original=readFileSync(join(dir,'candidate.html'),'utf8')
+  const rows=loadRun(id,run).designAudit!.rows
+  const index=rows.findIndex(x=>x.label==='圆角（左上、右上）')
+  assert.equal(rows[index].recommendation?.value,'16px')
+  await post('fit',{id,run,sizes:['320x740']})
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:1040,height:960}})
+    page.setDefaultTimeout(18000)
+    const errors:string[]=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    try {
+      await page.goto(s.url)
+      await page.locator('#records [data-id="'+id+'"]').click()
+      const panel=page.locator('#findings .design-audit').first()
+      await panel.locator(':scope > summary').click()
+      const top=panel.getByRole('checkbox',{name:/修正圆角（左上、右上）/})
+      const bottom=panel.getByRole('checkbox',{name:/修正圆角（右下、左下）/})
+      const response=page.waitForResponse(r=>r.url().endsWith('/api/previewDesign'))
+      await top.press('Space')
+      const reply=await response,preview=await reply.json()
+      assert.deepEqual(reply.request().postDataJSON().picks,[{index,value:'16px'}])
+      assert.equal(preview.review,1)
+      await panel.getByAltText('修正预览截图').waitFor()
+      assert.equal(await panel.getByRole('combobox',{name:'圆角（左上、右上）的目标值'}).inputValue(),'16px')
+      assert.ok(!await bottom.isChecked())
+      assert.equal((await state(id)).selected.runs.length,1)
+      await page.setViewportSize({width:320,height:820})
+      assert.ok(await panel.evaluate(p=>p.scrollWidth<=p.clientWidth+1))
+      const narrow=await post('previewDesign',{id,run,picks:[{index,value:'16px'}],size:'320x740'})
+      assert.equal(narrow.review,1)
+      await panel.getByRole('button',{name:'修正并复查'}).press('Enter')
+      await panel.locator('.fix-result').waitFor()
+      const fixed=(await state(id)).selected.runs.find((r:any)=>r.parent===run)
+      assert.equal(fixed.designAudit.review,1)
+      assert.equal(fixed.designAudit.rows.find((r:any)=>r.status==='review').label,'圆角（右下、左下）')
+      const saved=runDir(id,fixed.id)
+      assert.ok(readFileSync(join(saved,'after.png')).equals(Buffer.from(preview.png,'base64')))
+      await post('fit',{id,run:fixed.id,sizes:['320x740']})
+      assert.ok(readFileSync(join(saved,'fit','320x740','after.png')).equals(Buffer.from(narrow.png,'base64')))
+      assert.equal(readFileSync(join(dir,'candidate.html'),'utf8'),original)
+      const html=readFileSync(join(saved,'candidate.html'),'utf8')
+      assert.match(html,/border-top-left-radius: 16px !important/)
+      assert.doesNotMatch(html,/border-bottom-(left|right)-radius: 16px !important/)
+      assert.equal(calls().length,count)
+      assert.deepEqual(errors,[])
+    } finally {await page.close()}
+  })
 })

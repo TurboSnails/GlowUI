@@ -3,7 +3,12 @@ import { hex } from './designmd.ts'
 import { check, contrast, minimumContrast, onScreen } from './check.ts'
 import { colorMath } from './color-math.ts'
 import type { Measurement, Node } from './measure.ts'
-import { currentValue, DIRECTIONS, resolveChanges, type Change, type ResolvedChange, type ThemeColors } from './patch.ts'
+import { currentValue, DIRECTIONS, RADIUS_PROPERTIES, resolveChanges, type Change, type ResolvedChange, type ThemeColors } from './patch.ts'
+
+// 仅按规范修正时允许精确到单角，沿用整体圆角的调幅，不扩大模型的可写范围。
+const overall=DIRECTIONS.find(d=>d.id==='overall')!
+const direction={...overall,properties:[...overall.properties,...RADIUS_PROPERTIES],
+  maxDelta:{...overall.maxDelta,...Object.fromEntries(RADIUS_PROPERTIES.map(k=>[k,overall.maxDelta['border-radius']]))}}
 
 export type DesignPick = { index: number; value: string; themes?: ThemeColors }
 
@@ -42,7 +47,6 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
   const fills:typeof inks=[]
   const numbers:DesignPick[][]=[]
   const numberTargets=new Map<number,Set<string>>()
-  const direction = DIRECTIONS.find(x => x.id === 'overall')!
   const match=(old:DesignAudit['rows'][number])=>{
     const row=measured.rows.find(x=>x.status==='review' && x.label===old.label && x.actual===old.actual && x.expected===old.expected)
     return row && row.count===old.count && JSON.stringify(row.locations)===JSON.stringify(old.locations) ? row : undefined
@@ -65,7 +69,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     if (property==='color' || property==='background-color') {
       const groups=property==='color' ? inks : fills
       groups.push({index,actual:row.actual,choices,selectors:hits.map(t=>t.node.selector)})
-    } else if (property!=='border-radius' && direction.maxDelta[property]!==undefined) {
+    } else if (!property.endsWith('-radius') && direction.maxDelta[property]!==undefined) {
       const distance=(v:string)=>Math.abs(parseFloat(v)-parseFloat(row.actual))
       const others=choices.filter(v=>v!==value && distance(v)<=direction.maxDelta[property])
         .sort((a,b)=>distance(a)-distance(b)).map(value=>({index,value}))

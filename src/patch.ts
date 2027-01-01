@@ -90,10 +90,18 @@ const VALUE: [RegExp, RegExp][] = [
   [/^(?:justify-content|align-items)$/, /^(?:flex-start|flex-end|start|end|center|space-between|stretch|baseline)$/],
   [/^max-width$/, /^(?:none|\d+px)$/],
   [/^margin-(?:left|right)$/, /^(?:auto|-?\d*\.?\d+px)$/],
+  [/^border-.*-radius$/, /^\d*\.?\d+px$/],
   [/.*/, /^-?\d*\.?\d+px$/],
 ]
 
-const corners = (style: Record<string, string>) => ['top-left', 'top-right', 'bottom-right', 'bottom-left'].map((k) => style[`border-${k}-radius`] ?? '0px')
+export const RADIUS_PROPERTIES=['border-top-left-radius','border-top-right-radius','border-bottom-right-radius','border-bottom-left-radius']
+const corners = (style: Record<string, string>) => RADIUS_PROPERTIES.map(k=>style[k] ?? '0px')
+
+// 已保存的整体圆角补丁使用单值或四值。按 CSS 左上起顺时针顺序映射到各角。
+export function radiusValues(value:string) {
+  const [a,b=a,c=a,d=b]=value.trim().split(/\s+/)
+  return [a,b,c,d]
+}
 /** 真正画出来的边，宽度为 0 的不算。 */
 const borderColors = (style: Record<string, string>) => [...new Set(EDGES.filter((k) => Number.parseFloat(style[`border-${k}-width`] ?? '0') > 0).map((k) => style[`border-${k}-color`]!))]
 
@@ -139,6 +147,7 @@ export function resolveChanges(base: Measurement, direction: Direction, changes:
     let value = c.value
     if (c.property === 'border-color' && borderColors(node.style).length !== 1) { reject(from ? '各边颜色不同，不能整体改' : '元素没有边框'); continue }
     if (c.property === 'border-radius' && from.includes('%')) { reject('百分比圆角不能按像素改'); continue }
+    if (c.property === 'border-radius' && corners(node.style).some(v=>v.includes(' '))) { reject('椭圆圆角不能按单一半径改'); continue }
     if (from === 'auto' && !direction.bold) { reject('自动外边距决定了元素的位置，小步微调不动它'); continue }
     const max = direction.maxDelta[c.property]
     if (max !== undefined) {
@@ -193,10 +202,26 @@ function subset(c: ResolvedChange, selectors: string[], previous?: ResolvedChang
   return { ...c, selectors, label }
 }
 
+// 只有单角与整体写法落在同一元素时才拆开，其他元素继续使用原来的简写和分组。
+function expandOverlappingRadii(changes:ResolvedChange[]) {
+  const separate=new Set(changes.filter(c=>RADIUS_PROPERTIES.includes(c.property)).flatMap(c=>c.selectors))
+  if (!separate.size) return changes
+  return changes.flatMap(change=>{
+    if (change.property!=='border-radius') return [change]
+    const selected=change.selectors.filter(s=>separate.has(s))
+    if (!selected.length) return [change]
+    const other=change.selectors.filter(s=>!separate.has(s))
+    const part=subset(change,selected)
+    const before=radiusValues(change.from),after=radiusValues(change.value)
+    const expanded=RADIUS_PROPERTIES.map((property,i)=>({...part,property,from:before[i],value:after[i]}))
+    return other.length?[subset(change,other),...expanded]:expanded
+  })
+}
+
 /** 同一元素同一属性以后者为准。后续微调可能把原值不同的元素并成一组，必须逐个保留最早原值。 */
 export function mergeChanges(...groups: ResolvedChange[][]): ResolvedChange[] {
   let out: ResolvedChange[] = []
-  for (const c of groups.flat()) {
+  for (const c of expandOverlappingRadii(groups.flat())) {
     const mine = new Set(c.selectors), origins = new Map<string, ResolvedChange>()
     out = out.flatMap(x => {
       if (x.property !== c.property || !x.selectors.some(s => mine.has(s))) return [x]
@@ -213,5 +238,6 @@ export function mergeChanges(...groups: ResolvedChange[][]): ResolvedChange[] {
     }
     for (const [from, selectors] of byFrom) out.push({ ...subset(c, selectors, origins.get(selectors[0]!)), from })
   }
-  return out
+  // 拆开简写后，不要把未变化的直角写进预览，另存时也无需再将其判为无效改动。
+  return out.filter(c=>!RADIUS_PROPERTIES.includes(c.property) || c.from!==c.value)
 }

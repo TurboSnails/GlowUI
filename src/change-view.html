@@ -35,6 +35,8 @@ button.change-view{font-size:13px;min-height:32px;padding:3px 10px;color:var(--a
 /* changeCrop */
 const changeName = (()=>{
   const names = {color:'文字颜色','background-color':'背景色','font-weight':'字重','font-size':'字号','line-height':'行高','letter-spacing':'字距',
+    'border-top-left-radius':'左上圆角','border-top-right-radius':'右上圆角',
+    'border-bottom-right-radius':'右下圆角','border-bottom-left-radius':'左下圆角',
     'border-color':'边框颜色','border-radius':'圆角','box-shadow':'阴影','text-align':'文字对齐','row-gap':'行间距','column-gap':'列间距',
     'min-height':'最小高度','max-width':'最大宽度','align-items':'交叉轴对齐','justify-content':'主轴对齐','font-variant-numeric':'数字样式'}
   for (const [edge, side] of Object.entries({top:'上',right:'右',bottom:'下',left:'左'})) {

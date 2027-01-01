@@ -2,7 +2,7 @@
 import { lint, type DesignSystemState, type ResolvedColor, type ResolvedDimension } from '@google/design.md/linter'
 import { issueLocation, minimumContrast, onScreen, type IssueLocation } from './check.ts'
 import { colorMath, oklab } from './color-math.ts'
-import { DIRECTIONS } from './patch.ts'
+import { DIRECTIONS, RADIUS_PROPERTIES } from './patch.ts'
 import { hex } from './designmd.ts'
 import type { Measurement, Node } from './measure.ts'
 
@@ -14,7 +14,7 @@ type AuditTarget = { node: Node; properties: string[] }
 export type AuditTargets = Map<Row, AuditTarget[]>
 const empty = (note: string): DesignAudit => ({ match: 0, review: 0, unknown: 0, rows: [], note })
 const sides = ['top','right','bottom','left']
-const corners = ['top-left','top-right','bottom-right','bottom-left']
+const cornerNames = ['左上','右上','右下','左下']
 const px = (x: number) => +x.toFixed(3) + 'px'
 const family = (s: string) => s.split(',')[0]!.trim().replace(/^['"]|['"]$/g, '')
 const color = (c: ResolvedColor) => (c.a ?? 1) === 1 ? c.hex.slice(0,7).toUpperCase() : null
@@ -67,7 +67,7 @@ function recommend(row: Row, hits: AuditTarget[]): Recommendation | undefined {
     return value ? {value,reason:'接近原色，当前各处对比度达标'} : undefined
   }
   // 背景可能覆盖多层子元素，不能只看自身的文字颜色。
-  const limit = limits[property]
+  const limit = limits[RADIUS_PROPERTIES.includes(property)?'border-radius':property]
   if (limit === undefined) return
   const value=closest(row.choices.map(value => ({
     value, distance: Math.abs(parseFloat(value) - parseFloat(row.actual)),
@@ -197,11 +197,15 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets): D
       for (const value of unique(keys.map(k => s[k]))) {
         if (!value || value === 'auto' || value === 'normal' || (!includeZero && parseFloat(value) <= 0)) continue
         const matching = keys.filter(k => s[k] === value)
-        const props = keys[0]!.startsWith('border-') ? (matching.length === 4 ? ['border-radius'] : []) : matching
-        check(label, actualPx(value), values, props, value)
+        if (keys===RADIUS_PROPERTIES) {
+          // 角的位置也参与分组和重放校验，避免同值的卡片上沿与侧边一起被改。
+          const all=matching.length===4
+          const where=matching.map(k=>cornerNames[keys.indexOf(k)]).join('、')
+          check(all?label:label+'（'+where+'）',actualPx(value),values,all?['border-radius']:matching,value)
+        } else check(label, actualPx(value), values, matching, value)
       }
     }
-    dimensions((radiusRule ? name : '') + '圆角', corners.map(k => 'border-' + k + '-radius'), radiusRule ?? rounded, !!radiusRule)
+    dimensions((radiusRule ? name : '') + '圆角', RADIUS_PROPERTIES, radiusRule ?? rounded, !!radiusRule)
     dimensions('内边距', sides.map(k => 'padding-' + k), spacing)
     dimensions('外边距', sides.map(k => 'margin-' + k), spacing)
     if (n.gapLayout) dimensions('排列间距', ['row-gap','column-gap'], spacing)

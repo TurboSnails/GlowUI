@@ -1,5 +1,5 @@
 // 浏览器只提交本页方案和改动序号。选择器、样式值和复查条件一律取自原记录。
-import { mergeChanges, type ResolvedChange } from './patch.ts'
+import { mergeChanges, RADIUS_PROPERTIES, radiusValues, type ResolvedChange } from './patch.ts'
 import type { ReadingReport } from './reading.ts'
 import { readingLabel, type Recheck } from './recheck.ts'
 import { sha256, type Run } from './store.ts'
@@ -19,23 +19,26 @@ function themeDifference(a:ResolvedChange,b:ResolvedChange):ThemeDifference|unde
   if (x.dark!==y.dark) return {reason:'深色下的文字颜色不同',mode:'dark'}
 }
 
-// 逐个元素核对，整体边框颜色也会改到单边。仅返回首对冲突的行号，不把选择器带到界面。
+// 逐个元素核对，整体边框颜色和圆角也会改到单边或单角。仅返回首对冲突的行号，不把选择器带到界面。
 export function combinationConflict<T>(entries:(Entry<T> & {change:ResolvedChange})[],themesOnly=false):Conflict<T>|undefined {
-  const touched=new Map<string,{entry:Entry<T>;change:ResolvedChange}>()
+  const touched=new Map<string,{entry:Entry<T>;change:ResolvedChange;value:string}>()
   for (const {run,index,change} of entries) {
     const {property,selectors}=change
     if (themesOnly && property!=='color') continue
-    const properties=property==='border-color'?['top','right','bottom','left'].map(edge=>'border-'+edge+'-color'):[property]
+    const properties=property==='border-color'?['top','right','bottom','left'].map(edge=>'border-'+edge+'-color'):
+      property==='border-radius'?RADIUS_PROPERTIES:[property]
+    const radii=property==='border-radius'?radiusValues(change.value):undefined
     const entry={run,index}
-    for (const prop of properties) for (const selector of selectors) {
+    for (const [i,prop] of properties.entries()) for (const selector of selectors) {
+      const value=radii?.[i] ?? change.value
       const key=prop+':'+selector, prior=touched.get(key)
       if (prior) {
         if (change.themes || prior.change.themes) {
           const difference=themeDifference(prior.change,change)
           if (difference) return {a:prior.entry,b:entry,...difference}
-        } else if (!themesOnly && prior.change.value!==change.value) return {a:prior.entry,b:entry}
+        } else if (!themesOnly && prior.value!==value) return {a:prior.entry,b:entry}
       }
-      touched.set(key,{entry,change})
+      touched.set(key,{entry,change,value})
     }
   }
 }

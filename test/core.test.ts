@@ -150,6 +150,8 @@ test('单边边框、部分圆角、百分比圆角按真实情况处理', async
   assert.equal(one(nav.ref, 'border-radius', '16px').accepted[0]!.value, '0px 0px 16px 16px')
   assert.equal(one(dot.ref, 'border-radius', '52px').accepted.length, 0)
   assert.equal(one(dot.ref, 'border-color', '#ccc').rejected[0]!.why, '元素没有边框')
+  nav.style['border-bottom-left-radius']='14px 18px'
+  assert.match(one(nav.ref,'border-radius','16px').rejected[0]!.why,/椭圆/)
 })
 
 test('提示词只列首屏元素', async () => {

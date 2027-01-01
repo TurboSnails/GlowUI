@@ -130,7 +130,8 @@ test('数值推荐只选微调范围内唯一最近的一档，保留角色、�
       assert.deepEqual(row('23px').choices,['16px'])
       assert.equal(row('12px').recommendation,undefined)
       assert.equal(row('60px').recommendation,undefined)
-      assert.equal(row('3px').recommendation,undefined)
+      assert.equal(row('3px').recommendation?.value,'4px')
+      assert.equal(row('3px').label,'圆角（左上、右下）')
       assert.ok(report.rows.filter(x => x.status!=='review').every(x => !x.recommendation))
       const manual = designPicks(report,[{index:report.rows.indexOf(row('13px')),value:'8px'}])
       assert.equal(designPatch(spec,m,[],report,manual).changes[0]!.value,'8px')
@@ -485,4 +486,52 @@ test('两项联动分别限制单项和组合次数，不重复或组合同一�
     if (picks.length===2) throw new Error('已停止')
     return false
   }),/已停止/)
+})
+
+test('只修正卡片的指定圆角，独立推荐同值不同角，保留其他角的响应式样式',async()=>{
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:640,height:520}})
+    try {
+      await page.setContent(`<!doctype html><style>
+        section{height:54px;background:#fff;border-radius:9px 9px 0 5px}
+        #other{border-radius:0 9px 9px 0}
+        #all{border-radius:9px}
+        #mixed{border-radius:25% 6px 48px 7px / 25% 6px 48px 10px}
+        @media(max-width:400px){#sheet{border-bottom-left-radius:14px}}
+      </style><section id="sheet">选择自提站</section><section id="other">配送范围</section>
+      <section id="all">订单</section><section id="mixed">筛选</section>`)
+      const m=await measure(page)
+      const report=auditDesign(spec,m)
+      const row=(label:string)=>report.rows.find(r=>r.status==='review' && r.label===label)!
+      const top=row('圆角（左上、右上）')
+      assert.equal(top.recommendation?.value,'8px')
+      assert.equal(top.count,1)
+      assert.equal(row('圆角（右上、右下）').recommendation?.value,'8px')
+      assert.equal(row('圆角').recommendation?.value,'8px')
+      assert.equal(row('圆角（左下）').recommendation?.value,'4px')
+      assert.equal(row('圆角（右上）').recommendation,undefined)
+      assert.equal(row('圆角（右下）').recommendation,undefined)
+      for (const value of ['25%','7px 10px']) {
+        const manual=report.rows.find(r=>r.actual===value)!
+        assert.equal(manual.status,'unknown')
+        assert.equal(manual.choices,undefined)
+      }
+      const plan=(r:typeof top,value:string,locks:string[]=[])=>designPatch(spec,m,locks,report,
+        designPicks(report,[{index:report.rows.indexOf(r),value}]))
+      assert.throws(()=>plan(row('圆角（右下）'),'8px'),/上限/)
+      const patch=plan(top,'8px')
+      assert.throws(()=>plan(top,'8px',patch.changes[0].selectors),/锁定/)
+      assert.deepEqual(patch.changes.map(c=>c.property),['border-top-left-radius','border-top-right-radius'])
+      assert.equal(patch.numbers.length,0)
+      assert.doesNotMatch(toCss(patch.changes),/border-radius:|border-bottom/)
+      await page.addStyleTag({content:toCss(patch.changes)})
+      const after=await measure(page)
+      verifyDesignPatch(after,patch.changes)
+      assert.equal(auditDesign(spec,after).review,report.review-1)
+      const radii=()=>page.locator('section').evaluateAll(nodes=>nodes.map(n=>getComputedStyle(n).borderRadius))
+      assert.deepEqual((await radii()).slice(0,3),['8px 8px 0px 5px','0px 9px 9px 0px','9px'])
+      await page.setViewportSize({width:390,height:520})
+      assert.equal((await radii())[0],'8px 8px 0px 14px')
+    } finally {await page.close()}
+  })
 })

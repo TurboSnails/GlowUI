@@ -1084,3 +1084,25 @@ test('跨屏组合逐屏核对改前截图，第二屏变化不能被第一屏�
   b.screen=1
   assert.equal(plan().preview.differentBases,true)
 })
+
+test('整组圆角和单角按实际位置判冲突，后续覆盖时保留原组件每个角的来源值',async()=>{
+  const {mergeChanges}=await import('../src/patch.ts')
+  const {combinationConflict}=await import('../src/combination.ts')
+  const all={...change('border-radius','10px 10px 0px 0px','#a','#b'),from:'6px 7px 0px 0px'}
+  const left={...change('border-top-left-radius','8px','#a'),from:'10px'}
+  const conflict=(a:ResolvedChange,b:ResolvedChange)=>combinationConflict([{run:'A',index:0,change:a},{run:'B',index:1,change:b}])
+  assert.ok(conflict(all,left))
+  assert.ok(conflict(left,all))
+  assert.equal(conflict(all,{...left,value:'10px'}),undefined)
+  assert.equal(conflict(all,{...left,property:'border-bottom-left-radius',value:'0px'}),undefined)
+  assert.equal(conflict(left,{...left,property:'border-top-right-radius',value:'4px'}),undefined)
+  const onA=(changes:ResolvedChange[])=>Object.fromEntries(changes.filter(x=>x.selectors.includes('#a')).map(x=>[x.property,[x.from,x.value]]))
+  const merged=mergeChanges([all],[left])
+  assert.deepEqual(onA(merged)['border-top-left-radius'],['6px','8px'])
+  assert.deepEqual(onA(merged)['border-top-right-radius'],['7px','10px'])
+  assert.equal(onA(merged)['border-bottom-left-radius'],undefined,'原来就是直角，不应覆盖其他尺寸的圆角')
+  assert.equal(onA(merged)['border-radius'],undefined)
+  assert.deepEqual(merged.filter(c=>c.selectors.includes('#b')).map(c=>c.value),[all.value])
+  const later={...all,selectors:['#a'],from:'8px 10px 0px 0px',value:'4px 4px 0px 0px'}
+  assert.deepEqual(onA(mergeChanges(merged,[later]))['border-top-left-radius'],['6px','4px'])
+})
