@@ -36,6 +36,7 @@ process.stdin.on('data', d => input += d).on('end', () => {
     : text.includes('票数大字裁切样例') ? ${JSON.stringify(distributed.replace('</style>','@container (max-width:20em){h1{width:36px;white-space:nowrap;overflow:hidden}}</style>'))}
     : text.includes('双排留空票数样例') ? ${JSON.stringify(distributed.replace('</style>','#children div{column-gap:8.5px}#children button{padding:0}#children svg{width:16px;height:16px}</style>'))}
     : text.includes('两端对齐票数样例') ? ${JSON.stringify(distributed)}
+    : text.includes('出发日期样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/train-dates.html',import.meta.url),'utf8'))}
     : text.includes('临界票数样例') ? ${JSON.stringify(edge)}
     : text.includes('紧凑票数样例') ? ${JSON.stringify(compact)}
     : text.includes('票数按钮样例') ? ${JSON.stringify(ticket)}
@@ -6659,4 +6660,223 @@ test('成稿已经裁切时再加宽不能推荐，缩小后仍有误触也不�
   assert.deepEqual(batch.at(-1).dimensions.choices,[])
   assert.match(batch.at(-1).rejected[0].reason,/误触/)
   assert.ok(!batch.at(-1).gapSamples)
+})
+
+test('初稿的 8px 合规但拥挤，从主画面或后查的手机和大字直接试算 12px，不动旧稿',{timeout:115000},async()=>{
+  const {withBrowser}=await import('../src/browser.ts')
+  const {saveReport}=await import('../src/report.ts')
+  const design=compactTicketSpec.replace('  wide:', '  near: 9px\n  wide:')
+  for (const main of [true,false]) {
+    const {id}=await post('create',{...brief,size:main?'320x740':'390x844',title:'初稿票数间距',design})
+    const {made:[run]}=await post('design',{id,agent:'claude',concepts:['临界票数样例']})
+    const count=calls().length
+    const original=loadRun(id,run),file=join(runDir(id,run),'candidate.html'),html=readFileSync(file)
+    const index=original.designAudit!.rows.findIndex(r=>r.gapAxis==='column-gap')
+    assert.ok(index>=0,JSON.stringify(original.designAudit))
+    const input={id,run,picks:[{index,value:'12px'}]}
+    const row=async()=> (await state(id)).selected.runs.find((r:any)=>r.id===run).designAudit.rows[index]
+    assert.equal(!!(await row()).gapRisk,main)
+    assert.equal(original.findings.some(f=>f.rule==='pointer-crowded'),main)
+    if (main) {
+      const report=readFileSync(saveReport(loadCase(id),original,true),'utf8')
+      assert.match(report,/符合规范，留意误触/)
+      assert.match(report,/间距至少需 10px/)
+    } else {
+      assert.equal((await send('previewDesign',input)).status,400)
+      await post('fit',{id,run,sizes:['320x740']})
+      assert.equal((await row()).gapProbe,'12px')
+      assert.equal((await row()).gapRisk,10)
+      assert.equal(loadRun(id,run).designAudit!.rows[index].gapRisk,undefined)
+      await post('reading',{id,run,size:'390x844'})
+    }
+    await withBrowser(async b=>{
+      const page=await b.newPage({viewport:{width:320,height:840}})
+      const errors:string[]=[]
+      page.on('pageerror',e=>errors.push(e.message))
+      page.setDefaultTimeout(22000)
+      try {
+        await page.goto(s.url)
+        await page.locator('#records [data-id="'+id+'"]').click()
+        const panel=page.locator('#findings .design-audit'),batch=panel.locator('.preview-all')
+        const button={name:'试算更宽的间距'}
+        if (!main) {
+          await page.locator('#runReading [data-mode="large"]').click()
+          await page.locator('#runReading').getByRole('button',button).waitFor()
+        }
+        await page.locator(main?'#findings':'#fits').getByRole('button',button).press('Enter')
+        const use=batch.getByRole('button',{name:'试用排列间距（列） 12px'})
+        await use.waitFor()
+        assert.match(await batch.innerText(),main?/已检查 1 个画面/:/已检查 3 组/)
+        assert.match(await batch.innerText(),/中心相距 26px/)
+        assert.equal(await panel.getByRole('combobox',{name:'排列间距（列）的目标值'}).inputValue(),'')
+        assert.ok(await panel.getByRole('button',{name:'修正并复查'}).isDisabled())
+        assert.equal((await state(id)).selected.runs.length,1)
+        assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+        await use.press('Enter')
+        await panel.getByRole('button',{name:'修正并复查'}).click()
+        await panel.locator('.saved-gaps').getByText(/列） 8px → 12px/).waitFor()
+        const next=loadRun(id,(await state(id)).selected.runs.find((r:any)=>r.parent===run).id)
+        assert.equal(next.designAudit?.review,original.designAudit?.review)
+        assert.ok(!next.findings.some(f=>f.rule==='pointer-crowded'))
+        assert.equal(next.designRepair?.gapProof?.samples[0].distance,main?26:28)
+        assert.deepEqual(readFileSync(file),html)
+        assert.deepEqual(errors,[])
+      } finally {await page.close()}
+    })
+    assert.equal(calls().length,count)
+  }
+})
+
+test('仅大字出现误触时也能查合规间距，唯一的加宽档仍拥挤就不提供试用',{timeout:60000},async()=>{
+  const design=compactTicketSpec.replace('12px','9px')
+  const {id}=await post('create',{...brief,title:'大字购票按钮',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['临界票数样例']})
+  const count=calls().length
+  await post('reading',{id,run,size:'390x844'})
+  const result=(await state(id)).selected.runs.find((r:any)=>r.id===run)
+  assert.equal(result.fits.length,0)
+  const row=result.designAudit.rows.find((r:any)=>r.gapRisk)
+  assert.equal(row.gapRisk,10)
+  assert.deepEqual(row.choices,['9px'])
+  assert.equal(row.recommendation,undefined)
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:360,height:810}})
+    page.setDefaultTimeout(20000)
+    try {
+      await page.goto(s.url)
+      await page.locator('#records [data-id="'+id+'"]').click()
+      await page.locator('#runReading [data-mode="large"]').click()
+      await page.locator('#runReading').getByRole('button',{name:'试算更宽的间距'}).press('Enter')
+      const panel=page.locator('#findings .design-audit'),batch=panel.locator('.preview-all')
+      await batch.getByText(/已检查 2 组，1 组需留意/).waitFor()
+      assert.match(await batch.innerText(),/23px/)
+      assert.match(await batch.innerText(),/仍有风险|没有找到/)
+      assert.equal(await batch.getByRole('button',{name:/试用/}).count(),0)
+      assert.equal(await panel.getByRole('combobox',{name:'排列间距（列）的目标值'}).inputValue(),'')
+      assert.ok(await panel.getByRole('button',{name:'修正并复查'}).isDisabled())
+      assert.equal((await state(id)).selected.runs.length,1)
+    } finally {await page.close()}
+  })
+  assert.equal(calls().length,count)
+})
+
+test('规范没有更宽档位，初稿主画面正常也要保留窄屏误触证据，不开放修正',async()=>{
+  const design=compactTicketSpec.replace('  wide: 12px\n','')
+  const {id}=await post('create',{...brief,title:'固定间距票数',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['临界票数样例']})
+  await post('fit',{id,run,sizes:['320x740']})
+  const result=(await state(id)).selected.runs.find((r:any)=>r.id===run)
+  assert.ok(result.fits[0].findings.some((f:any)=>f.rule==='pointer-crowded' && /22px/.test(f.message)))
+  const index=result.designAudit.rows.findIndex((r:any)=>r.gapRisk)
+  assert.ok(index>=0)
+  const row=result.designAudit.rows[index]
+  assert.match(row.gapNote,/没有可加宽/)
+  assert.equal(row.gapProbe,undefined)
+  assert.equal((await send('previewDesign',{id,run,picks:[{index,value:'7px'}]})).status,400)
+})
+
+test('车次页横排变竖排，窄屏改行距，大字改列距，可一起试用、撤销并另存复查',{timeout:100000},async()=>{
+  const design='---\nname: Train\nspacing:\n  small: 8px\n  medium: 10px\n  wide: 12px\n  large: 16px\n---\n# Train'
+  const {id}=await post('create',{...brief,title:'选车次',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['出发日期样例']})
+  const count=calls().length
+  const original=loadRun(id,run)
+  assert.equal(original.designAudit!.review,0)
+  assert.ok(!original.findings.some(f=>f.rule==='pointer-crowded'))
+  const inspect=async(run:string)=>(await state(id)).selected.runs.find((r:any)=>r.id===run)
+  await post('fit',{id,run,sizes:['320x740']})
+  const single=await inspect(run)
+  const row=single.designAudit.rows.findIndex((r:any)=>r.gapRisk)
+  assert.ok(row>=0,JSON.stringify(single.fits[0].findings))
+  assert.equal(single.designAudit.rows[row].label,'排列间距（行）')
+  assert.equal(single.designAudit.rows[row].gapProbe,'12px')
+  const col=single.designAudit.rows.findIndex((r:any)=>r.gapAxis==='column-gap')
+  assert.equal((await send('previewDesign',{id,run,picks:[{index:col,value:'10px'}]})).status,400)
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:844}})
+    page.setDefaultTimeout(20000)
+    const batches:any[]=[],errors:string[]=[]
+    page.on('request',r=>{if(r.url().endsWith('/api/previewAll')) batches.push(r.postDataJSON())})
+    page.on('pageerror',e=>errors.push(e.message))
+    try {
+      const open=async()=>{
+        await page.goto(s.url)
+        await page.locator('#records [data-id="'+id+'"]').click()
+      }
+      await open()
+      const panel=page.locator('#findings .design-audit'),batch=panel.locator('.preview-all')
+      const fit=page.locator('#fits')
+      await fit.getByRole('button',{name:'试算更宽的间距'}).press('Enter')
+      await batch.getByRole('button',{name:'试用排列间距（行） 12px'}).waitFor()
+      assert.deepEqual(batches[0].picks,[{index:row,value:'12px'}])
+      assert.equal(await panel.getByRole('checkbox',{name:/试算排列间距（列）/}).count(),0)
+      await post('reading',{id,run,size:'390x844'})
+      const both=await inspect(run)
+      assert.equal(both.designAudit.match,original.designAudit!.match)
+      assert.equal(both.designAudit.rows[col].gapProbe,'10px')
+      assert.equal(both.designAudit.rows[row].gapProbe,'12px')
+      await open()
+      const jump={name:'一起试算行距和列距'}
+      await fit.getByRole('button',jump).waitFor()
+      await page.locator('#runReading [data-mode="large"]').click()
+      await page.locator('#runReading').getByRole('button',jump).press('Enter')
+      const use=batch.getByRole('button',{name:'试用排列间距（行） 12px、排列间距（列） 10px'})
+      await use.waitFor()
+      assert.deepEqual(batches[1].picks,[{index:row,value:'12px'},{index:col,value:'10px'}])
+      assert.ok(batches[1].probe)
+      const area=panel.locator('[data-status=review]')
+      assert.match(await area.innerText(),/320×740.*至少需 12px/)
+      assert.match(await area.innerText(),/390×844.*字号 200%.*至少需 10px/)
+      assert.equal(await batch.getByText(/中心相距 24px/).count(),2)
+      assert.ok(await panel.evaluate(e=>e.scrollWidth<=e.clientWidth+1))
+      const menus=()=>Promise.all(['行','列'].map(axis=>panel.getByRole('combobox',{name:'排列间距（'+axis+'）的目标值'}).inputValue()))
+      const save=panel.getByRole('button',{name:'修正并复查'})
+      assert.deepEqual(await menus(),['',''])
+      assert.ok(await save.isDisabled())
+      await use.press('Enter')
+      await batch.getByText(/已检查 3 组，未发现预览风险/).waitFor()
+      assert.deepEqual(await menus(),['12px','10px'])
+      await panel.getByRole('button',{name:'撤销试用'}).press('Enter')
+      assert.deepEqual(await menus(),['',''])
+      assert.ok(await save.isDisabled())
+      await batch.getByRole('button',{name:/试算可用间距/}).press('Enter')
+      await use.press('Enter')
+      await batch.getByText(/已检查 3 组，未发现预览风险/).waitFor()
+      await save.click()
+      await panel.locator('.fix-result').filter({hasText:/另存 2 处修正/}).waitFor()
+      const next=(await state(id)).selected.runs.find((r:any)=>r.parent===run)
+      assert.equal(next.designAudit.review,0)
+      await post('fit',{id,run:next.id,sizes:['320x740']})
+      await post('reading',{id,run:next.id,size:'390x844'})
+      const checked=await inspect(next.id)
+      for (const x of [checked,...checked.fits,...checked.reading.tests]) assert.ok(!x.findings.some((f:any)=>f.rule==='pointer-crowded'))
+      assert.deepEqual(errors,[])
+    } finally {await page.close()}
+  })
+  assert.equal(calls().length,count)
+})
+
+test('车次页先修窄屏行距，另存后可继续发现同一容器的横排误触，两次修正保持独立',async()=>{
+  const design='---\nname: Train\nspacing:\n  small: 8px\n  medium: 10px\n  wide: 12px\n  large: 16px\n---\n# Train'
+  const {id}=await post('create',{...brief,title:'分次调整日期',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['出发日期样例']})
+  const measure=async(run:string,sizes:string[])=>{
+    await post('fit',{id,run,sizes})
+    return (await state(id)).selected.runs.find((r:any)=>r.id===run)
+  }
+  const first=await measure(run,['320x740'])
+  const index=first.designAudit.rows.findIndex((r:any)=>r.gapAxis==='row-gap')
+  const {run:saved}=await post('repairDesign',{id,run,picks:[{index,value:'12px'}]})
+  const next=await measure(saved,['320x740','350x740'])
+  const risks=(r:any)=>r.fits.flatMap((f:any)=>f.findings.filter((item:any)=>item.rule==='pointer-crowded').map((x:any)=>[f.key,x.gapRisk.axis]))
+  assert.deepEqual(risks(next),[['350x740','column-gap']])
+  const column=next.designAudit.rows.findIndex((r:any)=>r.gapAxis==='column-gap' && r.gapRisk)
+  assert.equal(next.designAudit.rows[column]?.gapProbe,'10px')
+  const {run:done}=await post('repairDesign',{id,run:saved,picks:[{index:column,value:'10px'}]})
+  const last=await measure(done,['320x740','350x740'])
+  assert.deepEqual(risks(last),[])
+  assert.deepEqual(last.designAudit.rows.filter((r:any)=>r.gapAxis).map((r:any)=>[r.gapAxis,r.actual]).sort(),
+    [['column-gap','10px'],['row-gap','12px']])
 })

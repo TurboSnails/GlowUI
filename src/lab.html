@@ -1685,6 +1685,8 @@ function results() {
       return {id,run:originalRun}
     }
   })
+  const gapAction=retryGapButton(r,r.findings)
+  if (gapAction) $('findings').append(gapAction)
   if (audit) $('findings').append(audit)
   $('runReport').replaceChildren(saveChecks(r.id, r.changes.length > 0))
   $('runReading').replaceChildren(readingPanel(r.reading, r.id))

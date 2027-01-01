@@ -594,6 +594,7 @@ function side() {
           }),
           r.concept && el('p', { className: 'note', style: 'margin-bottom:8px' }, r.concept),
           r.findings.map((f) => el('p', { className: `finding ${f.level}` }, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message, locateIssue(f, () => img(f.locations?.[0]?.source==='previous' ? 'before' : 'after', r.id, '').src))),
+          retryGapButton(r,r.findings),
           !r.findings.length && el('p', { className: 'finding pass' }, el('b', {}, '✓'), '文字和图片都在，没有新增裁切或重叠'),
           el('div', { className: 'row' }, ok ? btn('撤回通过', () => post('reopen', { page: S.page })) : el('button', { className: 'primary', disabled: Boolean(d.busy) || bad, onclick: () => post('approve', { page: S.page, run: r.id }) }, '就用这一版'),
             !bad && r.changes.length > 0 && btn('挑选改动', () => pickChanges(p.runs.filter(y => y.status === 'candidate' && y.changes.length), r)),

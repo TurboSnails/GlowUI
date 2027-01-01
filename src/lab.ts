@@ -1,4 +1,5 @@
 // 单页工具：列表只看记录名，打开一份才读它的方案。
+import { withGapAlerts } from './design-audit.ts'
 import { variantBasis, variantPlan } from './variants.ts'
 import { displayRunChange, themeChange } from './theme-proof.ts'
 import { positions } from './positions.ts'
@@ -209,8 +210,8 @@ function message(s: string) {
     .replace(/请先看 before.png/g, '请先看改前截图').replace(/另建案例/g, '新建记录')
     .replace(/glowui save-script 输出的脚本/g, '“登录后的页面怎么保存”里复制的脚本')
 }
-const findings = (all: Finding[]) => all.map(({ rule, level, message: s, testHint, locations, options, hitArea }) => ({
-  rule, level, message:message(s), testHint, locations, hitArea, ...(options ? {optionExamples:optionExamples(options)} : {}),
+const findings = (all: Finding[]) => all.map(({ rule, level, message: s, testHint, locations, options, hitArea, gapRisk }) => ({
+  rule, level, message:message(s), testHint, locations, hitArea, gapRisk, ...(options ? {optionExamples:optionExamples(options)} : {}),
 }))
 type Retry = { picks: { run: string; indexes: number[] }[] } | { fix: string; dark?: boolean }
 
@@ -340,6 +341,12 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         designAudit: r && 'designAudit' in result ? result.designAudit : undefined, delta }]
     }) : []
   }
+  const runChecks = (r:Run) => {
+    const layouts=fits(r.case,r), saved=reports(r.case,r.id)
+    const designAudit=withGapAlerts(r.designAudit,layouts.filter(x=>x.shots),
+      [saved.reading,...(saved.history ?? []).map(x=>x.report)])
+    return {fits:layouts,...saved,designAudit}
+  }
   const view = (id: string) => {
     const c = db.get(id), src = c.source, dir = caseDir(id), { accepted, hints } = details(id)
     const list = db.runs(id).filter((r) => !r.replaced), dirs = directions(c), basis=variantBasis()
@@ -352,11 +359,11 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       brief: src.kind === 'brief' ? db.read(join(dir, src.path), () => readFileSync(join(dir, src.path), 'utf8')) : undefined,
       reference: src.kind === 'image' || src.kind === 'brief' && !!src.reference,
       runs: list.map((r, i) => ({
-        id: r.id, basis:basis(r), kind: r.kind, mode: r.mode, status: r.status, designSha: r.designSha, designAudit: r.designAudit, designRepair: r.designRepair, screen: r.screen ?? 1, parent: r.parent,
+        id: r.id, basis:basis(r), kind: r.kind, mode: r.mode, status: r.status, designSha: r.designSha, designRepair: r.designRepair, screen: r.screen ?? 1, parent: r.parent,
         name: `方案 ${i + 1} · ` + (r.designRepair ? '规范修正' : r.kind === 'design' ? r.direction || '初稿' : r.kind === 'rebuild' ? '还原' : r.kind === 'merge' ? '组合' : dirs.find((x) => x.id === r.direction)?.title ?? '微调') + (r.mode === 'html' ? r.generator === 'openui' ? ' · OpenUI' : ' · 整页重写' : ''),
         retry: r.status === 'failed' && (r.kind !== 'merge' || existsSync(retryFile(r))),
         before: r.status !== 'failed' && existsSync(db.safe(join(runDir(id, r.id), 'before.png'))),
-        error: r.status === 'failed' ? message(r.error?.message ?? '没有得到结果，请点重试') : undefined, findings: findings(r.findings), fits: fits(id, r), ...reports(id,r.id), fitNote: db.data<string>(scanFile(id, r.id)),
+        error: r.status === 'failed' ? message(r.error?.message ?? '没有得到结果，请点重试') : undefined, findings: findings(r.findings), ...runChecks(r), fitNote: db.data<string>(scanFile(id, r.id)),
         changes: r.changes.map((_,i)=>displayRunChange(r,i)),
       }))
     }
@@ -366,7 +373,8 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     const c = db.get(b.id), r = db.run(c.id,b.run)
     if (c.source.kind !== 'brief') return fail('请选择从需求设计的方案')
     db.safe(join(caseDir(c.id),'baseline.html'))
-    return {r,spec:checkDesign(c.id,r.designSha)}
+    const {designAudit,fits:sizes}=runChecks(r)
+    return {r:{...r,designAudit},sizes,spec:checkDesign(c.id,r.designSha)}
   }
   const actions = {
     stop,
@@ -492,8 +500,8 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     previewAll: (b:any)=>{
       if (closed || busy) return fail('正在处理，请稍等')
       const source=()=>{
-        const {r,spec}=repairSource(b)
-        return {parent:r,spec,sizes:fits(r.case,r)}
+        const {r,spec,sizes}=repairSource(b)
+        return {parent:r,spec,sizes}
       }
       return new JsonStream(previewAll(source,b.picks,b.sizes,()=>closed || !!busy,message,b.capture===true?snapshots:undefined,b.probe===true))
     },

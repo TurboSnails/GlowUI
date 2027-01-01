@@ -21,7 +21,7 @@ function clearance(a:Box,b:Box):{margin:number;distance:number;limit:12|24} {
 }
 
 export type TargetPair = {before:Rect[];after:Rect[];detail:string;gap?:{index:number;minimum:number}}
-type Risk = {a:Box;b:Box;gap:ReturnType<typeof clearance>;remaining?:ReturnType<typeof clearance>;hint?:TargetPair['gap']}
+type Risk = {a:Box;b:Box;gap:ReturnType<typeof clearance>;remaining?:ReturnType<typeof clearance>;hint?:TargetPair['gap'];gapRisk?:Finding['gapRisk']}
 const bySeverity=(x:Risk,y:Risk)=>x.gap.margin-y.gap.margin ||
   Math.min(x.a.y,x.b.y)-Math.min(y.a.y,y.b.y) || x.a.x-y.a.x
 const displayLimit=50
@@ -91,7 +91,7 @@ function gapHint(a:Box,b:Box,shortfall:number,layouts:Map<string,Node>) {
     const key=gapKey(owner.selector,axis)
     // 按控件大小不变、间距增加多少就分开多少估算。换行、轨道伸缩等由重放验证。
     const css=parseFloat(current)
-    return {key,css,minimum:css+shortfall}
+    return {key,css,minimum:css+shortfall,path,axis}
   }
 }
 
@@ -139,8 +139,16 @@ function* nearbyPairs(targets:Box[],shrink=0) {
 
 export function initialGapHints(m:Measurement,maxShrink:number):GapHints {
   const gaps:GapHints=new Map(),layouts=layoutsOf(m)
+  if (!layouts.size) return gaps
+  const controls=boxes(m)
+  // 两个完整尺寸的按钮也可能在手机上变小。0 只保留可追踪的轴，不代表已发现风险。
+  // 按结构顺序看相邻项，方向仍由外框和最近公共容器确定。全量风险另按几何距离扫描。
+  for (let i=1;i<controls.length;i++) {
+    const hint=gapHint(controls[i-1],controls[i],0,layouts)
+    if (hint) gaps.set(hint.key,0)
+  }
   // 原稿恰好相切时余量为零。初选要考虑缩小后可能引入的风险，复查仍只报实测不足。
-  if (layouts.size) for (const {a,b,gap} of nearbyPairs(boxes(m),maxShrink)) {
+  for (const {a,b,gap} of nearbyPairs(controls,maxShrink)) {
     const hint=gapHint(a,b,-gap.margin,layouts)
     if (hint && hint.minimum>0) gaps.set(hint.key,Math.max(hint.minimum,gaps.get(hint.key) ?? 0))
   }
@@ -213,10 +221,10 @@ export function targetCrowding(before:Measurement,after:Measurement,targetsByGap
   return collectCrowding(after,{before,targetsByGap,traces})
 }
 
-// 换尺寸没有同尺寸的父方案。只报告修正轴上的实测风险，不判断变化方向。
-export function repairedGapFindings(after:Measurement,selected:ReadonlySet<string>):Finding[] {
+// 换尺寸没有同尺寸的父方案。只报告所选方向上的实测风险，不判断变化方向。
+export function repairedGapFindings(after:Measurement,selected:ReadonlySet<string>,repaired?:ReadonlySet<string>):Finding[] {
   if (!selected.size) return []
-  const affected=after.nodes.filter(clippedOnAxis(after,selected))
+  const affected=repaired?.size?after.nodes.filter(clippedOnAxis(after,repaired)):[]
   const clipped=clipFinding(after,affected,false)
   const crowded=collectCrowding(after,{selected})
   return [...(crowded?.findings ?? []),...(clipped?[clipped]:[])]
@@ -250,7 +258,7 @@ function collectCrowding(after:Measurement,{before,targetsByGap,traces,reading,s
     const remaining=old && gap.margin>=old.margin?old:undefined
     // 普通比较只报新增或加重。主动修正了这一轴时，仍有缺口的方案不能通过试算。
     if (remaining && !targetsByGap?.size) continue
-    const estimate=!reading && layouts.size?gapHint(a,b,-gap.margin,layouts):undefined
+    const estimate=layouts.size?gapHint(a,b,-gap.margin,layouts):undefined
     if (selected && (!estimate || !selected.has(estimate.key))) continue
     const index=estimate && targetsByGap?.get(estimate.key)
     if (remaining && index===undefined) continue
@@ -259,7 +267,9 @@ function collectCrowding(after:Measurement,{before,targetsByGap,traces,reading,s
     const hint=estimate && index!==undefined?{index,minimum:estimate.minimum}:undefined
     paths.add(a.path).add(b.path)
     count++
-    risks.push({a,b,gap,hint,remaining})
+    const gapRisk=estimate && (reading || selected) ?
+      {path:estimate.path,axis:estimate.axis,minimum:estimate.minimum}:undefined
+    risks.push({a,b,gap,hint,remaining,gapRisk})
     // 密集网格可能产生大量相邻组合。只限制展示与另存，不截断计数和试算依据。
     if (risks.length===displayLimit*2) risks.sort(bySeverity).splice(displayLimit)
   }
@@ -267,7 +277,7 @@ function collectCrowding(after:Measurement,{before,targetsByGap,traces,reading,s
   const selectors=new Set(after.nodes.flatMap(n=>n.tapBox && paths.has(n.tapBox.path)?[n.selector]:[]))
   const findings:Finding[]=[], pairs:TargetPair[]=[]
   const limit=count>displayLimit?'仅列出最拥挤的 '+displayLimit+' 对。':''
-  for (const {a,b,gap,hint,remaining} of risks.sort(bySeverity).slice(0,displayLimit)) {
+  for (const {a,b,gap,hint,remaining,gapRisk} of risks.sort(bySeverity).slice(0,displayLimit)) {
     const precision=reading?1000:100
     const px=(value:number)=>Math.floor(value*precision)/precision+'px'
     const oldA=original.get(a.path),oldB=original.get(b.path)
@@ -289,6 +299,7 @@ function collectCrowding(after:Measurement,{before,targetsByGap,traces,reading,s
     const prefix=count===1?'':'第 '+pairs.length+' / '+count+' 对 · '
     findings.push({
       rule:'pointer-crowded',level:'warn',
+      ...(gapRisk?{gapRisk}:{}),
       ...(reading?{targetSpacing:{distance:gap.distance,limit:gap.limit,previous:comparable}}:{}),
       message:prefix+detail+'，可能误触。请增加控件尺寸或间距。'+(pairs.length===1?limit:''),
       locations:[a,b].map(({path},i)=>({path,box:pair.after[i],...(reading && pair.before[i]?{normalBox:pair.before[i]}:{})}))

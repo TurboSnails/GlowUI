@@ -1873,14 +1873,15 @@ test('项目补丁按竖排控件大小预填行距，保留背景修改，未�
   assert.equal(readFileSync(log,'utf8'),before)
 })
 
-test('项目页从手机误触提醒继续调整已合规列距，重放后仍保留背景补丁和原宽度',{timeout:100000},async t=>{
+for (const first of [false,true]) test(first?'项目初稿按钮从 28px 缩到 14px 时，按手机实测值试算合规列距并保留其余补丁':
+  '项目页从手机误触提醒继续调整已合规列距，重放后仍保留背景补丁和原宽度',{timeout:100000},async t=>{
   const site=createServer((_,res)=>{
     res.setHeader('content-type','text/html; charset=utf-8')
     res.end(`<!doctype html><html lang="zh"><title>选择日期</title>
       <style>body{margin:0}#buy{color:white;background:#182838;padding:8px}
-      h1{margin:0}nav{display:flex;column-gap:6.5px}
-      nav button{width:16px;height:16px;padding:0;border:0;background:#145758}
-      @media(max-width:400px){nav button{width:14px}}</style>
+      h1{margin:0}nav{display:flex;${first?'gap:8px':'column-gap:6.5px'}}
+      nav button{width:${first?28:16}px;height:${first?28:16}px;padding:0;border:0;background:#145758}
+      @media(max-width:400px){nav button{width:14px;height:16px}}</style>
       <h1>选择日期</h1><button id="buy">下一步</button>
       <nav><button aria-label="前一天"></button><button aria-label="后一天"></button></nav>`)
   })
@@ -1892,7 +1893,8 @@ test('项目页从手机误触提醒继续调整已合规列距，重放后仍�
   const {tune,repairDesign,fit}=await import('../src/pipeline.ts')
   const run=await tune(p.pages[0].case,{agent:'claude',direction:'overall',design})
   const index=run.designAudit!.rows.findIndex(r=>r.actual==='6.5px')
-  const fixed=await repairDesign(run,design,[{index,value:'8px'}])
+  const fixed=first?run:await repairDesign(run,design,[{index,value:'8px'}])
+  assert.ok(!fixed.designAudit!.rows.some(r=>r.gapRisk))
   assert.equal(fixed.designAudit!.review,0,JSON.stringify(fixed.designAudit!.rows.filter(r=>r.status==='review')))
   const [phone]=await fit(run.case,fixed.id,[{width:390,height:844}])
   assert.ok(phone.findings.some(f=>f.rule==='pointer-crowded'))
@@ -1910,24 +1912,29 @@ test('项目页从手机误触提醒继续调整已合规列距，重放后仍�
       await page.goto(s.url)
       const phone=page.locator('details[data-size="390x844"]')
       await phone.locator(':scope > summary').click()
-      await phone.getByRole('button',{name:'试算上次调整的间距'}).press('Enter')
+      await phone.getByRole('button',{name:first?'试算更宽的间距':'试算上次调整的间距'}).press('Enter')
       const panel=page.locator('.design-audit').first()
       const use=panel.getByRole('button',{name:'试用排列间距（列） 12px'})
       await use.waitFor()
+      assert.match(await panel.locator('.preview-all').innerText(),/中心相距 26px/)
       const menu=panel.getByRole('combobox',{name:'排列间距（列）的目标值'})
       assert.equal(await menu.inputValue(),'')
       assert.ok(await panel.getByRole('button',{name:'修正并复查'}).isDisabled())
       await use.press('Enter')
       await panel.getByText(/已检查 2 个画面，未发现预览风险/).waitFor()
       await panel.getByRole('button',{name:'修正并复查'}).click()
-      await panel.locator('.saved-gaps').getByText(/列） 8px → 12px/).waitFor()
+      // 初稿主画面两个按钮都有 28px，不能把手机的小控件距离标到主画面。
+      if (first) await panel.locator('.fix-result').filter({hasText:/0 → 0/}).waitFor()
+      else await panel.locator('.saved-gaps').getByText(/列） 8px → 12px/).waitFor()
       const data=await state(s.url)
       const next=data.pages[0].runs.find((r:any)=>r.id===data.done.fixed)
+      if (first) assert.equal(next.designRepair.gapProof,undefined)
       assert.equal(next.designAudit.review,0)
       assert.deepEqual(next.fit.map((x:any)=>x.size),['390x844'])
       assert.ok(!next.fit[0].findings.some((f:any)=>f.rule==='pointer-crowded'))
       assert.ok(next.changes.some((c:any)=>c.property==='background-color' && c.value==='#2648ab'))
-      assert.deepEqual(next.changes.filter((c:any)=>c.property==='column-gap').map((c:any)=>[c.from,c.value]),[['6.5px','12px']])
+      assert.deepEqual(next.changes.filter((c:any)=>c.property==='column-gap').map((c:any)=>[c.from,c.value]),[[first?'8px':'6.5px','12px']])
+      assert.ok(!next.changes.some((c:any)=>c.property==='row-gap'))
       assert.deepEqual(errors,[])
       assert.equal(readFileSync(log,'utf8'),before)
     } finally {await page.close()}

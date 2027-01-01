@@ -159,10 +159,10 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
     const audit = s.designAudit
     const auditLabel = !audit ? '' : audit.review + audit.match + audit.unknown ?
       `规范待核对 ${audit.review} · 符合 ${audit.match} · 无法判断 ${audit.unknown}` : '规范需人工核对'
-    const deviations = audit?.rows.filter(x=>x.status!=='match').map((row,j)=>{
+    const deviations = audit?.rows.filter(x=>x.status!=='match' || x.gapRisk).map((row,j)=>{
       const advice = row.recommendation ? '　推荐 ' + escape(row.recommendation.value) + '（' + escape(row.recommendation.reason) + '）' : row.gapNote?'　'+escape(row.gapNote):''
       const places = row.locations.map((place,k)=>position(shot,place,`audit-${i}-${j}-${k}`,'查看位置')).join('')
-      return `<li><small>${row.status==='review'?'待核对':'无法判断'} · ${escape(row.count)} 处</small>${escape(row.label)}　实测 ${escape(row.actual)}　规范 ${escape(row.expected)}${advice}${places}</li>`
+      return `<li><small>${row.status==='review'?'待核对':row.gapRisk?'符合规范，留意误触':'无法判断'} · ${escape(row.count)} 处</small>${escape(row.label)}　实测 ${escape(row.actual)}　规范 ${escape(row.expected)}${advice}${places}</li>`
     }).join('')
     const auditDetails = audit ? `<details class="audit"><summary>${escape(auditLabel)}</summary>
       <p>出稿规范 ${escape(run?.designSha?.slice(0,8) ?? '')}。每类最多列出 12 组偏差或无法判断的项目，独立于布局检查结论。</p>

@@ -280,6 +280,7 @@ function finish(run: Run, base: Shot, next: Shot, findings: Finding[], design?: 
   if (d) writeFileSync(join(dir, 'diff.png'), d.png)
   if (d && run.kind !== 'rebuild') findings.push(...unexplained(base.m, next.m, d.ratio))
   run.blockedRequests = next.blocked
+  if (!run.designRepair) findings.push(...fitGapFindings(run,next.m))
   run.findings = findings = condense(findings)
   if (next.blocked.length > base.blocked.length) run.findings.push({ rule: 'external-request', level: 'fail', message: `候选请求了外部资源：${next.blocked.slice(0, 3).join('、')}` })
   if (d?.identical && !run.themeProof?.length) run.findings.push({ rule: 'no-change', level: 'fail', message: '候选与原版像素完全相同' })
@@ -1865,9 +1866,20 @@ function watchedGaps(run:Run,m:Measurement) {
   return selected
 }
 
+// 同一容器在小屏上可能换轴。复查两轴的误触风险，裁切则只归到实际修正的方向。
 function fitGapFindings(run:Run,m:Measurement) {
-  const selected=watchedGaps(run,m)
-  return selected ? repairedGapFindings(m,selected) : []
+  const watched=watchedGaps(run,m)
+  const rows=run.designAudit?.rows.filter(r=>r.gapAxis) ?? []
+  const selected=new Set(watched)
+  if (rows.length) {
+    const containers=new Map(m.nodes.filter(n=>n.gapFlow).map(n=>[n.gapFlow!.path,n]))
+    for (const row of rows) {
+      const owner=containers.get(row.locations[0].path)
+      if (!owner || watched && !['column-gap','row-gap'].some(axis=>watched.has(gapKey(owner.selector,axis)))) continue
+      selected.add(gapKey(owner.selector,row.gapAxis!))
+    }
+  }
+  return repairedGapFindings(m,selected,watched)
 }
 
 async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progress, note, baseline, legacyDesign, supplement}: FitOptions) {
@@ -2121,7 +2133,7 @@ export async function design(caseId: string, o: { agent: AgentId; model?: string
       writeFileSync(join(runDir(caseId, run.id), 'after.png'), next.png)
       run.blockedRequests = next.blocked
       if (spec) recordDesign(run,spec,next.m)
-      run.findings = next.findings
+      run.findings = [...next.findings,...condense(fitGapFindings(run,next.m))]
       run.status = run.findings.some((f) => f.level === 'fail') ? 'rejected' : 'candidate'
     } catch (e) { return failed(run, 'parse_failed', (e as Error).message) }
     saveRun(run)

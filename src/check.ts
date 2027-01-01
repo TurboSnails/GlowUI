@@ -36,6 +36,7 @@ export type ColorSample = {
 }
 export type Finding = { colorSample?:ColorSample; rule: string; level: 'fail' | 'warn'; message: string; testHint?:string; locations?: IssueLocation[]; options?:OptionDiff; hitArea?:HitArea; ordinal?:number
   /** 阅读复查按同一对控件、同一种距离比较。24 对应中心距，12 对应中心到边缘。 */
+  gapRisk?: {path:string;axis:string;minimum:number}
   targetSpacing?: {distance:number;limit:12|24;previous?:number}
 }
 export function fitVerdict(findings: Finding[], original = false) {

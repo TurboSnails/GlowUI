@@ -1,6 +1,6 @@
 // 核对出稿时同一屏的计算样式，不从按钮文案、颜色或 DOM 顺序猜测设计角色。
 import { lint, type DesignSystemState, type ResolvedColor, type ResolvedDimension } from '@google/design.md/linter'
-import { issueLocation, minimumContrast, onScreen, type IssueLocation } from './check.ts'
+import { issueLocation, minimumContrast, onScreen, type Finding, type IssueLocation } from './check.ts'
 import { colorMath, oklab } from './color-math.ts'
 import { DIRECTIONS, RADIUS_PROPERTIES } from './patch.ts'
 import { hex } from './designmd.ts'
@@ -9,7 +9,14 @@ import type { Measurement, Node } from './measure.ts'
 
 type Status = 'review' | 'unknown' | 'match'
 type Recommendation = { value: string; reason: string }
-type Row = { recommendation?: Recommendation; gapNote?:string; gapProbe?:string; retryGap?:true; choices?: string[]; status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
+type Row = {
+  status:Status; label:string; actual:string; expected:string; count:number; locations:IssueLocation[]
+  recommendation?:Recommendation; choices?:string[]; gapNote?:string; gapProbe?:string; retryGap?:true
+  /** 已符合规范的间距只跟踪实测排列轴。出现误触后才记录估算下限并开放试算。 */
+  gapAxis?:string; gapRisk?:number
+  /** 行列同值时，另一方向单独试算。它复用这条验收记录，不再计入符合数。 */
+  sharedGapIndex?:number
+}
 export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string; pageTheme?:Measurement['pageTheme']; spacingBySide?:true }
 type AuditTarget = { node: Node; properties: string[] }
 export type AuditTargets = Map<Row, AuditTarget[]>
@@ -89,24 +96,25 @@ function recommend(row: Row, hits: AuditTarget[], minimum:number, maximum:number
   }
 }
 
-export function auditDesign(text: string, m: Measurement, targets?: AuditTargets, spacingBySide = true, watched?:ReadonlySet<string>): DesignAudit {
+export function auditDesign(text: string, m: Measurement, targets?: AuditTargets, spacingBySide = true, watched?:ReadonlySet<string>, legacyGaps=false): DesignAudit {
   if (!/^---[ \t]*\r?\n/.test(text.trimStart())) return empty('仅有文字说明时请人工核对。可在 DESIGN.md 开头添加 YAML 色板或排版规则。')
   try {
     const { designSystem, summary } = lint(text.trimStart())
     const hits: AuditTargets = targets ?? new Map()
-    const result = compare(designSystem, m, hits, spacingBySide, summary.errors?undefined:watched)
+    let gaps:GapHints|undefined
+    const hints=()=>gaps ??= initialGapHints(m,Math.max(limits['row-gap'],limits['column-gap']))
+    const result = compare(designSystem, m, hits, spacingBySide, summary.errors?undefined:watched, summary.errors || legacyGaps?undefined:hints)
     if (m.pageTheme) result.pageTheme=m.pageTheme
     if (summary.errors) {
       result.note = '规范有格式错误，仅列出可解析的项目。请核对 DESIGN.md。'
       return result
     }
-    let gaps:GapHints|undefined
     for (const row of result.rows) {
       if (row.status !== 'review') continue
       const group=hits.get(row)!
       let minimum=-Infinity,maximum=Infinity
       if (group[0].properties.some(p=>p==='column-gap' || p==='row-gap')) {
-        gaps ??= initialGapHints(m,Math.max(limits['row-gap'],limits['column-gap']))
+        const gaps=hints()
         for (const {node,properties} of group) for (const property of properties) {
           minimum=Math.max(minimum,gaps.get(gapKey(node.selector,property)) ?? 0)
           const cap=node.gapFlow?.cap
@@ -159,9 +167,55 @@ export function designInkOptions(text:string) {
   } catch { return }
 }
 
-function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, spacingBySide: boolean, watched?:ReadonlySet<string>): DesignAudit {
+function gapAlert(row:Row,minimum:number,source:string):Row {
+  // 只确定试算起点，实际布局可能吸收间距变化。通过重放后才能试用。
+  const options=row.choices ?? []
+  const gapProbe=options.find(v=>parseFloat(v)>=minimum) ?? options.at(-1)
+  const note=source+'控件可能误触。按控件大小估算，间距至少需 '+px(minimum)+'。'
+  return {...row,gapRisk:minimum,gapProbe,gapNote:note+(gapProbe?'':'没有可加宽的规范值，请核对控件尺寸。')}
+}
+
+type GapLayout = {findings:Finding[];key?:string;size?:string;screen?:number}
+type GapReading = {tests:{mode?:string;findings:Finding[]}[];width?:number;height?:number;screen?:number;dark?:boolean}
+
+// 只在读取记录时合并提醒。每个容器的行列各取最高下限，保留该次测量的尺寸与阅读设置。
+export function withGapAlerts(report:DesignAudit|undefined,layouts:GapLayout[],readings:(GapReading|undefined)[]) {
+  if (!report?.rows.some(r=>r.gapAxis)) return report
+  const risks=new Map<string,{minimum:number;source:string}>()
+  const caption=(size:string,dark:boolean,screen=1)=>size ?
+    size+(dark?' 深色':' 浅色')+(screen>1?' 第 '+screen+' 屏':''):'已查画面'
+  const collect=(findings:Finding[],source:string)=>{
+    for (const f of findings) {
+      const gap=f.gapRisk
+      if (f.rule!=='pointer-crowded' || !gap || !Number.isFinite(gap.minimum) ||
+          f.locations?.length!==2 || !f.locations.every(p=>p.path.startsWith(gap.path+' > '))) continue
+      const key=gapKey(gap.path,gap.axis)
+      if (gap.minimum>(risks.get(key)?.minimum ?? 0)) risks.set(key,{minimum:gap.minimum,source})
+    }
+  }
+  for (const layout of layouts) {
+    const size=layout.key ?? layout.size ?? ''
+    collect(layout.findings,caption(size.replace('x','×').replace('-dark',''),size.endsWith('-dark'),layout.screen))
+  }
+  for (const reading of readings) if (reading) {
+    const size=reading.width && reading.height?reading.width+'×'+reading.height:''
+    for (const test of reading.tests) {
+      const mode=test.mode==='large'?' · 字号 200%':test.mode==='spacing'?' · 加大间距':''
+      collect(test.findings,caption(size,!!reading.dark,reading.screen)+mode)
+    }
+  }
+  if (!risks.size) return report
+  return {...report,rows:report.rows.map(row=>{
+    if (!row.gapAxis) return row
+    const risk=risks.get(gapKey(row.locations[0].path,row.gapAxis))
+    return risk && risk.minimum>(row.gapRisk ?? 0) ? gapAlert(row,risk.minimum,risk.source+' · ') : row
+  })}
+}
+
+function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, spacingBySide: boolean, watched?:ReadonlySet<string>, hints?:()=>GapHints): DesignAudit {
   const total: DesignAudit = { match: 0, review: 0, unknown: 0, rows: [] }
   const groups = new Map<string, Row>()
+  const otherAxes = new Map<Row, Row>()
   const length = (x: ResolvedDimension, em?: number) => {
     if (x.unit === 'px') return px(x.value)
     if (x.unit === 'rem' && m.rootFontSize !== undefined) return px(x.value * m.rootFontSize)
@@ -173,9 +227,9 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, sp
   if (spacing.length && spacingBySide) total.spacingBySide = true
   const rounded = unique([...d.rounded.values()].map(x => length(x)))
   const types = [...d.typography.values()]
-  function record(n: Node, label: string, actual: string, expected: string, status: Status, retryGap=false) {
+  function record(n: Node, label: string, actual: string, expected: string, status: Status, scope?:true|string) {
     total[status]++
-    const key = JSON.stringify([status,label,actual,expected,retryGap])
+    const key = JSON.stringify([status,label,actual,expected,scope])
     let row = groups.get(key)
     if (!row) {
       row = { status, label, actual, expected, count: 0, locations: [] }
@@ -185,7 +239,7 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, sp
     if (row.locations.length < 6) {
       const location=issueLocation(m,n,n.shownRect ?? n.rect)
       // 阅读检查用结构路径定位控件。用相同的路径核对其所属容器，即使容器有独立 ID。
-      if (retryGap && n.gapFlow) location.path=n.gapFlow.path
+      if (scope && n.gapFlow) location.path=n.gapFlow.path
       row.locations.push(location)
     }
     return row
@@ -200,8 +254,8 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, sp
       const status = hit ? 'match' : actual === null || values.includes(null) ? 'unknown' : 'review'
       const expected = available.slice(0,8).join('、') + (available.length > 8 ? ' 等 ' + available.length + ' 档' : '') +
         (values.includes(null) ? '（含无法换算的值）' : '')
-      // 再次调整仍计入符合项。同值的行列或其他容器不能跟着上一轮的列间距一起改。
-      if (watched?.size && hit && spacingBySide && label.startsWith('排列间距') && !values.includes(null)) {
+      // 旧版成稿会把两轴或多个容器的同值项合并。只在重放旧记录时沿用当时的范围。
+      if (!hints && watched?.size && hit && spacingBySide && label.startsWith('排列间距') && !values.includes(null)) {
         const axes=properties.filter(p=>watched.has(gapKey(n.selector,p)))
         if (axes.length) {
           const distance=(v:string)=>parseFloat(v)-parseFloat(actual)
@@ -218,6 +272,34 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, sp
             targets.get(row)!.push({node:n,properties:axes})
             return
           }
+        }
+      }
+      // 主画面可能横排、手机竖排。容器必须能定位一对控件，未使用的轴仅在另一画面实测有风险时才开放。
+      if (hit && hints && spacingBySide && n.gapFlow && label.startsWith('排列间距') && !values.includes(null)) {
+        const gaps=hints()
+        const minimum=(axis:string)=>gaps.get(gapKey(n.selector,axis)) ?? -1
+        const retry=(axis:string)=>watched?.has(gapKey(n.selector,axis)) ?? false
+        if (dimensionsByKind.gap.keys.some(axis=>minimum(axis)>=0 || retry(axis))) {
+          const current=parseFloat(actual)
+          const title=(axis:string)=>axis==='column-gap'?'排列间距（列）':'排列间距（行）'
+          const track=(row:Row,axis:string)=>{
+            row.gapAxis=axis
+            const distance=(v:string)=>parseFloat(v)-current
+            const again=retry(axis)
+            row.choices=available.filter(v=>!same(v,actual) && (again || distance(v)>0) && Math.abs(distance(v))<=limits[axis])
+              .sort((a,b)=>parseFloat(a)-parseFloat(b))
+            if (again && row.choices.length) {
+              row.retryGap=true
+              row.gapProbe=row.choices.find(v=>distance(v)>0) ?? row.choices.at(-1)
+            }
+            if (minimum(axis)>current) Object.assign(row,gapAlert(row,minimum(axis),'主画面'))
+            if (row.choices.length) targets.set(row,[{node:n,properties:[axis]}])
+            return row
+          }
+          const [first,second]=properties.toSorted((a,b)=>Number(retry(b))-Number(retry(a)) || minimum(b)-minimum(a))
+          const row=track(record(n,title(first),actual,expected,'match',n.gapFlow.path),first)
+          if (second) otherAxes.set(row,track({label:title(second),actual,expected,status:'match',count:1,locations:row.locations},second))
+          return
         }
       }
       const row = record(n,label,actual ?? reason,expected,status)
@@ -284,7 +366,17 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, sp
   if (!groups.size) return empty('当前画面没有可核对的样式。请检查规范中的颜色、排版、间距或圆角定义。')
   for (const status of ['review','unknown','match'] as const) {
     total.rows.push(...[...groups.values()].filter(x => x.status === status)
-      .sort((a,b) => Number(!!b.retryGap)-Number(!!a.retryGap) || b.count - a.count).slice(0,12))
+      .sort((a,b) => Number(!!(b.retryGap || b.gapRisk))-Number(!!(a.retryGap || a.gapRisk)) || b.count - a.count).slice(0,12))
   }
+  // 追加固定的试算行，避免切换检查记录后，一个方向上的旧勾选被当作另一个方向的选择。
+  const alternates:Row[]=[]
+  total.rows.forEach((row,sharedGapIndex)=>{
+    const peer=otherAxes.get(row)
+    if (peer) {
+      peer.sharedGapIndex=sharedGapIndex
+      alternates.push(peer)
+    }
+  })
+  total.rows.push(...alternates)
   return total
 }

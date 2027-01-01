@@ -1,4 +1,5 @@
 // 优化现成项目的网页界面：填要求、回答问题、看设计稿、通过、改到项目里，都在一页完成。
+import { withGapAlerts } from './design-audit.ts'
 import { variantBasis, variantPlan } from './variants.ts'
 import { projectStyles } from './consistency.ts'
 import { optionExamples } from './select-options.ts'
@@ -288,9 +289,15 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     const selectable = (entry: ReadingReport) => ({ ...entry,
       contrast:entry.contrast && {...entry.contrast,findings:selections(entry.contrast.findings)},
       tests:entry.tests.map(t=>({...t,findings:selections(t.findings)})) })
-    return { sourceKey: sourceKey(r, report, older), reading: report && selectable(report),
+    return { designAudit:withGapAlerts(r.designAudit,(r.fit ?? []).filter(x=>x.shot),[report,...older]),
+      sourceKey: sourceKey(r, report, older), reading: report && selectable(report),
       history: history.map(item => ({key:item.key, report:selectable(item.report)})),
       readingSizes: [...options.keys()], readingSize: selected, choices, recheck: recheckResult(r, report, older) }
+  }
+  const repairRun = (b:{page:unknown;run:unknown}) => {
+    const r=getRun(at(b.page),b.run)
+    if (!r.designAudit?.rows.some(row=>row.gapAxis)) return r
+    return {...r,designAudit:inspections(r).designAudit}
   }
   const olderReadings = (r:Run) => readingHistory(readingDir(r.case,r.id)).map(item => item.report)
   const revision = (r:Run, keys:unknown) => {
@@ -322,7 +329,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         const basis=variantBasis()
         return {
           path: x.path, hints: x.hints.map((h) => message(h, p.agent)), ready: Boolean(x.ready), approved: x.approved ?? null,
-          runs: runs.map((r, i) => ({ id: r.id, basis:basis(r), screen:r.screen ?? 1, concept: r.concept, designSha: r.designSha, designAudit: r.designAudit, designRepair: r.designRepair, recent: recent(r), name: runName(i),
+          runs: runs.map((r, i) => ({ id: r.id, basis:basis(r), screen:r.screen ?? 1, concept: r.concept, designSha: r.designSha, designRepair: r.designRepair, recent: recent(r), name: runName(i),
             combinationInk:r.combinationInk, sources: r.combination?.map(source => {
               const pos = runs.findIndex(y => y.id === source.run)
               return { name: pos < 0 ? '早期方案' : runName(pos), count: source.indexes.length }
@@ -482,7 +489,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     async previewAll(b) {
       if (busy) throw new Error('正在处理，请稍等')
       const source=()=>{
-        const parent=getRun(at(b.page),b.run)
+        const parent=repairRun(b)
         const sizes=(parent.fit ?? []).map(x=>({key:x.size,screen:x.screen,shots:!!x.shot && !!checkedSize(x.size)}))
         return {parent,spec:designText(p),sizes}
       }
@@ -492,7 +499,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     },
     async previewDesign(b) {
       if (busy) throw new Error('正在处理，请稍等')
-      const r = getRun(at(b.page), b.run)
+      const r = repairRun(b)
       const key=r.designAudit?.pageTheme && typeof b.size==='string' && b.size.startsWith('theme/') ? b.size.slice(6) : b.size
       if (key!==undefined && !(b.size==='theme' && r.designAudit?.pageTheme) && (typeof key!=='string' || (!key.startsWith('reading/') && (!checkedSize(key) || !r.fit?.some(x=>x.size===key && x.shot)))))
         throw new Error('请选择已检查的尺寸')
@@ -503,7 +510,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       return previewDesign(r,designText(p),b.picks,()=>closing || !!busy,b.size,b.mode,snapshots,b.snapshot,b.trial)
     },
     repairDesign(b) {
-      const r = getRun(at(b.page), b.run)
+      const r = repairRun(b)
       work('正在修正设计偏差', async () => {
         if (!site) await prepare()
         say('正在修正设计偏差并核对结果')

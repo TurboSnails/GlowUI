@@ -21,7 +21,7 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
   return input.map(item => {
     const index = item?.index, value = item?.value
     const row = Number.isSafeInteger(index) && report.rows[index]
-    if (!row || (row.status !== 'review' && !(row.status==='match' && row.retryGap)) || seen.has(index)) throw new Error('请选择不同的待核对项')
+    if (!row || (row.status !== 'review' && !(row.status==='match' && (row.retryGap || row.gapRisk && row.gapProbe))) || seen.has(index)) throw new Error('请选择不同的待核对项')
     // 旧报告未保存选项。正式打补丁前还会按当前实测值核对完整的规则。
     if (typeof value !== 'string' || !(row.choices ?? row.expected.split('、')).includes(value)) throw new Error('请选择规范中列出的目标值')
     seen.add(index)
@@ -40,7 +40,8 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
 export function designPatch(spec: string, m: Measurement, locked: string[], report: DesignAudit, picks: DesignPick[],mainDark=false,watched?:ReadonlySet<string>) {
   const targets: AuditTargets = new Map()
   // 旧稿的勾选项可能同时包含上下与左右，按原来的分组核对位置和命中数。
-  const measured = auditDesign(spec, m, targets, report.spacingBySide === true,watched)
+  const legacyGaps=report.rows.some(row=>row.retryGap && !row.gapAxis)
+  const measured = auditDesign(spec, m, targets, report.spacingBySide === true,watched,legacyGaps)
   const pageTheme=report.pageTheme
   if (pageTheme && (pageTheme.source!==m.pageTheme?.source || pageTheme.dark!==m.pageTheme.dark))
     throw new Error('页面主题已变化，请重新出稿后再修正')
@@ -55,9 +56,10 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
   const paddingTargets=new Map<string,number>()
   const gapOwners=new Set<string>()
   const match=(old:DesignAudit['rows'][number])=>{
-    const row=measured.rows.find(x=>x.status===old.status && (x.status==='review' || x.retryGap && old.retryGap) &&
-      x.label===old.label && x.actual===old.actual && x.expected===old.expected)
-    return row && row.count===old.count && JSON.stringify(row.locations)===JSON.stringify(old.locations) ? row : undefined
+    return measured.rows.find(x=>x.status===old.status && x.gapAxis===old.gapAxis && x.retryGap===old.retryGap &&
+      (x.status==='review' || x.retryGap || old.gapRisk && x.gapAxis) &&
+      x.label===old.label && x.actual===old.actual && x.expected===old.expected &&
+      x.count===old.count && JSON.stringify(x.locations)===JSON.stringify(old.locations))
   }
   let count = 0
   for (const {index,value,themes} of picks) {
@@ -239,7 +241,7 @@ export function deferralPlans(patch:ReturnType<typeof designPatch>,crowded:Set<s
 // 逐个属性核对全部命中，避免其他位置出现的新偏差被总数下降掩盖。
 function reviewKeys(targets:AuditTargets) {
   const result=new Set<string>()
-  for (const [row,hits] of targets) for (const {node,properties} of hits) {
+  for (const [row,hits] of targets) if (row.status==='review') for (const {node,properties} of hits) {
     for (const prop of properties.length?properties:[row.label])
       result.add(JSON.stringify([node.selector,prop,row.actual,row.expected]))
   }

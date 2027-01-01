@@ -5,7 +5,7 @@ import { withBrowser } from '../src/browser.ts'
 import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, paddingAfterClip, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
 import { mergeChanges, toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
-import { auditDesign, type AuditTargets } from '../src/design-audit.ts'
+import { auditDesign, withGapAlerts, type AuditTargets } from '../src/design-audit.ts'
 
 const spec = `---
 name: Shop
@@ -1013,6 +1013,151 @@ test('已符合的间距只能重选上次调整过的轴，同值的其他方�
       const after=await measure(page,'preview')
       assert.deepEqual(after.nodes.filter(n=>n.tag==='nav').map(n=>[n.style['row-gap'],n.style['column-gap']]),[['8px','12px'],['8px','8px']])
       assert.equal(auditDesign(rules,after).review,0)
+    } finally {await page.close()}
+  })
+})
+
+test('首次验收的合规间距只对实测拥挤的方向试算，不联动同值的健康容器',async()=>{
+  const rules='---\nname: Tickets\nspacing:\n  small: 7px\n  normal: 8px\n  room: 9px\n  wide: 12px\n---\n# Tickets'
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:320,height:740}})
+    try {
+      await page.setContent('<style>body{margin:0}nav{display:flex;gap:8px}button{border:0;padding:0;width:14px;height:14px}#time button{width:16px}</style><nav id="date"><button></button><button></button></nav><nav id="time"><button></button><button></button></nav>')
+      const m=await measure(page,'preview')
+      const report=auditDesign(rules,m)
+      assert.equal(report.review,0)
+      assert.equal(report.match,2)
+      const index=report.rows.findIndex(r=>r.gapRisk)
+      assert.ok(index>=0,JSON.stringify(report))
+      const row=report.rows[index]
+      assert.equal(row.status,'match')
+      assert.equal(row.label,'排列间距（列）')
+      assert.equal(row.count,1)
+      assert.equal(row.gapProbe,'12px')
+      assert.equal(row.recommendation,undefined)
+      assert.match(row.gapNote!,/至少需 10px/)
+      assert.deepEqual(row.choices,['9px','12px'])
+      const narrow=auditDesign(rules.replace('  wide: 12px\n',''),m)
+      assert.equal(narrow.rows.find(r=>r.gapRisk)?.gapProbe,'9px')
+      const limited=auditDesign(rules.replace('  wide: 12px\n','').replace('  room: 9px\n',''),m)
+      assert.match(limited.rows.find(r=>r.gapRisk)!.gapNote!,/没有可加宽/)
+      assert.ok(!limited.rows.some(r=>r.gapProbe))
+      const pick=(i:number,value:string)=>designPicks(report,[{index:i,value}])
+      assert.throws(()=>pick(index,'7px'),/规范/)
+      assert.throws(()=>pick(report.rows.findIndex(r=>r!==row),'12px'),/待核对/)
+      const picks=pick(index,'12px')
+      const patch=designPatch(rules,m,[],report,picks)
+      assert.deepEqual(patch.changes.map(c=>[c.selectors,c.property,c.value]),[[['#date'],'column-gap','12px']])
+      assert.throws(()=>designPatch(rules,m,['#date'],report,picks),/锁定/)
+      await page.addStyleTag({content:toCss(patch.changes,true)})
+      assert.ok(!auditDesign(rules,await measure(page,'preview')).rows.some(r=>r.gapRisk))
+      assert.ok(!auditDesign(rules,m,undefined,false).rows.some(r=>r.gapRisk))
+    } finally {await page.close()}
+  })
+})
+
+test('按同一容器与方向合并阅读和窄屏下限，记录消失时不再开放调整，其他合规项不影响暂缓校验',async()=>{
+  const rules='---\nname: Tour\nspacing:\n  base: 8px\n  wide: 10px\n  wider: 12px\n  max: 14px\n---\n# Tour'
+  const {readingTargetFindings}=await import('../src/target-spacing.ts')
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:390,height:844}})
+    try {
+      await page.setContent('<style>body{margin:0}nav{display:flex;gap:8px}button{width:28px;height:28px;padding:0;border:none}</style><nav id="one"><button></button><button></button></nav>')
+      const m=await measure(page,'preview'),before:AuditTargets=new Map(),after:AuditTargets=new Map()
+      const audit=auditDesign(rules,m,before)
+      const index=audit.rows.findIndex(r=>r.gapAxis)
+      const sample=async(size:number)=>{
+        await page.addStyleTag({content:'button{width:'+size+'px;height:'+size+'px}'})
+        const next=await measure(page,'preview')
+        return {findings:readingTargetFindings(m,next)}
+      }
+      const phone=await sample(14),large=await sample(12)
+      const other=structuredClone(large)
+      other.findings[0].gapRisk!.axis='row-gap'
+      assert.equal(withGapAlerts(audit,[],[{tests:[other]}])!.rows[index].gapProbe,undefined)
+      assert.equal(withGapAlerts(audit,[phone],[])!.rows[index].gapProbe,'10px')
+      const both=withGapAlerts(audit,[phone],[{tests:[large]}])!
+      assert.equal(both.rows[index].gapProbe,'12px')
+      assert.equal(both.match,audit.match)
+      assert.equal(both.review,audit.review)
+      assert.ok(!audit.rows[index].gapRisk)
+      const picks=designPicks(both,[{index,value:'12px'}])
+      assert.throws(()=>designPicks(withGapAlerts(audit,[],[]),picks),/待核对/)
+      const patch=designPatch(rules,m,[],both,picks)
+      await page.addStyleTag({content:toCss(patch.changes,true)})
+      auditDesign(rules,await measure(page,'preview'),after)
+      assert.ok(preservesReviews(before,after))
+    } finally {await page.close()}
+  })
+})
+
+test('同一档间距横排转竖排，行列证据分开匹配，可单改或一起试用，符合只计一次',async()=>{
+  const rules='---\nname: Departures\nspacing:\n  base: 8px\n  medium: 10px\n  wide: 12px\n---\n# Departures'
+  const {readingTargetFindings}=await import('../src/target-spacing.ts')
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:390,height:844}})
+    try {
+      await page.setContent(`<style>body{margin:0}nav{display:flex;gap:8px}button{border:none;padding:0;width:16px;height:16px}
+        @media(max-width:360px){nav{flex-direction:column-reverse}button{height:12px}}
+        @media(min-width:500px){button{width:14px}}</style><nav id="travel"><button></button><button></button></nav>`)
+      const m=await measure(page,'preview'),audit=auditDesign(rules,m)
+      const get=async(width:number)=>{
+        await page.setViewportSize({width,height:844})
+        const next=await measure(page,'preview')
+        return {findings:readingTargetFindings(m,next)}
+      }
+      const phone=await get(320),tablet=await get(600)
+      assert.equal(phone.findings[0].gapRisk?.axis,'row-gap')
+      assert.equal(tablet.findings[0].gapRisk?.axis,'column-gap')
+      const vertical=withGapAlerts(audit,[phone],[])!,horizontal=withGapAlerts(audit,[tablet],[])!
+      const both=withGapAlerts(audit,[phone],[{tests:[tablet]}])!
+      const groups=(report:typeof audit)=>report.rows.filter(r=>r.gapRisk).map(r=>[r.gapAxis,r.gapProbe]).sort()
+      assert.deepEqual(groups(vertical),[['row-gap','12px']])
+      assert.deepEqual(groups(horizontal),[['column-gap','10px']])
+      assert.deepEqual(groups(both),[['column-gap','10px'],['row-gap','12px']])
+      for (const report of [audit,vertical,horizontal,both]) {
+        assert.equal(report.match,1)
+        assert.equal(report.review,0)
+      }
+      const row=vertical.rows.findIndex(r=>r.gapRisk),col=horizontal.rows.findIndex(r=>r.gapRisk)
+      assert.notEqual(row,col)
+      const picks=[{index:row,value:'12px'},{index:col,value:'10px'}]
+      assert.throws(()=>designPicks(vertical,[picks[1]]),/待核对/)
+      assert.throws(()=>designPicks(horizontal,[picks[0]]),/待核对/)
+      const alone=designPatch(rules,m,[],vertical,designPicks(vertical,[picks[0]]))
+      assert.deepEqual(alone.changes.map(x=>x.property),['row-gap'])
+      const plan=designPatch(rules,m,[],both,designPicks(both,picks))
+      assert.deepEqual(plan.changes.map(x=>[x.property,x.value]).sort(),[['column-gap','10px'],['row-gap','12px']])
+      await page.addStyleTag({content:toCss(plan.changes,true)})
+      assert.deepEqual((await get(320)).findings,[])
+      assert.deepEqual((await get(600)).findings,[])
+    } finally {await page.close()}
+  })
+})
+
+test('成稿的同值行列可独立重选，跨容器同值不串改，旧稿保留原来的合组',async()=>{
+  const {gapKey}=await import('../src/target-spacing.ts')
+  const rules='---\nname: Train\nspacing:\n  base: 8px\n  room: 10px\n  wide: 12px\n---\n# Train'
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    try {
+      await page.setContent('<style>body{margin:0}nav{display:flex;gap:8px}button{width:16px;height:16px;border:none;padding:0}</style><nav id="time"><button></button><button></button></nav><nav id="station"><button></button><button></button></nav>')
+      const m=await measure(page,'preview')
+      const watch=new Set(['#time','#station'].flatMap(id=>['column-gap','row-gap'].map(axis=>gapKey(id,axis))))
+      const report=auditDesign(rules,m,undefined,true,watch)
+      const index=report.rows.findIndex(r=>r.gapAxis==='row-gap' && r.locations[0].path.endsWith('nav:nth-of-type(2)'))
+      assert.equal(report.match,2)
+      assert.equal(report.rows.filter(r=>r.retryGap).length,4)
+      const change=(audit:typeof report,index:number)=>designPatch(rules,m,[],audit,designPicks(audit,[{index,value:'10px'}]),false,watch)
+      assert.deepEqual(change(report,index).changes.map(c=>[c.selectors,c.property]),[[['#station'],'row-gap']])
+      const legacy=auditDesign(rules,m,undefined,true,watch,true)
+      const old=legacy.rows.findIndex(r=>r.retryGap)
+      assert.equal(legacy.rows[old].label,'排列间距')
+      assert.equal(legacy.rows[old].count,2)
+      assert.equal(change(legacy,old).changes.length,4)
+      const stale=structuredClone(report)
+      stale.rows[index].gapAxis='column-gap'
+      assert.throws(()=>change(stale,index),/位置/)
     } finally {await page.close()}
   })
 })
