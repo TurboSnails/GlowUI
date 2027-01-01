@@ -98,6 +98,26 @@ export function auditDesign(text: string, m: Measurement, targets?: AuditTargets
   }
 }
 
+function componentInk(d:DesignSystemState,n:Node) {
+  const component = n.designComponent && d.components.get(n.designComponent)
+  const ink=component ? component.properties.get('textColor') : undefined
+  return ink===undefined ? null : [typeof ink==='object' && ink.type==='color' ? color(ink) : null]
+}
+
+// 组合试色也要遵守已匹配的组件文字色，不能只从待修正行读取备选值。
+export function designInkOptions(text:string) {
+  if (!/^---[ \t]*\r?\n/.test(text.trimStart())) return
+  try {
+    const {designSystem:d,summary}=lint(text.trimStart())
+    if (summary.errors) return
+    const palette=unique([...d.colors.values()].map(color).filter(v=>v!==null))
+    return (node:Node):string[]=>{
+      if (node.designComponent && !d.components.has(node.designComponent)) return []
+      return componentInk(d,node)?.filter(v=>v!==null) ?? palette
+    }
+  } catch { return }
+}
+
 function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets): DesignAudit {
   const total: DesignAudit = { match: 0, review: 0, unknown: 0, rows: [] }
   const groups = new Map<string, Row>()
@@ -146,11 +166,11 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets): D
     if (n.designComponent && !component) record(n,'组件标注',n.designComponent,'规范中未找到对应组件','unknown')
     if (n.designTypography && !role) record(n,'排版标注',n.designTypography,'规范中未找到对应排版','unknown')
     const props = component ? component.properties : undefined
-    const bg = props?.get('backgroundColor'), ink = props?.get('textColor'), radius = props?.get('rounded')
+    const bg = props?.get('backgroundColor'), radius = props?.get('rounded')
     const name = n.designComponent + ' · '
     // 缺失的属性沿用全局值，声明了却无法解析的引用必须保留为未知。
     const bgRule = bg === undefined ? null : [typeof bg === 'object' && bg.type === 'color' ? color(bg) : null]
-    const textRule = ink === undefined ? null : [typeof ink === 'object' && ink.type === 'color' ? color(ink) : null]
+    const textRule = componentInk(d,n)
     const radiusRule = radius === undefined ? null : [typeof radius === 'object' && radius.type === 'dimension' ? length(radius) : null]
     const image = s['background-image'] && s['background-image'] !== 'none'
     const fill = s['background-color']

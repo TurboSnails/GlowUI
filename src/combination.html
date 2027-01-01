@@ -79,6 +79,25 @@
 #mixInk .result strong{color:var(--accent)}
 #mixInk footer{justify-content:flex-end}
 #mixInk footer[hidden]{display:none}
+#mixInk .palette :is(td,th):last-child{background:color-mix(in srgb,var(--ok) 8%,transparent)}
+#mixInk .palette thead th:last-child{color:var(--ok)}
+#mixInk .palette th:first-child{width:26%}
+#mixInk details{margin:8px 0;border:1px solid var(--line);border-radius:6px;font-size:13px}
+#mixInk summary{padding:8px 10px;font-weight:600;cursor:pointer}
+#mixInk summary:hover{background:var(--hover)}
+#mixInk summary:focus-visible{outline:2px solid var(--accent);outline-offset:1px}
+#mixInk details ol{margin:0;padding:0 12px 10px 32px;font-variant-numeric:tabular-nums}
+#mixInk details li+li{margin-top:8px}
+#mix .mix-item.replaced code{text-decoration:line-through}
+#mix .mix-item.replaced label>span:after{content:'已用规范色替代';display:block;color:var(--accent);font-size:13px;font-weight:600}
+#mix .mix-trial{display:flex;gap:6px 12px;align-items:center;flex-wrap:wrap;margin:4px 0}
+#mix .mix-trial button{font-size:13px;padding:4px 10px}
+@media(max-width:570px){
+  #mixInk .palette tr{display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+  #mixInk .palette th:first-child{width:auto;grid-column:1/-1}
+  #mixInk .palette tbody th span,#mixInk .palette tbody th small,#mixInk .palette tbody th div{display:inline-block;margin-right:6px}
+  #mixInk .palette .ink-line>*{white-space:normal}
+}
 @media(max-width:480px){
   #mixInk header,#mixInk footer,#mixInk .result{padding:8px 10px}
   #mixInk section{padding:0 8px 8px}
@@ -149,7 +168,7 @@ async function compareMixInk(page,picks,conflict,choices,preview) {
   })
   const status=el('div',{role:'status',className:'result'},'正在打开原页面…')
   const close=el('button',{autofocus:true,onclick:()=>dlg.close()},'停止并返回')
-  const body=el('tbody',{})
+  const body=el('tbody',{}), measured=[],frames=[]
   const table=el('table',{'aria-label':'按画面比较文字对比度'},
     el('thead',{},el('tr',{},['检查画面',...pair.map(x=>x.name)].map(name=>el('th',{scope:'col'},name)))),body)
   const help=el('p',{className:'note',id:'mixInkHelp'},'保留其他勾选项，按原字号检查主尺寸、布局和阅读记录。每版显示对比度与要求之比最低的一处。')
@@ -167,12 +186,17 @@ async function compareMixInk(page,picks,conflict,choices,preview) {
   function receive(row) {
     if (controller.signal.aborted || !dlg.open) return
     if (row.error && !row.width) throw new Error(row.error)
-    if (row.testing) { status.textContent='正在实测 '+frame(row.testing)+'…';return }
+    if (row.testing) {
+      status.textContent=(row.checkingPalette?'正在复核第 '+row.attempt+' 组规范色（最多 '+row.limit+' 组）':'正在实测 ')+frame(row.testing)+'…'
+      return
+    }
     if (!row.done) {
       const name=el('th',{scope:'row'},el('div',{},row.width+'×'+row.height+(row.screen>1?' 第 '+row.screen+' 屏':'')),
         el('span',{},row.dark?'系统深色':'系统浅色'),row.pageDark===undefined?null:el('span',{},row.pageDark?'页面深色':'页面浅色'),
         row.count?el('small',{},row.count+' 处文字'):null)
       const item=el('tr',{},name,row.error?el('td',{colSpan:2,className:'below'},row.error):[score(row.a),score(row.b)])
+      measured.push(item)
+      frames.push(frame(row))
       if (row.a?.pass && row.b?.pass) {item.className='both-pass';body.append(item)}
       else body.insertBefore(item,body.querySelector('.both-pass'))
       return
@@ -185,6 +209,34 @@ async function compareMixInk(page,picks,conflict,choices,preview) {
       winner>=0?'建议保留'+pair[winner].name+'。只有这版在所有实测画面都达标。':
       row.passA && row.passB?'两版对比度都达标，可按设计偏好选择。':'两版都有未达标的位置，请核对背景和字号。'
     status.replaceChildren('已查 '+row.count+' 个画面。',el('strong',{},verdict))
+    const {proposal,paletteSearch:search}=row
+    if (search?.excluded.length) {
+      table.before(el('details',{},el('summary',{},'为什么排除 '+search.excluded.length+' 个候选色'),
+        el('ol',{},search.excluded.map(({index,value,score:x})=>el('li',{},
+          el('b',{},sw(value),value),' · '+frames[index],
+          el('div',{},(x.related?'关联文字 ':'目标文字 ')+x.text+'，底色 '+x.background+'，实测 '+x.ratio+'，',
+            el('span',{className:'below'},'低于 '+x.minimum+':1')))))))
+    }
+    if (search?.stop) status.append(' '+({
+      limit:'已试 '+search.attempts+' 组，仍有候选色未验证。',
+      exhausted:'未找到符合条件的规范色。',
+      tie:'候选色并列，请自行选择。',
+      unverified:'无法核实候选色，请重新比较。'
+    })[search.stop])
+    if (proposal && row.complete && !row.passA && !row.passB && proposal.rows.length===measured.length && proposal.rows.every(x=>x.pass)) {
+      table.classList.add('palette')
+      table.tHead.rows[0].append(el('th',{scope:'col'},'规范色'))
+      measured.forEach((tr,i)=>tr.append(score(proposal.rows[i])))
+      const rank=search?.attempts>1?'第 '+search.attempts+' 组':''
+      status.replaceChildren('已查 '+row.count+' 个画面。两版都有未达标的位置。',el('strong',{},rank+'规范色全部达标。'))
+      help.append(' 规范色取自项目 DESIGN.md，优先选择与两版色差都小的值。')
+      footer.hidden=false
+      footer.append(changeValue(proposal,sw),el('button',{className:'primary',onclick:()=>{
+        dlg.close()
+        preview(proposal)
+      }},'试用规范色'))
+      return
+    }
     if (winner<0) return
     footer.hidden=false
     footer.append(el('span',{className:'note'},'只更新勾选，不另存。'),
@@ -217,7 +269,7 @@ function pickChanges(runs, current) {
     pic.loading = 'lazy'
     const rows = r.changes.map((c,i) => {
       const name = changeName(c), target=changeValue(c,sw)
-      const box = el('input',{type:'checkbox',onchange:preview,'aria-label':r.name+' 第 '+(i+1)+' 条 '+name+' 改为 '+target.textContent})
+      const box = el('input',{type:'checkbox',onchange:()=>preview(),'aria-label':r.name+' 第 '+(i+1)+' 条 '+name+' 改为 '+target.textContent})
       const row = el('div',{className:'mix-item'},el('label',{},box,el('span',{},
         el('span',{title:c.property},name),el('code',{},sw(c.from),c.from,' → ',target),
         c.reason && el('span',{className:'note'},c.reason))),
@@ -233,13 +285,13 @@ function pickChanges(runs, current) {
     return el('section',{'aria-label':r.name},el('div',{className:'mix-bar'},el('h3',{},r.name,' ',count),all),
       el('button',{className:'mix-pic','aria-label':'放大'+pic.alt,onclick:()=>zoom(pic)},pic),rows.map(x=>x.row))
   }
-  async function preview() {
+  async function preview(proposal) {
     const n = ++seq, picks = []
     let total = 0
     save.disabled = true
     for (const {r,rows,count,all} of choices.values()) {
       const indexes = []
-      rows.forEach(({row,box},i)=>{row.classList.remove('clash');if(box.checked) indexes.push(i)})
+      rows.forEach(({row,box},i)=>{row.classList.remove('clash','replaced');if(box.checked) indexes.push(i)})
       count.textContent = indexes.length+' / '+rows.length
       all.textContent = indexes.length === rows.length ? '清空' : '全选'
       all.setAttribute('aria-label',all.textContent+r.name)
@@ -252,7 +304,7 @@ function pickChanges(runs, current) {
     if (seq !== n || !dlg.open) return
     if (!result) { status.textContent = S.msg; return }
     const {conflict,sizes,readingGroups:groups,differentBases} = result
-    if (conflict) {
+    if (conflict && !proposal) {
       const remove = ({run,index})=>{
         const {r,rows} = choices.get(run), x = rows[index]
         x.row.classList.add('clash')
@@ -269,7 +321,19 @@ function pickChanges(runs, current) {
     }
     const detail = el('div',{className:'note'},'重新检查主画面',sizes.length ? '和另外 '+sizes.length+' 个尺寸' : '')
     detail.title = sizes.join('、')
-    status.replaceChildren(el('b',{},'已选 '+total+' 条改动'),detail)
+    status.replaceChildren(el('b',{},'已选 '+(proposal?total-1:total)+' 条改动'),detail)
+    let undo
+    if (proposal) {
+      if (!conflict || !result.compareInk) { status.textContent='选择已变化，请重新比较。';return }
+      for (const {run,index} of [conflict.a,conflict.b]) choices.get(run).rows[index].row.classList.add('replaced')
+      undo=el('button',{onclick:()=>{
+        choices.get(conflict.a.run).rows[conflict.a.index].box.focus()
+        preview()
+      }},'撤销试用')
+      status.append(el('div',{className:'mix-trial'},el('b',{},'试用规范色'),changeValue(proposal,sw),undo),
+        el('div',{className:'note'},'替代两条冲突的文字色。更改勾选会撤销试用。'))
+      undo.focus()
+    }
     const included=()=>groups.filter(g=>!skipped.has(g.label))
     const edit=el('button',{'aria-haspopup':'dialog',onclick:()=>chooseReadings(groups,choices,skipped,refresh)})
     const hint=el('span',{className:'note'})
@@ -291,10 +355,12 @@ function pickChanges(runs, current) {
       dlg.querySelector('.mix-list').inert = true
       close.disabled = true
       edit.disabled = true
-      const ok = await post('combine',{page:pageIndex,picks,readings:included().map(g=>g.label)})
+      if (undo) undo.disabled=true
+      const ok = await post('combine',{page:pageIndex,picks,ink:proposal?.key,readings:included().map(g=>g.label)})
       if (seq !== n) return
       dlg.querySelector('.mix-list').inert = false
       close.disabled = edit.disabled = false
+      if (undo) undo.disabled=false
       if (ok) dlg.close()
       else {
         const error=el('p',{className:'mix-warning'},S.msg)

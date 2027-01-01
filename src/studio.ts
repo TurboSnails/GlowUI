@@ -299,6 +299,11 @@ export async function studio(id: string, port: number, home?: string): Promise<S
   /** 在哪一版上改的，跳过没有展示的中间版本。 */
   const origin = (all: Run[], r: Run) => { let y = all.find((z) => z.id === r.parent); while (y?.replaced) y = all.find((z) => z.id === y!.parent); return y?.id }
   const runName = (i: number) => `方案 ${LETTERS[i] ?? i + 1}`
+  // 试用只确认比较过的组合。保存时从原记录重新试算，不接受浏览器传来的色值或选择器。
+  const inkPreviews=new Map<string,string>()
+  const mixSpec=()=>existsSync(designFile(p))?designText(p):undefined
+  const inkInput=(x:PageState,picks:unknown)=>sha256(JSON.stringify([x.case,picks,mixSpec()]))
+  const inkKey=(input:string,proposal:unknown)=>sha256(JSON.stringify([input,proposal]))
   const combination = (x: PageState, picks: unknown) =>
     combinationPlan(x.case, visibleRuns(pageRuns(x), x.approved), picks, r => loadReading(r.case, r.id), olderReadings)
   const view = async () => {
@@ -315,7 +320,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         return {
           path: x.path, hints: x.hints.map((h) => message(h, p.agent)), ready: Boolean(x.ready), approved: x.approved ?? null,
           runs: runs.map((r, i) => ({ id: r.id, basis:basis(r), screen:r.screen ?? 1, concept: r.concept, designSha: r.designSha, designAudit: r.designAudit, designRepair: r.designRepair, recent: recent(r), name: runName(i),
-            sources: r.combination?.map(source => {
+            combinationInk:r.combinationInk, sources: r.combination?.map(source => {
               const pos = runs.findIndex(y => y.id === source.run)
               return { name: pos < 0 ? '早期方案' : runName(pos), count: source.indexes.length }
             }),
@@ -400,16 +405,23 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     },
     async compareInk(b) {
       if (busy) throw new Error('正在处理，请稍等')
-      const source=()=>combination(at(b.page),b.picks)
+      const x=at(b.page),input=inkInput(x,b.picks),spec=mixSpec()
+      const source=()=>combination(x,b.picks)
       const {trial,readings}=source()
       if (!trial) throw new Error('请只保留一对文字色冲突后再比较')
       if (!site && !p.url) {site=await openSite();pointTo(p,site.url)}
       return new JsonStream(async(send,disconnected)=>{
         const stopped=()=>closing || !!busy || disconnected()
         try {
-          const result=await compareCombinationInk(at(b.page).case,trial,[...readings.values()],checkedSize,send,stopped)
+          const {proposal,...result}=await compareCombinationInk(x.case,trial,[...readings.values()],checkedSize,send,stopped,spec)
           source() // 再次核对选择和检查记录，过期的结果不能推荐。
-          send(result)
+          if (input!==inkInput(x,b.picks)) throw new Error('方案或检查记录已变化，请重新比较')
+          if (!proposal) return send(result)
+          const key=inkKey(input,proposal)
+          inkPreviews.set(key,input)
+          if (inkPreviews.size>16) inkPreviews.delete(inkPreviews.keys().next().value!)
+          const {value,themes,rows}=proposal
+          send({...result,proposal:{value,themes,rows,key}})
         } catch(e) {
           if (stopped()) return
           const reason=(e as Error).message
@@ -455,17 +467,31 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     combine(b) {
       const x = at(b.page)
       const selected = () => {
-        const { picks, preview, readings } = combination(x, b.picks)
-        if (preview.conflict) throw new Error((preview.conflict.reason ?? '同一处选了不同的值')+'，请先解决冲突')
+        const { picks, preview, readings, trial } = combination(x, b.picks)
+        if (b.ink!==undefined) {
+          if (!trial || typeof b.ink!=='string' || inkPreviews.get(b.ink)!==inkInput(x,b.picks))
+            throw new Error('试用的规范色已过期，请重新比较')
+        } else if (preview.conflict) throw new Error((preview.conflict.reason ?? '同一处选了不同的值')+'，请先解决冲突')
         savedSizes(preview.sizes)
-        return { picks, plan: {sizes:preview.sizes, targets:[], ...selectedReadings(readings,b)} }
+        return { picks, trial, readings, plan: {sizes:preview.sizes, targets:[], ...selectedReadings(readings,b)} }
       }
       selected()
       work('正在组合改动', async () => {
         if (!site) await prepare()
         say('正在组合改动，核对新画面')
-        const { picks, plan } = selected()
-        const r = await mergeStyles(x.case, picks, { stopped })
+        const { picks, plan, trial, readings } = selected()
+        const confirm=async()=>{
+          if (b.ink===undefined || !trial) return
+          const spec=designText(p)
+          say('正在逐屏复核试用的规范色')
+          const {proposal}=await compareCombinationInk(x.case,trial,[...readings.values()],checkedSize,()=>{},stopped,spec)
+          selected()
+          if (!proposal || inkKey(inkInput(x,b.picks),proposal)!==b.ink)
+            throw new Error('页面或规范色已变化，请重新比较')
+          return {choice:proposal,spec,originals:proposal.originals,validate:selected}
+        }
+        const palette=await confirm()
+        const r = await mergeStyles(x.case, picks, { stopped, palette })
         if (r.status === 'failed') throw new Error(r.error?.message ?? '组合失败，请重新选择')
         if (r.status === 'candidate' && (plan.sizes.length || plan.reading)) await recheck(r, plan)
         return { fixed: r.id }

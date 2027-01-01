@@ -1,8 +1,9 @@
 // 两个试算稿必须核对同一批文字，避免只比较冲突行的首个元素。
 import { contrast, minimumContrast, onScreen } from './check.ts'
 import { colorMath } from './color-math.ts'
+import { designInkOptions, eligibleInk, inkBackground } from './design-audit.ts'
 import { hex } from './designmd.ts'
-import type { Measurement, Node } from './measure.ts'
+import type { Measurement, Node, PageTheme } from './measure.ts'
 import type { ResolvedChange } from './patch.ts'
 import type { combinationPlan } from './combination.ts'
 
@@ -24,7 +25,8 @@ function expected(ink:ResolvedChange,m:Measurement,dark:boolean) {
 function score(nodes:Map<string,Node>,targets:Set<string>,ink:ResolvedChange) {
   let worst:{text:string;background:string;minimum:number;ratio:number;related:boolean}|undefined
   for (const selector of targets) {
-    const n=nodes.get(selector)!
+    const n=nodes.get(selector)
+    if (!n) return
     const ratio=contrast(n),minimum=minimumContrast(n)
     const text=hex(n.style.color),background=n.backdrop && hex(n.backdrop)
     if (ratio===null || !text || !background) return
@@ -34,10 +36,12 @@ function score(nodes:Map<string,Node>,targets:Set<string>,ink:ResolvedChange) {
   if (worst) return {...worst,pass:worst.ratio>=worst.minimum,ratio:label(worst.ratio)}
 }
 
-export function compareInks(trial:InkTrial,base:Measurement,a:Measurement,b:Measurement,dark:boolean,original:Measurement) {
+type InkPair={a:{ink:ResolvedChange};b:{ink:ResolvedChange}}
+export function compareInks(trial:InkPair,base:Measurement,a:Measurement,b:Measurement,dark:boolean,original:Measurement,watched=new Set<string>()) {
   const before=visible(base),left=visible(a),right=visible(b)
   const main=new Map(original.nodes.map(n=>[n.selector,n]))
-  const targets=new Set([...trial.a.ink.selectors,...trial.b.ink.selectors])
+  const targets=watched
+  for (const key of [...trial.a.ink.selectors,...trial.b.ink.selectors]) targets.add(key)
   for (const [ink,after,nodes] of [[trial.a.ink,a,left],[trial.b.ink,b,right]] as const) {
     if (base.pageTheme?.source!==after.pageTheme?.source || base.pageTheme?.dark!==after.pageTheme?.dark)
       return {error:'页面主题发生变化'}
@@ -58,4 +62,70 @@ export function compareInks(trial:InkTrial,base:Measurement,a:Measurement,b:Meas
   const first=score(left,targets,trial.a.ink),second=score(right,targets,trial.b.ink)
   if (!first || !second) return {error:'无法确认文字颜色或背景'}
   return {a:first,b:second,count:targets.size}
+}
+
+export type InkChoice=Pick<ResolvedChange,'value'|'themes'>
+export function chosenInk(ink:ResolvedChange,choice:InkChoice):ResolvedChange {
+  return {...ink,value:choice.value,themes:choice.themes,reason:'两版文字色均有未达标画面，改用逐屏实测通过的规范色'}
+}
+
+// 每档必须兼顾两个来源。按较大的色差排序，避免勾选顺序影响结果。
+function closestShared(frames:Map<string,number>[]) {
+  if (!frames.length) return
+  const costs=[...frames[0].keys()].map(value=>({value,
+    cost:Math.max(...frames.map(frame=>frame.get(value) ?? Infinity))}))
+    .filter(x=>Number.isFinite(x.cost)).sort((a,b)=>a.cost-b.cost)
+  if (costs.length>1 && costs[1].cost-costs[0].cost<1e-6) return null
+  return costs[0]?.value
+}
+
+export function paletteTrial(trial:InkTrial,spec?:string) {
+  const a=trial.a.ink,b=trial.b.ink
+  // 范围或主题开关不同，不能代替用户决定应影响哪些文字、何时切换。
+  if (!spec || a.themes?.source!==b.themes?.source || !!a.themes!==!!b.themes ||
+      a.selectors.length!==b.selectors.length || a.selectors.some(s=>!b.selectors.includes(s))) return
+  const options=designInkOptions(spec)
+  if (!options) return
+  const frames:{dark:boolean;source?:PageTheme['source'];costs:Map<string,number>}[]=[]
+  return {
+    add(left:Measurement,right:Measurement,systemDark:boolean) {
+      const source=a.themes?a.themes.source:left.pageTheme?.source
+      const dark=source?!!left.pageTheme?.dark:systemDark
+      const keys=new Set(a.selectors)
+      const nodes=[left,right].flatMap(m=>m.nodes.filter(n=>keys.has(n.selector)))
+      const backgrounds=nodes.map(inkBackground)
+      const costs=new Map<string,number>()
+      frames.push({dark,source,costs})
+      if (nodes.length!==keys.size*2) return
+      const rules=nodes.map(options)
+      const choices=rules[0].filter(v=>rules.every(rule=>rule.includes(v)))
+      const first=expected(a,left,systemDark),second=expected(b,right,systemDark)
+      if (!first || !second) return
+      const eligible=new Map(eligibleInk(first,choices,backgrounds).map(x=>[x.value,x.distance]))
+      for (const {value,distance} of eligibleInk(second,[...eligible.keys()],backgrounds))
+        costs.set(value,Math.max(distance,eligible.get(value)!))
+    },
+    // 只剔除失败画面实际用到的颜色，另一主题仍可沿用它。
+    exclude(index:number,choice:InkChoice) {
+      const frame=frames[index]
+      const value=choice.themes?(frame.dark?choice.themes.dark:choice.themes.light):choice.value
+      if (!frame.costs.delete(value)) throw new Error('候选色与检查画面不符，请重新比较。')
+      return value
+    },
+    choose():InkChoice|undefined|null {
+      if (!frames.length) return
+      if (!a.themes) {
+        const value=closestShared(frames.map(f=>f.costs))
+        if (value) return {value}
+        if (value===null) return null
+      }
+      const source=frames[0].source
+      if (frames.some(f=>f.source!==source)) return
+      const best=(dark:boolean)=>closestShared(frames.filter(f=>f.dark===dark).map(f=>f.costs))
+      const light=best(false),dark=best(true)
+      if (light===null || dark===null) return null
+      if (!light || !dark) return
+      return {value:frames[0].dark?dark:light,themes:{light,dark,...(source?{source}:{})}}
+    }
+  }
 }

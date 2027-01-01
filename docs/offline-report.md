@@ -57,6 +57,18 @@ glowui report demo-orders <运行编号> --changes --images
 - [原字号对比度](reading-contrast.md)有提醒时，报告会单独列出这一项。它与大字、间距共用原图，不会重复嵌入截图。如果通过修改清单[指定了文字色](revising-checks.md#修改原字号下的文字颜色)，复查区还会列出指定色与实测色，即使对比度提醒已经消失。
 - 大字和间距检查单独列出。勾选“附上截图”时，能在两张图中定位的单个元素会提供两个链接，可分别核对[原字号和放大后的取书时段](reading-controls.md)。请注意，不能把它们的截图当成样式改动前后的截图。报告不会用其他尺寸的测量值填补缺失结果。
 
+## 只在另一主题改色时怎么核对
+
+取件码页面的系统偏好是浅色，网站却选了深色。深色文字已符合规范，只有切回网站浅色时才需要把 `#777777` 加深到 `#303030`。因此主画面的两张截图看起来完全一样。
+
+![取件码的改动清单。页面浅色的局部对照里，取件码从灰色变成深灰色。下方的深色主画面显示实测值相同。](offline-theme.png)
+
+1. 在改动清单找到 **变化在页面浅色**。展开后，先看页面浅色的实测值，再看主画面。跟随系统的改色也会标出发生变化的系统配色。
+2. 附图版可以展开 **局部对照**，或点主题标题跳到整屏截图。[手机上按改前、改后依次展示](offline-theme-mobile.png)。两条改动共用同一组截图时，报告只嵌入一份。
+3. 只勾选 **附上截图** 时，另一主题的整屏图放在 **方案生成时** 下方。只勾选 **附上改动清单** 时，可以核对实测值，报告不会读取截图。
+
+这些画面来自同一次出稿，不增加检查项数。新稿记录当时的视口、屏次和配色。旧稿没有记录这些条件时，报告沿用案例设置。若导出所需的另一主题截图或位置记录缺失或被替换，导出会停止并保留上一次报告。请重新出稿后再导出。
+
 ## 看报告
 
 目录按“不通过、无法判断、待确认、未发现问题”排列。点击目录跳到对应检查。点带下划线的元素路径可在截图上标出位置，再点标记返回。键盘可以用 Tab 选路径，用 Enter 查看，再按 Enter 返回。文字消失时，标记会回到同一次检查的原字号截图。屏外元素可能只有路径。横向溢出最多标出三个右缘与页面宽度吻合的元素，需要进一步核对样式和父容器。
@@ -78,4 +90,4 @@ glowui report demo-orders <运行编号> --changes --images
 Bettenburg 等人对缺陷报告的[研究](https://web.eecs.umich.edu/~weimerw/2024-481F/readings/bugreport.pdf)说明开发者重视复现步骤。[W3C 评估报告模板](https://www.w3.org/WAI/test-evaluate/report-template/)建议交代评估范围，并在需要时保留页面样例。这里把重现条件、命令和对应截图放在同一项里，便于接手的人区分已验证和仍待确认的内容。
 
 
-局部对照参考了[比较可视化研究](https://graphics.cs.wisc.edu/Papers/2011/GAWJHR11/)中的并列展示方式。报告用 [SVG 的 use 元素](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Element/use)复用同一份截图，通过 [viewBox](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/viewBox)框出相同范围。问题位置通过 [CSS :target](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Selectors/:target)高亮。三项交互在断网、关闭 JavaScript 的 Chrome 中都可使用。
+清单用文字标出发生变化的主题，参考 [W3C 对颜色信息的说明](https://www.w3.org/WAI/WCAG22/Understanding/use-of-color.html)。局部对照参考了[比较可视化研究](https://graphics.cs.wisc.edu/Papers/2011/GAWJHR11/)中的并列展示方式。报告用 [SVG 的 use 元素](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Element/use)复用同一份截图，通过 [viewBox](https://developer.mozilla.org/en-US/docs/Web/SVG/Reference/Attribute/viewBox)框出相同范围。问题位置通过 [CSS :target](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/Selectors/:target)高亮。三项交互在断网、关闭 JavaScript 的 Chrome 中都可使用。

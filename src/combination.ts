@@ -72,7 +72,8 @@ export function combinationPlan(caseId: string, runs: Run[], input: unknown, rea
     history: (r: Run) => ReadingReport[] = () => []) {
   if (!Array.isArray(input) || !input.length || input.length > runs.length) throw new Error('请选择要保留的改动')
   const available = new Map(runs.filter(r => r.case === caseId && r.status === 'candidate' && !r.replaced).map(r => [r.id, r]))
-  const sizes = new Set<string>(), bases = new Set<string>()
+  const sizes = new Set<string>(), bases = new Map<number,string>()
+  let differentBases=false
   const groups = new Map<string, { setting: Setting; checkedAt: number; sources: ({run:string} & ReturnType<typeof signals>)[] }>()
   const entries:(Entry & {change:ResolvedChange})[]=[]
   const selected:Run[]=[]
@@ -87,7 +88,11 @@ export function combinationPlan(caseId: string, runs: Run[], input: unknown, rea
     if (!Array.isArray(indexes) || !indexes.length || indexes.length > r.changes.length ||
         indexes.some(i => !Number.isInteger(i) || !r.changes[i]) || new Set(indexes).size !== indexes.length)
       throw new Error('请选择清单中不同的改动')
-    if (r.baselineSha) bases.add(r.baselineSha)
+    if (r.baselineSha) {
+      const screen=r.screen ?? 1
+      if (bases.has(screen) && bases.get(screen)!==r.baselineSha) differentBases=true
+      bases.set(screen,r.baselineSha)
+    }
     for (const f of r.fit ?? []) sizes.add(f.size)
     for (const entry of report ? [report, ...older] : []) {
       const {width, height, dark, screen, checkedAt} = entry, label = readingLabel(entry)
@@ -105,7 +110,7 @@ export function combinationPlan(caseId: string, runs: Run[], input: unknown, rea
   const readings = new Map(ordered.map(([label,g]) => [label,g.setting]))
   const readingGroups = ordered.map(([label,g]) => ({label, sources:g.sources})).reverse()
   const trial=conflict && inkChoices(entries,conflict)
-  return { picks, readings, trial:trial && {...trial,selected}, preview: { conflict, ...(trial?{compareInk:true}:{}), sizes:[...sizes], settings:[...readings.keys()], readingGroups, differentBases:bases.size > 1 } }
+  return { picks, readings, trial:trial && {...trial,selected}, preview: { conflict, ...(trial?{compareInk:true}:{}), sizes:[...sizes], settings:[...readings.keys()], readingGroups, differentBases } }
 }
 
 // 两边仅撤下一条冲突选择。若还有别的冲突，无法确定余下样式，不能按顺序覆盖后试算。

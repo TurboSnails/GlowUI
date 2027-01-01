@@ -585,7 +585,7 @@ function side() {
       else {
         const bad = r.status === 'rejected', ok = p.approved === r.id
         out.push(el('section', {}, el('h2', {}, `${r.name}${ok ? '，已通过' : bad ? '，没通过检查' : ''}`),
-          r.sources && el('p', { className:'note' }, '选自' + r.sources.map(s => s.name + ' 的 ' + s.count + ' 条改动').join('、')),
+          r.sources && el('p', { className:'note' }, (r.combinationInk?'试算来源为':'选自') + r.sources.map(s => s.name + ' 的 ' + s.count + ' 条改动').join('、')+(r.combinationInk?'。两条冲突的文字色已合并为实测通过的规范色。':'')),
           recheckedBox(btn, r),
           designAuditPanel(r, () => shotUrl('after',r.id), {
             repair:picks => post('repairDesign',{page:S.page,run:r.id,picks}),

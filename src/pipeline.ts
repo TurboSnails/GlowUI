@@ -28,7 +28,7 @@ import { linkFindings, noteVariableLinks } from './link-comparison.ts'
 import { fieldFindings } from './form-comparison.ts'
 import { noteVariableSubmissions } from './form-submission.ts'
 import { markScroller, measure, measurePage, screens, scrollPage, type ComparedPage, type Measurement, type ReadingMeasurement } from './measure.ts'
-import { compareInks, type InkTrial } from './combination-contrast.ts'
+import { chosenInk, compareInks, paletteTrial, type InkChoice, type InkTrial } from './combination-contrast.ts'
 import { combinationConflict } from './combination.ts'
 import { changeTarget, DIRECTIONS, groupNodes, mergeChanges, parseChanges, parseUnmet, resolveChanges, toCss, currentValue, type Direction, type ResolvedChange } from './patch.ts'
 import { readingPreviewRisks, watchedColors, type Recheck } from './recheck.ts'
@@ -531,7 +531,7 @@ async function simulateTheme(b:Browser,c:Case,main:Shot,html:string|undefined,ch
 }
 // 同一页面依次打上两份交付 CSS，每次移除后都核对原图。只在内存中保留当前尺寸的测量。
 export async function compareCombinationInk(caseId:string,trial:InkTrial,readings:{width:number;height:number;screen:number;dark:boolean}[],
-  checkedSize:(key:string)=>Size|undefined,send:(row:unknown)=>void,stopped:()=>boolean) {
+  checkedSize:(key:string)=>Size|undefined,send:(row:unknown)=>void,stopped:()=>boolean,spec?:string) {
   const original=loadCase(caseId)
   const frames=new Map<string,Case>()
   const system=[trial.a.ink,trial.b.ink].some(c=>!c.themes?.source)
@@ -551,61 +551,110 @@ export async function compareCombinationInk(caseId:string,trial:InkTrial,reading
   }
   for (const r of readings) add(r,r.screen,r.dark)
   const ensure=()=>{if (stopped()) throw new Error('已停止')}
+  const palette=paletteTrial(trial,spec)
+  const evidence:{hash:string;watched:Set<string>}[]=[]
+  type Score=NonNullable<ReturnType<typeof compareInks>['a']>
+  const excluded:{index:number;value:string;score:Score}[]=[]
+  let attempts=0,stop:'tie'|'limit'|'exhausted'|'unverified'|undefined
+  const originals:Record<number,string>={}
+  let proposal:(InkChoice & {rows:Score[];capture:string;originals:Record<number,string>})|undefined
   let complete=true,passA=true,passB=true,count=0
   const needsPage=[trial.a.ink,trial.b.ink].some(c=>c.themes?.source)
   await withBrowser(async browser=>{
     let main:Measurement|undefined
-    for (const c of frames.values()) {
-      ensure()
-      const {width,height}=c.viewport, screen=c.screen!, dark=c.colorScheme==='dark'
-      const info={width,height,screen,dark}
-      send({testing:info})
-      const {page}=await open(browser,c)
-      try {
-        const read=async()=> (await measureAt(page,undefined,{reading:'preview'})).m
-        const shot=()=>page.screenshot({animations:'disabled'})
-        const start={m:await read(),png:await shot()}
-        main ??= start.m
-        if (width===original.viewport.width && height===original.viewport.height && dark===(original.colorScheme==='dark')) {
-          const hash=sha256(start.png)
-          if (trial.selected.some(r=>(r.screen ?? original.screen ?? 1)===screen && r.baselineSha && r.baselineSha!==hash))
-            throw new Error('原页面已变化，请在当前页面重新出稿后比较。')
-        }
-        const compare=async(base:ThemeFrame,verify?:(m:Measurement)=>void)=>{
-          const apply=async(changes:ResolvedChange[])=>{
-            ensure()
-            const style=await page.addStyleTag({content:toCss(changes)})
-            await calm(page)
-            const m=await read()
-            verify?.(m)
-            await style.evaluate(el=>(el as Element).remove())
-            await calm(page)
-            if (!base.png.equals(await shot())) throw new Error('还原后画面不同，请在页面稳定后重试。')
-            return m
+    const walk=async(candidate?:InkTrial['a'])=>{
+      const rows:Score[]=[]
+      let failed=false
+      for (const c of frames.values()) {
+        ensure()
+        const {width,height}=c.viewport, screen=c.screen!, dark=c.colorScheme==='dark'
+        const info={width,height,screen,dark}
+        send({testing:info,...(candidate?{checkingPalette:true,attempt:attempts,limit:trialLimit}:{})})
+        const {page}=await open(browser,c)
+        try {
+          const read=async()=> (await measureAt(page,undefined,{reading:'preview'})).m
+          const shot=()=>page.screenshot({animations:'disabled'})
+          const start={m:await read(),png:await shot()}
+          main ??= start.m
+          if (width===original.viewport.width && height===original.viewport.height && dark===(original.colorScheme==='dark')) {
+            const hash=sha256(start.png)
+            originals[screen]=hash
+            if (trial.selected.some(r=>(r.screen ?? original.screen ?? 1)===screen && r.baselineSha && r.baselineSha!==hash))
+              throw new Error('原页面已变化，请在当前页面重新出稿后比较。')
           }
-          const a=await apply(trial.a.changes),b=await apply(trial.b.changes)
-          verify?.(await read())
-          const row=compareInks(trial,base.m,a,b,dark,main!)
-          if (!row.a || !row.b) complete=false
-          else { passA &&= row.a.pass; passB &&= row.b.pass }
-          count++
-          send({...info,pageDark:base.m.pageTheme?.dark,...row})
-        }
-        await compare(start)
-        if (start.m.pageTheme) {
-          ensure()
-          const verify=await switchPageTheme(page,start,await read(),c.source.kind==='url')
-          const other={m:await read(),png:await shot()}
-          verify(other.m)
-          requireThemeChange(!start.png.equals(other.png))
-          await compare(other,verify)
-        } else if (needsPage) complete=false
-      } finally {await page.context().close()}
+          const compare=async(base:ThemeFrame,verify?:(m:Measurement)=>void)=>{
+            const apply=async(changes:ResolvedChange[])=>{
+              ensure()
+              const style=await page.addStyleTag({content:toCss(changes)})
+              await calm(page)
+              const m=await read()
+              verify?.(m)
+              await style.evaluate(el=>(el as Element).remove())
+              await calm(page)
+              if (!base.png.equals(await shot())) throw new Error('还原后画面不同，请在页面稳定后重试。')
+              return m
+            }
+            const fingerprint=()=>sha256(JSON.stringify([info,base.m.pageTheme,sha256(base.png)]))
+            if (candidate) {
+              const saved=evidence[rows.length]
+              if (!saved || saved.hash!==fingerprint()) throw new Error('原页面已变化，请重新比较。')
+              const actual=await apply(candidate.changes)
+              verify?.(await read())
+              const {a:score}=compareInks({a:candidate,b:candidate},base.m,actual,actual,dark,main!,new Set(saved.watched))
+              if (!score?.pass) {
+                failed=true
+                if (score) excluded.push({index:rows.length,value:palette!.exclude(rows.length,candidate.ink),score})
+                else stop='unverified'
+              } else rows.push(score)
+              return
+            }
+            const a=await apply(trial.a.changes),b=await apply(trial.b.changes)
+            verify?.(await read())
+            const watched=new Set<string>()
+            const row=compareInks(trial,base.m,a,b,dark,main!,watched)
+            if (palette && row.a && row.b) {
+              palette.add(a,b,dark)
+              evidence.push({hash:fingerprint(),watched})
+            }
+            if (!row.a || !row.b) complete=false
+            else { passA &&= row.a.pass; passB &&= row.b.pass }
+            count++
+            send({...info,pageDark:base.m.pageTheme?.dark,...row})
+          }
+          await compare(start)
+          if (failed) return
+          if (start.m.pageTheme) {
+            ensure()
+            const verify=await switchPageTheme(page,start,await read(),c.source.kind==='url')
+            const other={m:await read(),png:await shot()}
+            verify(other.m)
+            requireThemeChange(!start.png.equals(other.png))
+            await compare(other,verify)
+            if (failed) return
+          } else if (needsPage) complete=false
+        } finally {await page.context().close()}
+      }
+      return rows
+    }
+    await walk()
+    while (complete && !passA && !passB && palette && !proposal && !stop) {
+      ensure()
+      const choice=palette.choose()
+      if (!choice) {stop=choice===null?'tie':'exhausted';break}
+      if (attempts===trialLimit) {stop='limit';break}
+      attempts++
+      const ink=chosenInk(trial.a.ink,choice)
+      const changes=trial.a.changes.map(c=>c===trial.a.ink?ink:c)
+      // 估算只决定拿哪一档试。重新打开相同画面，复测继承文字色和 currentColor 背景。
+      const rows=await walk({ink,changes})
+      if (complete && rows?.length===count) proposal={...choice,rows,originals,capture:sha256(JSON.stringify([evidence.map(e=>e.hash),excluded]))}
+      else if (!complete || excluded.length!==attempts) stop='unverified'
     }
   })
   ensure()
   if (!count) throw new Error('没有可比较的画面')
-  return {done:true,count,complete,passA:complete && passA,passB:complete && passB,
+  return {done:true,count,complete,passA:complete && passA,passB:complete && passB,proposal,
+    paletteSearch:attempts || stop?{attempts,excluded,stop}:undefined,
     recommend:complete && passA!==passB ? (passA?'a':'b'):undefined}
 }
 
@@ -666,7 +715,8 @@ async function confirmThemeChanges(b:Browser,c:Case,base:Shot,next:Shot,changes:
         next.proofs??=[]
         const findings=check(before.m,after.m,{...DEFAULT_CHECK,...c.check})
         if (base.lockedSelectors.length) findings.push(...guard(before.m,after.m,n=>base.lockedSelectors.includes(n.selector),'locked-changed'))
-        next.proofs.push({mode,dark,before,after,selectors,findings})
+        const capture={width:before.m.width,height:before.m.height,screen:c.screen ?? 1,systemDark:next.dark}
+        next.proofs.push({mode,dark,before,after,selectors,findings,capture})
       }
     } finally {await page.context().close()}
   }
@@ -1128,19 +1178,26 @@ export async function repairDesign(parent: Run, spec: string, input: unknown, st
 }
 
 /** 从多个候选里挑选改动合成新版本。不混入原候选的评分。 */
-export async function merge(caseId: string, picks: { run: string; indexes?: number[] }[], project?: { stopped: () => boolean }): Promise<Run> {
-  const c0 = loadCase(caseId), screens = new Set<number>(), bases = new Set<string>()
+export async function merge(caseId: string, picks: { run: string; indexes?: number[] }[], project?: { stopped: () => boolean; palette?: {choice:InkChoice;spec:string;originals:Record<number,string>;validate:()=>void} }): Promise<Run> {
+  const c0 = loadCase(caseId), bases = new Map<number,Set<string>>()
   const groups: ResolvedChange[][] = picks.map((p) => {
     const { changes, screen, baselineSha } = loadRun(caseId, p.run)
-    if (baselineSha) bases.add(baselineSha)
-    screens.add(screen ?? c0.screen ?? 1)
+    const at=screen ?? c0.screen ?? 1
+    if (!bases.has(at)) bases.set(at,new Set())
+    if (baselineSha) bases.get(at)!.add(baselineSha)
     if (!changes.length) throw new Error(`${p.run} 没有属性补丁，不能合并`)
     return p.indexes ? p.indexes.map((i) => { if (!changes[i]) throw new Error(`${p.run} 没有第 ${i} 条改动`); return changes[i]! }) : changes
   })
   // 单页、盲评和命令行也不能把另一主题的选择静默覆盖。普通补丁沿用原有合并顺序。
   const entries=groups.flatMap((group,run)=>group.map((change,index)=>({run,index,change})))
   const conflict=combinationConflict(entries,!project)
-  if (conflict) {
+  const palette=project?.palette
+  if (palette) {
+    if (!conflict) throw new Error('颜色选择已变化，请重新比较')
+    const {a,b}=conflict
+    groups[a.run][a.index]=chosenInk(groups[a.run][a.index],palette.choice)
+    groups[b.run].splice(b.index,1)
+  } else if (conflict) {
     const target=({run,index}:typeof conflict.a)=>changeTarget(groups[run]![index]!)
     throw new Error((conflict.reason ?? '同一处选了不同的值')+'。请在 '+target(conflict.a)+' 和 '+target(conflict.b)+' 中保留一条。')
   }
@@ -1152,17 +1209,32 @@ export async function merge(caseId: string, picks: { run: string; indexes?: numb
   if (project) run.combination = picks.map(({run, indexes}, i) => ({run, indexes:indexes ?? groups[i]!.map((_, j) => j)}))
   return stably(run, async (b) => {
     // 来自不同屏的改动，每一屏都要核对；截图用第一屏。
-    const [first, ...rest] = [...screens].sort((x, y) => x - y), notes: Finding[] = []
-    const shoot = async (screen: number) => { const c: Case = { ...c0, screen }, base = await renderBase(b, c); return { c, base, next: await render(b, c, { changes, audit: true, ref: base }) } }
+    const [first, ...rest] = [...bases.keys()].sort((x, y) => x - y), notes: Finding[] = []
+    const shoot = async (screen: number) => {
+      const c: Case = { ...c0, screen }, base = await renderBase(b, c)
+      if (project) {
+        const hash=sha256(base.png)
+        if (palette && palette.originals[screen]!==hash) throw new Error('原页面已变化，请重新比较文字色')
+        if ([...bases.get(screen)!].some(sha=>sha!==hash)) notes.push({
+          rule:'baseline-changed',level:'warn',message:`第 ${screen} 屏：当前页面和原方案的改前画面不同，请对照截图确认改动的位置。`
+        })
+      }
+      return { c, base, next: await render(b, c, { changes, audit: true, ref: base }) }
+    }
     const { c, base, next } = await shoot(first!)
     for (const n of rest) { const r = await shoot(n); notes.push(...verify(r.c, r.base, r.next).map(f => ({ rule: f.rule, level: f.level, message: `第 ${n} 屏：${findingText(f)}` }))) }
     if (first! > 1) run.screen = first
     if (project?.stopped()) throw new Error('已停止')
     run.baselineSha = sha256(base.png)
-    if (project && [...bases].some(sha => sha !== run.baselineSha)) notes.push({
-      rule: 'baseline-changed', level: 'warn', message: '当前页面和原方案的改前画面不同，请对照截图确认改动的位置。'
-    })
-    finish(run, base, next, [...await pruneChecked(b,c,base,run,next), ...verify(c, base, next), ...notes])
+    const removed=await pruneChecked(b,c,base,run,next)
+    if (palette) {
+      if (project.stopped()) throw new Error('已停止')
+      palette.validate()
+      if (removed.length || notes.some(n=>n.rule==='baseline-changed'))
+        throw new Error('页面或勾选的改动已变化，请重新比较文字色')
+      run.combinationInk=true
+    }
+    finish(run, base, next, [...removed, ...verify(c, base, next), ...notes],palette?.spec)
     saveRun(run)
     return run
   })

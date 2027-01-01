@@ -68,6 +68,11 @@ figure a:target{display:block;outline:3px solid #d52a00;outline-offset:1px;box-s
 .ledger summary:hover,.change-card[open]>summary{background:var(--wash)}
 .ledger summary:focus-visible,.ledger input:focus-visible{outline:3px solid var(--accent);outline-offset:2px}
 .change-card>summary>span{display:block;color:var(--muted);font-size:.93rem;margin:4px 0 0 1.3rem}
+.theme-note{display:inline-block;font-size:.9rem;margin-left:6px}
+.theme-shots{margin-top:24px;border-top:1px solid var(--rule)}
+.theme-shots:target{outline:2px solid var(--accent);outline-offset:4px}
+.theme-shots h3{margin:16px 0 4px}
+.theme-shots p{margin:4px 0}
 .sample{margin:16px 6px 20px}
 .sample>a{font-weight:600;margin-right:10px}
 .sample small,.sample strong{margin-right:6px}

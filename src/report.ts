@@ -2,15 +2,17 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { reportHead, reportMedia, saveHtml } from './report-media.ts'
 import { join } from 'node:path'
+import { themeFiles, themeName } from './theme-proof.ts'
 import { mainPositions, type ChangePosition } from './positions.ts'
 import { changeList, escape, type Evidence } from './report-changes.ts'
 import { recheckResult } from './recheck.ts'
 import { locationLabels, type Finding } from './check.ts'
 import { comparisonExamples, comparisonText, type FitComparison } from './fit-comparison.ts'
 import { readingDir, readingHistory, readingModes, type ReadingReport } from './reading.ts'
-import { fitDir, runDir, savedFit, storedPath, type Case, type Run } from './store.ts'
+import { fitDir, runDir, savedFit, storedPath, type Case, type Run, type ThemeRecord } from './store.ts'
 
 type Section = {
+  primary?: boolean
   designAudit?: Run['designAudit']
   fitKey?: string
   title: string
@@ -36,7 +38,9 @@ function sections(c: Case, run: Run | undefined, project: boolean, changes: bool
     if (run.status === 'failed') throw new Error('请选择有结果的方案')
     const dir = runDir(c.id, run.id)
     const key = keyFor(c.viewport.width, c.viewport.height, c.colorScheme === 'dark')
-    list.push({ title: '方案生成时', size: sizeLabel(key, run.screen ?? c.screen ?? 1), date: run.createdAt, findings: run.findings, designAudit:run.designAudit,
+    const theme = run.themeProof?.find(p=>p.mode==='page') ?? run.themeProof?.[0]
+    const size = theme ? themeSize(c,run,theme,true) : sizeLabel(key,run.screen ?? c.screen ?? 1)
+    list.push({ primary:true, title: '方案生成时', size, date: run.createdAt, findings: run.findings, designAudit:run.designAudit,
       comparison: changes ? {main:true,...mainPositions(run,images)} : undefined,
       rejected: run.status === 'rejected', shot: join(dir, 'after.png'), before: run.kind === 'design' ? undefined : join(dir, 'before.png') })
   }
@@ -88,9 +92,44 @@ function rank(s: Section) {
 }
 const dateLabel = (date?: number | string) => date ? new Date(date).toLocaleString('zh-CN', { hour12: false, timeZone: 'UTC' }) + ' UTC' : '时间未记录'
 
+function themeSize(c:Case,run:Run,item:ThemeRecord,main=false) {
+  const {width,height,screen,systemDark}=item.capture ?? {
+    ...c.viewport,screen:run.screen ?? c.screen ?? 1,systemDark:c.colorScheme==='dark'
+  }
+  const name=themeName({mode:item.mode,dark:main?!item.dark:item.dark})
+  const system=item.mode==='page' ? (systemDark?' · 系统深色':' · 系统浅色') : ''
+  return `${name}${system} · ${width}×${height} · 第 ${screen} 屏`
+}
+
+// 同一次出稿的补充画面不单独计作检查。每组图只嵌入一次，只给对应的改动追加实测值。
+function themeViews(c:Case,run:Run,media:ReturnType<typeof reportMedia>,images:boolean,changes:boolean) {
+  const evidence:Evidence[]=[]
+  if (!images && !changes) return {evidence,html:''}
+  const html=(run.themeProof ?? []).map(item=>{
+    const files=themeFiles(run,item),name=themeName(item),section='theme-'+item.mode
+    const title=themeSize(c,run,item)
+    const picture=(side:'before'|'after')=>{
+      if (!images) return
+      const pic=item[side] && media.image(files[side],item[side])
+      if (!pic) throw new Error('主题截图或位置已变化，请重新检查')
+      return pic
+    }
+    const before=picture('before'),after=picture('after')
+    if (changes) evidence.push({main:false,title,section,before,after,rows:files.positions(),theme:{name,indexes:item.indexes}})
+    const method=item.mode==='page'?'模拟页面主题开关，系统配色保持不变':'切换浏览器的系统配色偏好'
+    return `<div class="theme-shots" id="${section}" tabindex="-1">
+      <div class="bar"><h3>${escape(title)}</h3>${changes?'<a href="#changes">改动清单 ↑</a>':''}</div>
+      <p>${method}。主画面中保持原色的文字在这里发生了变化。</p>
+      ${images?`<div class="shots">${media.figure(before,name+'改前',changes)}${media.figure(after,name+'改后',changes)}</div>`:''}
+    </div>`
+  }).join('')
+  return {evidence,html}
+}
+
 /** 同一张原字号截图只嵌入一次。用页内链接和 :target 标位置，离线阅读无需运行脚本。 */
 function render(c: Case, run: Run | undefined, { list, review }: ReturnType<typeof sections>, images: boolean) {
-  const {image,figure,position}=reportMedia(images)
+  const media=reportMedia(images)
+  const {image,figure,position}=media
   const changed = (s: Section) => Boolean(s.delta?.added.count || s.delta?.absent.count || s.delta?.overflow)
   list.sort((a,b) => rank(a) - rank(b) || Number(changed(b)) - Number(changed(a)))
   const rows = list.map((s, i) => {
@@ -127,12 +166,13 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
       ${audit.note ? `<p>${escape(audit.note)}</p>` : ''}${deviations ? `<ol>${deviations}</ol>` : ''}</details>` : ''
     return { s, i, shot, before, reading, entries, auditDetails, auditLabel }
   })
-  // 目录按检查结论排序，改动清单固定先看主画面，再按宽度对照。
+  // 目录按检查结论排序。改动清单先给出仅在另一主题下生效的证据，再列主画面和各宽度。
   const evidence: Evidence[] = rows.flatMap(({s,i,shot,before})=>s.comparison ? [{
-    ...s.comparison, title:(s.comparison.main?'主画面 · ':'')+s.size, section:i, before, after:shot,
+    ...s.comparison, title:(s.comparison.main?'主画面 · ':'')+s.size, section:'check-'+i, before, after:shot,
     warning:rank(s)<2 ? verdicts[rank(s)] : undefined,
   }] : []).sort((a,b)=>Number(b.main)-Number(a.main) || a.title.localeCompare(b.title,'zh',{numeric:true}))
-  const ledger = run && evidence.length ? changeList(run,evidence,images) : ''
+  const themes=run ? themeViews(c,run,media,images,evidence.length>0) : {evidence:[],html:''}
+  const ledger = run && evidence.length ? changeList(run,[...themes.evidence,...evidence],images) : ''
   const content = rows.map(({ s, i, shot, before, reading, entries, auditDetails }) => {
     const status = rank(s)
     const delta = s.delta, examples = delta ? comparisonExamples(delta) : []
@@ -147,6 +187,7 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
       ${entries ? `<ol>${entries}</ol>` : !auditDetails ? `<p>${verdicts[status]}</p>` : ''}
       ${auditDetails}
       ${images ? `<div class="shots">${s.before ? figure(before, reading ? '原字号' : delta ? '对照' : '改前', !!s.comparison) : ''}${figure(shot, s.title==='原字号对比度' ? '原字号' : reading ? s.title : delta ? '本次' : run ? '方案' : '原页面', !!s.comparison)}</div>` : ''}
+      ${s.primary ? themes.html : ''}
     </section>`
   }).join('')
   const title = escape(c.title), count = list.filter(s => rank(s) < 3).length

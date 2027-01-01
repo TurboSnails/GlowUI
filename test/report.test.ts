@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
@@ -239,4 +239,41 @@ test('命令行组合两个独立选项，旧稿仅框改后，四种版本各�
   }
   assert.equal(files.size,4)
   assert.notEqual(cli('--changes').status,0)
+})
+
+test('系统深色两条改色共用一对截图，按勾选项分别验证位置和图片，缺失或被替换时保留上次报告',async()=>{
+  const {sha256}=await import('../src/store.ts')
+  const r=withChanges(),dir=runDir(r.case,r.id)
+  const ink={...r.changes[0]!,property:'color',from:'#303030',value:'#303030',themes:{light:'#303030',dark:'#EDEDED'}}
+  r.changes=[ink,{...ink,label:'另一条',selectors:['#private-3']}]
+  const pair={order:0,from:'#828282',value:'#EDEDED',before:location.box,after:location.box}
+  const rows=JSON.stringify([[pair],[{...pair,from:'#898989'}]])
+  const file=(s:string)=>join(dir,'theme-system-'+s)
+  writeFileSync(file('positions.json'),rows)
+  r.themeProof=[{mode:'system',dark:true,indexes:[0,1],positions:sha256(rows),before:sha256(png),after:sha256(png)}]
+  const report=(images:boolean,changes:boolean)=>readFileSync(saveReport(c,r,images,{changes}),'utf8')
+  symlinkSync(join(home,'private.png'),file('before.png'))
+  const text=report(false,true)
+  assert.equal(text.match(/变化在系统深色/g)?.length,2)
+  assert.match(text,/#828282/)
+  assert.match(text,/#898989/)
+  assert.doesNotMatch(text,/<svg|<image|<img|#private|rationale|data:image/)
+  assert.throws(()=>report(true,true),/指向了别处|主题截图/)
+  unlinkSync(file('before.png'))
+  for(const side of ['before.png','after.png']) writeFileSync(file(side),png)
+  const full=report(true,true)
+  assert.equal(full.match(/data:image\/png;base64,/g)?.length,2)
+  assert.equal(full.match(/<use href=/g)?.length,4)
+  writeFileSync(file('positions.json'),'[]')
+  assert.throws(()=>report(false,true),/主题截图或位置已变化/)
+  const onlyImages=report(true,false)
+  assert.equal(onlyImages.match(/data:image\/png;base64,/g)?.length,2)
+  assert.doesNotMatch(onlyImages,/#828282|#898989|购买|另一条|id="changes"/)
+  writeFileSync(file('positions.json'),rows)
+  writeFileSync(file('after.png'),PNG.sync.write(new PNG({width:1,height:1})))
+  assert.throws(()=>report(true,true),/主题截图或位置已变化/)
+  assert.equal(readFileSync(join(dir,'checks-changes-images.html'),'utf8'),full)
+  unlinkSync(file('before.png'))
+  assert.throws(()=>report(true,false),/主题截图或位置已变化/)
+  assert.doesNotMatch(report(false,false),/购买|#828282|<image|<svg/)
 })

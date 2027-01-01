@@ -8,7 +8,8 @@ import type { Run } from './store.ts'
 export const escape = (value: unknown) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
 type Picture = { id: string; ratio: number }
 export type Evidence = {
-  main: boolean; title: string; section: number; warning?: string
+  main: boolean; title: string; section: string; warning?: string
+  theme?: {name:string; indexes:number[]}
   before?: Picture; after?: Picture
   old?: boolean; rows?: ChangePosition[][]
 }
@@ -51,11 +52,13 @@ function measurement(e: Evidence, p: ChangePosition, id:string, images:boolean) 
 
 export function changeList(run:Run, evidence:Evidence[], images:boolean) {
   const cards = run.changes.map((c,i) => {
-    const measurements = evidence.map(e => {
+    const samples = evidence.filter(e=>!e.theme || e.theme.indexes.includes(i))
+    const alternate = samples.find(e=>e.theme)?.theme
+    const measurements = samples.map(e => {
       const saved = e.rows?.[i], pairs = checkedPositions(run,i,saved)
       const missing = !saved || e.old && !pairs.length ? '没有位置记录' : '这屏没有可标出的位置'
       return `<div class="sample">
-        <a href="#check-${e.section}">${escape(e.title)}</a>
+        <a href="#${e.section}">${escape(e.title)}</a>
         ${e.warning ? `<strong class="v1">${e.warning}</strong>` : ''}
         ${pairs.length ? `<small>可见 ${pairs.length} / ${c.selectors.length} 处</small>` : `<small>${missing}</small>`}
         ${pairs.map(p=>measurement(e,p,`hide-${i}-${e.section}-${p.order}`,images)).join('')}
@@ -63,7 +66,8 @@ export function changeList(run:Run, evidence:Evidence[], images:boolean) {
     }).join('')
     return `<li><details class="change-card">
       <summary><strong>${escape(c.label)}</strong> <code>${escape(c.property)}</code>
-      <span>建议值　${show(c.from)} → ${show(changeTarget(c))}</span></summary>
+      ${alternate ? `<b class="theme-note">变化在${escape(alternate.name)}</b>` : ''}
+      <span>建议值　${alternate ? '' : show(c.from)+' → '}${show(changeTarget(c))}</span></summary>
       ${c.strong ? '<p>页面有优先级更高的样式，落地时请核对原规则。</p>' : ''}
       ${measurements}</details></li>`
   }).join('')

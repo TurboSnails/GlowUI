@@ -488,3 +488,232 @@ test('系统配色比较会复核 currentColor 影响的标签，无法测量、
     assert.equal(summary.recommend,undefined)
   }
 })
+
+const paletteSpec='---\nname: Pickup\ncolors:\n  receipt: "#303030"\n  night: "#9F9F9F"\n  paler: "#A0A0A0"\n  alternate: "#9A9A9A"\n---\n# Pickup'
+
+for (const badge of [false,true]) test(badge?'关联标签对比度差一点达标，排除首选色后逐屏复测下一档，支持查看排除证据和另存':
+  '两版都不够清晰时逐屏实测第三种规范色，保留字号，过期建议无法另存',{timeout:120000},async t=>{
+  const site=createServer((_,res)=>{
+    res.setHeader('Content-Type','text/html; charset=utf-8')
+    res.end(`<!doctype html><html lang="zh" data-theme="light"><title>快递站</title>
+      <style>body{font:16px/1.5 system-ui;color:#222;background:white}
+      p{font-size:25px;color:#444}
+      [data-theme=dark] body{background:#121212;color:white}
+      [data-theme=dark] p{color:#eee}
+      span{background:currentColor}em{color:white;font:16px system-ui}
+      [data-theme=dark] em{color:#111}
+      @media(max-width:400px){[data-theme=dark] body{background:#343434}[data-theme=dark] em{color:#373737}}
+      </style><main>自提服务<p id="pickup">取件码 102458${badge?' <span><em>尚未取件</em></span>':''}</p></main></html>`)
+  })
+  await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const url='http://127.0.0.1:'+(site.address() as {port:number}).port
+  const p=P.createProject(url,{agent:'claude',viewport:{width:640,height:480,scale:1},want:'改善取件码',pages:['/order']})
+  const x=p.pages[0]!
+  p.settled=true; x.ready=true; P.pointTo(p,url); writeFileSync(P.designFile(p),paletteSpec); P.saveProject(p)
+  const {sha256}=await import('../src/store.ts')
+  const [a,b]=[newRun(x.case,'tune'),newRun(x.case,'tune')].sort((l,r)=>l.id.localeCompare(r.id))
+  const ink=(dark:string):ResolvedChange=>({...change('color','#303030','#pickup'),label:'取件码',from:'rgb(68, 68, 68)',
+    themes:{light:'#303030',dark,source:'data-theme'}})
+  a.changes=[ink('#909090'),{...change('font-size','16px','#pickup'),from:'25px',label:'取件码'}]
+  b.changes=[ink('#949494')]
+  b.fit=[{size:'390x844',shot:true,findings:[]}]
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:p.viewport})
+    for(const run of [a,b]) {
+      await page.goto(url+'/order')
+      const dir=runDir(x.case,run.id)
+      run.baselineSha=sha256(await page.screenshot({path:join(dir,'before.png')}))
+      await page.addStyleTag({content:toCss(run.changes)})
+      await page.screenshot({path:join(dir,'after.png')})
+      run.status='candidate'
+      saveRun(run)
+    }
+    await page.close()
+    const tool=await studio(p.id,0)
+    t.after(()=>tool.close())
+    const tab=await browser.newPage({viewport:{width:1080,height:860}})
+    tab.setDefaultTimeout(15000)
+    const errors:string[]=[]
+    tab.on('pageerror',e=>errors.push(e.message))
+    await tab.goto(tool.url)
+    const button=(name:string)=>tab.getByRole('button',{name,exact:true})
+    await button('挑选改动').click()
+    await button('全选方案 A').click()
+    await tab.getByRole('checkbox',{name:/方案 B 第 1 条/}).press('Space')
+    const response=tab.waitForResponse(r=>r.url().endsWith('/api/compareInk'))
+    await button('实测两版对比度').press('Enter')
+    const reply=await response
+    const stream=await reply.text()
+    assert.doesNotMatch(stream,/取件码|102458|尚未取件|#pickup|selector|<html|base64|originals|capture/)
+    const result=JSON.parse(stream.trim().split('\n').at(-1)!)
+    assert.equal(result.passA,false,stream)
+    assert.equal(result.passB,false)
+    assert.deepEqual(result.proposal?.themes,{light:'#303030',dark:badge?'#A0A0A0':'#9F9F9F',source:'data-theme'})
+    if (badge) {
+      assert.equal(result.paletteSearch.attempts,2)
+      assert.deepEqual(result.paletteSearch.excluded,[{index:3,value:'#9F9F9F',score:{
+        text:'#373737',background:'#9F9F9F',minimum:4.5,ratio:'4.49:1',related:true,pass:false
+      }}])
+    }
+    assert.equal(result.proposal.rows.length,4)
+    assert.ok(result.proposal.rows.every((r:any)=>r.pass))
+    const dialog=tab.locator('#mixInk')
+    await dialog.getByText(/两版都有未达标/).waitFor()
+    const score=await dialog.locator('tbody tr').first().locator('td').last().innerText()
+    assert.match(score,badge?/关联文字[\s\S]*#A0A0A0[\s\S]*4.55:1/:/#9F9F9F[\s\S]*4.7:1/)
+    if (badge) {
+      await dialog.getByText('为什么排除 1 个候选色').press('Enter')
+      assert.match(await dialog.locator('details').innerText(),/#9F9F9F[\s\S]*390×844.*页面深色[\s\S]*关联文字[\s\S]*#373737[\s\S]*4.49:1[\s\S]*4.5:1/)
+    } else assert.equal(await dialog.locator('details').count(),0)
+    assert.deepEqual((await auditPage(tab)).map(i=>i.id),[])
+    assert.equal(P.pageRuns(x).length,2)
+    const body=reply.request().postDataJSON()
+    const submit=(token:string)=>fetch(tool.url+'api/combine',{method:'POST',headers:{origin:new URL(tool.url).origin,'content-type':'application/json'},
+      body:JSON.stringify({...body,ink:token})})
+    assert.equal((await submit('#9F9F9F')).status,400)
+    writeFileSync(P.designFile(p),paletteSpec.replace('#9F9F9F','#FFFFFF'))
+    assert.equal((await submit(result.proposal.key)).status,400)
+    writeFileSync(P.designFile(p),paletteSpec)
+    await tab.setViewportSize({width:320,height:720})
+    await tab.emulateMedia({colorScheme:'dark'})
+    assert.deepEqual((await auditPage(tab)).map(i=>i.id),[])
+    assert.ok(await dialog.evaluate(d=>[d,...d.querySelectorAll('footer,table')].every(e=>e.scrollWidth<=e.clientWidth+1)))
+    await button('试用规范色').press('Enter')
+    const save=button('存成新方案')
+    await button('撤销试用').waitFor()
+    assert.ok(await save.isEnabled())
+    assert.equal(P.pageRuns(x).length,2)
+    assert.ok(await tab.getByRole('checkbox',{name:/方案 A 第 2 条/}).isChecked())
+    if (!badge) {
+      await button('撤销试用').press('Enter')
+      await button('实测两版对比度').waitFor()
+      assert.ok(await save.isDisabled())
+      assert.equal(await tab.locator('#mix .mix-item input:checked').count(),3)
+      await button('实测两版对比度').press('Enter')
+      await button('试用规范色').press('Enter',{timeout:45000})
+      await button('撤销试用').waitFor()
+    }
+    const saved=tab.waitForResponse(r=>r.url().endsWith('/api/combine'))
+    await save.press('Enter')
+    const accepted=await saved
+    assert.equal(accepted.status(),200,await accepted.text())
+    while (tool.busy()) await new Promise(ok=>setTimeout(ok,100))
+    const state=await (await fetch(tool.url+'api/state')).json()
+    assert.equal(state.error,null)
+    const fixed=loadRun(x.case,state.done.fixed)
+    assert.equal(fixed.status,'candidate',JSON.stringify(fixed.findings))
+    assert.equal(fixed.designSha,sha256(paletteSpec))
+    assert.ok(fixed.designAudit)
+    assert.deepEqual(fixed.changes.find(c=>c.property==='color')?.themes,result.proposal.themes)
+    assert.equal(fixed.changes.find(c=>c.property==='font-size')?.value,'16px')
+    assert.ok(fixed.fit?.some(f=>f.size==='390x844' && f.shot))
+    assert.deepEqual(loadRun(x.case,a.id).changes,a.changes)
+    assert.deepEqual(loadRun(x.case,b.id).changes,b.changes)
+    assert.deepEqual(errors,[])
+    await tab.close()
+  })
+})
+
+test('两版单色没有通用解时按系统试色，组件指定色、未知标注和关联背景均限制推荐',async()=>{
+  const {caseDir,saveCase}=await import('../src/store.ts')
+  const {compareCombinationInk}=await import('../src/pipeline.ts')
+  const id='palette-check',dir=caseDir(id)
+  mkdirSync(dir,{recursive:true})
+  saveCase({id,title:'入住',source:{kind:'html',path:'source.html'},viewport:{width:390,height:740,scale:1},locked:[],platform:'web'},dir)
+  const spec='---\nname: Queue\ncolors:\n  ink: "#737373"\n  alternative: "#808080"\ncomponents:\n  receipt:\n    textColor: "{colors.ink}"\n---\n# Queue'
+  const a=newRun(id,'tune'),b=newRun(id,'tune')
+  a.status=b.status='candidate'
+  a.changes=[change('color','#777777','#time')]
+  b.changes=[change('color','#797979','#time')]
+  const compare=async(component:string,other=false,reverse=false)=>{
+    writeFileSync(join(dir,'source.html'),`<!doctype html><html lang="zh"><title>入住</title>
+      <style>body{color:#444;background:white;font:16px/1.6 system-ui}
+      @media(prefers-color-scheme:dark){body{color:white;background:#121212}}
+      span{background:currentColor}em{color:white}</style>
+      <p id="time" ${component?'data-design-component="'+component+'"':''}>入住时间 15:00 ${other?'<span><em>已确认</em></span>':''}</p></html>`)
+    const picks=[pick(a,0),pick(b,0)]
+    const {trial}=combinationPlan(id,[a,b],reverse?picks.reverse():picks,()=>undefined)
+    assert.ok(trial)
+    const events:any[]=[]
+    const result=await compareCombinationInk(id,trial,[],()=>undefined,e=>events.push(e),()=>false,spec)
+    assert.equal(result.complete,true)
+    assert.equal(result.passA || result.passB,false)
+    if (other) {
+      assert.equal(result.paletteSearch?.stop,'exhausted')
+      assert.deepEqual(result.paletteSearch?.excluded.map(x=>x.value),['#808080'])
+    }
+    return {proposal:result.proposal,replayed:events.some(x=>x.checkingPalette)}
+  }
+  const ok=await compare('')
+  assert.deepEqual(ok.proposal?.themes,{light:'#737373',dark:'#808080'})
+  assert.deepEqual((await compare('',false,true)).proposal?.themes,ok.proposal?.themes)
+  for (const component of ['receipt','unknown']) assert.deepEqual(await compare(component),{proposal:undefined,replayed:false})
+  assert.deepEqual(await compare('',true),{proposal:undefined,replayed:true})
+})
+
+test('关联文字始终未达标时只实测六组不同的候选色，允许中途停止',async()=>{
+  const {caseDir,saveCase}=await import('../src/store.ts')
+  const {compareCombinationInk}=await import('../src/pipeline.ts')
+  const id='palette-limit',dir=caseDir(id)
+  mkdirSync(dir,{recursive:true})
+  saveCase({id,title:'状态',source:{kind:'html',path:'source.html'},viewport:{width:390,height:740,scale:1},locked:[],platform:'web'},dir)
+  writeFileSync(join(dir,'source.html'),`<!doctype html><html lang="zh"><title>自提</title>
+    <style>body{background:#343434;color:white;font:16px/1.6 system-ui}span{background:currentColor}em{color:white}</style>
+    <p id="status">自提 <span><em>已确认</em></span></p></html>`)
+  const colors=['9D','9E','9F','A0','A1','A2','A3'].map(x=>'#'+x.repeat(3))
+  const spec=['---','name: Pickup','colors:',...colors.map((v,i)=>'  ink'+i+': "'+v+'"'),'---','# Pickup'].join('\n')
+  const a=newRun(id,'tune'),b=newRun(id,'tune')
+  a.status=b.status='candidate'
+  a.changes=[change('color','#909090','#status')]
+  b.changes=[change('color','#949494','#status')]
+  const {trial}=combinationPlan(id,[a,b],[pick(a,0),pick(b,0)],()=>undefined)
+  assert.ok(trial)
+  const result=await compareCombinationInk(id,trial,[],()=>undefined,()=>{},()=>false,spec)
+  assert.equal(result.proposal,undefined)
+  assert.equal(result.paletteSearch?.stop,'limit')
+  assert.equal(result.paletteSearch?.attempts,6)
+  assert.deepEqual(result.paletteSearch.excluded.map(x=>x.value),colors.slice(0,6))
+  assert.ok(result.paletteSearch.excluded.every(x=>x.score.related && !x.score.pass))
+  let cancel=false
+  await assert.rejects(compareCombinationInk(id,trial,[],()=>undefined,row=>{
+    if ((row as {attempt?:number}).attempt===2) cancel=true
+  },()=>cancel,spec),/已停止/)
+})
+
+test('跨屏组合逐屏核对改前截图，第二屏变化不能被第一屏的原图掩盖',async()=>{
+  const {caseDir,saveCase,sha256}=await import('../src/store.ts')
+  const {merge,snapshot}=await import('../src/pipeline.ts')
+  const id='two-screens',dir=caseDir(id)
+  mkdirSync(dir,{recursive:true})
+  const content=(second:string)=>writeFileSync(join(dir,'source.html'),`<!doctype html><html lang="zh"><title>配送</title>
+    <style>body{margin:0;color:#222;background:white;font:16px/1.5 system-ui}
+    aside{position:fixed;top:10px;right:20px}section{height:100vh;padding:50px;box-sizing:border-box}</style>
+    <aside id="ticket">取件码</aside><section>订单</section><section>${second}</section></html>`)
+  content('配送方式')
+  const select=(screen:number)=>saveCase({id,title:'配送',source:{kind:'html',path:'source.html'},platform:'web',
+    viewport:{width:390,height:480,scale:1},locked:[],screen},dir)
+  const a=newRun(id,'tune'),b=newRun(id,'tune')
+  a.status=b.status='candidate'
+  a.changes=[{...change('color','#303030','#ticket'),from:'rgb(34, 34, 34)'}]
+  b.changes=[{...change('font-weight','700','#ticket'),from:'400'}]
+  for (const [r,screen] of [[a,1],[b,2]] as const) {
+    select(screen)
+    r.screen=screen
+    r.baselineSha=sha256((await snapshot(id)).png)
+    saveRun(r)
+  }
+  select(1)
+  assert.notEqual(a.baselineSha,b.baselineSha)
+  const plan=()=>combinationPlan(id,[a,b],[pick(a,0),pick(b,0)],()=>undefined)
+  assert.equal(plan().preview.differentBases,false)
+  const combine=()=>merge(id,plan().picks,{stopped:()=>false})
+  const good=await combine()
+  assert.equal(good.status,'candidate',JSON.stringify(good.findings))
+  assert.equal(good.findings.some(f=>f.rule==='baseline-changed'),false)
+  content('到店自提')
+  const stale=await combine()
+  assert.ok(stale.findings.some(f=>f.rule==='baseline-changed' && f.message.includes('第 2 屏')))
+  b.screen=1
+  assert.equal(plan().preview.differentBases,true)
+})

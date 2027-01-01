@@ -39,6 +39,12 @@ export type Case = {
 }
 
 export type RunKind = 'tune' | 'design' | 'rebuild' | 'merge'
+export type ThemeRecord = {
+  mode:'page'|'system'; dark:boolean; indexes:number[]
+  before:string; after:string; positions:string
+  /** 出稿后可能重新设置案例。旧稿未记录时沿用案例配置。 */
+  capture?: {width:number;height:number;screen:number;systemDark:boolean}
+}
 export type Run = {
   id: string; case: string; kind: RunKind; createdAt: string
   status: 'candidate' | 'rejected' | 'failed'
@@ -46,6 +52,8 @@ export type Run = {
   direction?: string; mode?: Mode; notes?: string; scope?: string; parent?: string
   /** 这版项目设计稿的思路，供看稿时对照。 */
   concept?: string
+  /** 用户已确认用实测通过的规范色替换来源中两条冲突的文字色。 */
+  combinationInk?: boolean
   /** 项目页明确勾选的来源。被剔除的无效改动另记在 rejectedChanges。 */
   combination?: { run: string; indexes: number[] }[]
   /** 整页模式下的生成路径；同一 pairId 的两次运行输入一致，可直接对比。 */
@@ -63,7 +71,7 @@ export type Run = {
   replaced?: boolean
   findings: Finding[]
   /** 主画面颜色未变时，保存实测发生改变的另一主题与对应改动序号。 */
-  themeProof?: {mode:'page'|'system';dark:boolean;indexes:number[];before:string;after:string;positions:string}[]
+  themeProof?: ThemeRecord[]
   /** 本次运行的全部生效改动（含父版本）。 */
   changes: ResolvedChange[]
   rejectedChanges?: { ref: string; property: string; value: string; why: string }[]

@@ -4,11 +4,14 @@ import {PNG} from 'pngjs'
 import {issueLocation, matchesTheme, onScreen,type Finding} from './check.ts'
 import type {Measurement,Node} from './measure.ts'
 import {displayChange,type ResolvedChange} from './patch.ts'
-import {changeBoxes,checkedPositions} from './positions.ts'
-import {runDir,sha256,storedPath,type Run} from './store.ts'
+import {changeBoxes,checkedPositions,type ChangePosition} from './positions.ts'
+import {runDir,sha256,storedPath,type Run,type ThemeRecord} from './store.ts'
 
 type Frame={m:Measurement;png:Buffer}
-export type ThemeProof={mode:'page'|'system';dark:boolean;before:Frame;after:Frame;selectors:Set<string>;findings:Finding[]}
+export type ThemeProof=Pick<ThemeRecord,'mode'|'dark'> & {
+  capture:NonNullable<ThemeRecord['capture']>
+  before:Frame;after:Frame;selectors:Set<string>;findings:Finding[]
+}
 
 // 整张截图可能因为同选的字号而变化。只比较撤下待证实的颜色前后，同一文字框内的像素。
 function changedText(m:Measurement,node:Node,a:PNG,b:PNG) {
@@ -47,24 +50,37 @@ export function saveThemeProof(run:Run,proof:ThemeProof) {
     return sha256(bytes)
   }
   const positions=Buffer.from(JSON.stringify(changeBoxes(run,before.m,after.m)))
-  const item={mode,dark,indexes,before:save('before.png',before.png),after:save('after.png',after.png),positions:save('positions.json',positions)}
+  const item={mode,dark,indexes,capture:proof.capture,before:save('before.png',before.png),after:save('after.png',after.png),positions:save('positions.json',positions)}
   run.themeProof??=[]
   run.themeProof.push(item)
   return item
 }
 
+function verified(path:string,hash:string) {
+  try {
+    const bytes=readFileSync(storedPath(path))
+    if (sha256(bytes)===hash) return bytes
+  } catch { /* 盲评不暴露实际文件路径和方案编号。 */ }
+  throw new Error('主题截图或位置已变化，请重新检查')
+}
+
+// 纯文字报告只读取实测值。带图报告通过统一的图片读取器核对摘要并计入总量限制。
+export function themeFiles(run:Run,item:ThemeRecord) {
+  if (!['page','system'].includes(item.mode) || !item.indexes.length ||
+      !item.indexes.every(i=>Number.isInteger(i) && run.changes[i]?.themes && !!run.changes[i].themes?.source===(item.mode==='page')))
+    throw new Error('没有这条改动的另一主题截图')
+  const prefix=join(runDir(run.case,run.id),'theme-'+item.mode+'-')
+  return {
+    before:prefix+'before.png',after:prefix+'after.png',
+    positions:()=>JSON.parse(verified(prefix+'positions.json',item.positions).toString('utf8')) as ChangePosition[][]
+  }
+}
+
 export function readThemeProof(run:Run,index:number) {
   const item=run.themeProof?.find(p=>p.indexes.includes(index))
-  if (!item || !['page','system'].includes(item.mode) || !run.changes[index]?.themes) throw new Error('没有这条改动的另一主题截图')
-  const read=(file:string,hash:string)=>{
-    try {
-      const bytes=readFileSync(storedPath(join(runDir(run.case,run.id),'theme-'+item.mode+'-'+file)))
-      if (sha256(bytes)===hash) return bytes
-    } catch { /* 盲评不暴露实际文件路径和方案编号。 */ }
-    throw new Error('主题截图或位置已变化，请重新检查')
-  }
-  return {before:read('before.png',item.before),after:read('after.png',item.after),
-    positions:JSON.parse(read('positions.json',item.positions).toString('utf8'))[index]}
+  if (!item) throw new Error('没有这条改动的另一主题截图')
+  const files=themeFiles(run,item)
+  return {before:verified(files.before,item.before),after:verified(files.after,item.after),positions:files.positions()[index]}
 }
 
 export function themeName({mode,dark}:Pick<ThemeProof,'mode'|'dark'>) {
