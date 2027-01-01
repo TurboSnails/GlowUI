@@ -1,5 +1,6 @@
 // 报告不执行脚本。每张整屏截图只存一次，用同一文件里的 SVG 引用查看不同的局部。
 import { changeCrop } from './change-crop.ts'
+import { changeTarget } from './patch.ts'
 import type { Rect } from './measure.ts'
 import { checkedPositions, type ChangePosition } from './positions.ts'
 import type { Run } from './store.ts'
@@ -62,7 +63,7 @@ export function changeList(run:Run, evidence:Evidence[], images:boolean) {
     }).join('')
     return `<li><details class="change-card">
       <summary><strong>${escape(c.label)}</strong> <code>${escape(c.property)}</code>
-      <span>建议值　${show(c.from)} → ${show(c.value)}</span></summary>
+      <span>建议值　${show(c.from)} → ${show(changeTarget(c))}</span></summary>
       ${c.strong ? '<p>页面有优先级更高的样式，落地时请核对原规则。</p>' : ''}
       ${measurements}</details></li>`
   }).join('')

@@ -10,7 +10,7 @@ import { scanSize } from './breakpoints.ts'
 import type { AppliedReading } from './recheck.ts'
 import type { Finding } from './check.ts'
 import type { Measurement } from './measure.ts'
-import { mergeChanges, type ResolvedChange } from './patch.ts'
+import { changeTarget, mergeChanges, type ResolvedChange } from './patch.ts'
 import { carry, rendered, snapshot, tune } from './pipeline.ts'
 import { listRuns, loadRun, ROOT, runsDir, saveCase, saveRun, writeJson, type Case, type Run } from './store.ts'
 
@@ -311,7 +311,7 @@ export async function draft(p: Project, x: PageState, o: { notes?: string; from?
   }
   return made
 }
-const summary = (list: ResolvedChange[]) => mergeChanges(list).slice(0, 60).map((c) => `- ${c.label}：${c.property} ${c.from} → ${c.value}`).join('\n')
+const summary = (list: ResolvedChange[]) => mergeChanges(list).slice(0, 60).map((c) => `- ${c.label}：${c.property} ${c.from} → ${changeTarget(c)}`).join('\n')
 
 /** 通过一页。规范随之更新为改好之后的样子，后面的页面和源码都以它为准。 */
 export async function approve(p: Project, x: PageState, runId: string): Promise<void> {

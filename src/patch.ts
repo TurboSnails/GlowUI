@@ -1,11 +1,19 @@
 // 微调以“属性补丁”表达：模型只能提议改哪个元素的哪个属性，文字、图片和结构不在它的可写范围内。
-import type { Measurement, Node } from './measure.ts'
+import type { Measurement, Node, PageTheme } from './measure.ts'
 
 export type Change = { ref: string; property: string; value: string; reason: string }
+export type ThemeColors = {light:string;dark:string;source?:PageTheme['source']}
 /** selectors 是这条改动覆盖的全部同类元素。 */
 /** strong：页面自带更强的 !important，导出时也要抬高优先级才会生效。 */
 /** kind、state：元素自身与上层的标签和类名、选中等状态，用来在源码和其他页面里找到同一个组件。 */
-export type ResolvedChange = Change & { selectors: string[]; from: string; label: string; region: string; strong?: boolean; kind?: string; state?: string; col?: number; /** 只改内容是它的那几个。 */ is?: string }
+export type ResolvedChange = Change & { selectors: string[]; from: string; label: string; region: string; themes?: ThemeColors; strong?: boolean; kind?: string; state?: string; col?: number; /** 只改内容是它的那几个。 */ is?: string }
+
+/** value 保留主画面实测目标，交付给开发者时列出两种配色。 */
+export function changeTarget({themes,value}:ResolvedChange) {
+  if (!themes) return value
+  const mode=themes.source==='class'?'html.dark / html.light':themes.source?'html 的 '+themes.source:'prefers-color-scheme'
+  return '浅色 '+themes.light+' / 深色 '+themes.dark+'（'+mode+'）'
+}
 
 /** 同类元素：结构路径、样式、状态和锁定情况都相同。列表里的每一行只需要改一次，首屏外的行也会一起变。 */
 export function groupNodes(m: Measurement, locked: (selector: string) => boolean): Node[][] {
@@ -142,9 +150,25 @@ export function resolveChanges(base: Measurement, direction: Direction, changes:
 export const BOOST = ':not(#_#_#_#_#_#_)'
 /** boost 只用于预览：抬高优先级，压过页面自带的 !important。导出的 CSS 保持干净。 */
 export function toCss(changes: ResolvedChange[], boost = false): string {
-  const by = new Map<string, string[]>()
-  for (const c of changes) { const k = c.selectors.map((s) => (boost || c.strong ? `${s}${BOOST}` : s)).join(',\n'); by.set(k, [...(by.get(k) ?? []), `  ${c.property}: ${c.value} !important;`]) }
-  return [...by].map(([s, lines]) => `${s} {\n${lines.join('\n')}\n}`).join('\n')
+  const by = new Map<string, string[]>(), dark = new Map<string, string[]>()
+  for (const c of changes) {
+    const selectors = c.selectors.map((s) => (boost || c.strong ? `${s}${BOOST}` : s))
+    // 只从白名单生成固定选择器，给组里的每个目标加前缀，避免逗号后面的元素脱离主题。
+    if (c.themes?.source) {
+      for (const mode of ['light','dark'] as const) {
+        const attr=c.themes.source==='data-theme'?'data-theme':'data-bs-theme'
+        const root=c.themes.source==='class'?(mode==='light'?':root:not(.dark)':':root.dark'):`:root[${attr}="${mode}"]`
+        const key=selectors.map(s=>root+' '+s).join(',\n')
+        by.set(key,[...(by.get(key) ?? []), `  color: ${c.themes[mode]} !important;`])
+      }
+      continue
+    }
+    const k = selectors.join(',\n')
+    by.set(k, [...(by.get(k) ?? []), `  ${c.property}: ${c.themes?.light ?? c.value} !important;`])
+    if (c.themes) dark.set(k,[...(dark.get(k) ?? []), `  ${c.property}: ${c.themes.dark} !important;`])
+  }
+  const rules=(groups:typeof by)=>[...groups].map(([s, lines]) => `${s} {\n${lines.join('\n')}\n}`).join('\n')
+  return rules(by)+(dark.size?'\n@media (prefers-color-scheme: dark) {\n'+rules(dark)+'\n}':'')
 }
 
 // 一组元素拆开后，第一项可能已经不在组里。沿用能对应的原标签，避免继续显示旧数量。

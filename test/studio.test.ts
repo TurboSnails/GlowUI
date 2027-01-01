@@ -1525,3 +1525,120 @@ test('项目加选文字颜色按字重改变后的门槛复核，保留原补�
   assert.deepEqual(readFileSync(join(runDir(source.case,source.id),'after.png')),original)
   assert.equal(readFileSync(log,'utf8'),before)
 })
+
+test('项目深色主画面按主题修正，导出样式在浅色和深色下都生效，保留原补丁',{timeout:90000},async t=>{
+  const html='<!doctype html><html lang="zh"><title>取件</title><style>p{color:#727272;background:#fff;font:16px/24px sans-serif}button{background:#222;color:white}@media(prefers-color-scheme:dark){p{background:#121212}}</style><h1>取件</h1><p>请在 18 点前取货</p><button>查看详情</button>'
+  const site=createServer((_,res)=>{
+    res.setHeader('content-type','text/html; charset=utf-8')
+    res.end(html)
+  })
+  await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const url='http://127.0.0.1:'+(site.address() as {port:number}).port
+  const p=make(url)
+  p.colorScheme='dark'
+  P.pointTo(p,url)
+  P.saveProject(p)
+  const spec='---\nname: Order\ncolors:\n  paper: "#FFFFFF"\n  night: "#121212"\n  gray: "#737373"\n  muted: "#808080"\n---\n# Order'
+  writeFileSync(P.designFile(p),spec)
+  const {tune,reading}=await import('../src/pipeline.ts')
+  const source=await tune(p.pages[0].case,{agent:'claude',direction:'overall',design:spec})
+  assert.equal(source.status,'candidate')
+  const light=await reading(source.case,source.id,{size:{width:390,height:844},dark:false})
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  const index=source.designAudit!.rows.findIndex(r=>r.label==='文字颜色' && r.actual==='#727272')
+  assert.ok(index>=0)
+  const base={page:0,run:source.id}, before=readFileSync(log,'utf8')
+  const reply=await post(s.url,'previewAll',{...base,picks:[{index,value:'#808080'}],sizes:['reading/390x844-light-p1/'+light.checkedAt]})
+  const text=await reply.text()
+  assert.equal(reply.status,200,text)
+  assert.doesNotMatch(text,/取货|selector|<html|base64/)
+  const result=JSON.parse(text.trim().split('\n').at(-1)!)
+  assert.deepEqual(result.themed,[{index,value:'#808080',themes:{light:'#737373',dark:'#808080'}}])
+  assert.ok((await post(s.url,'repairDesign',{...base,picks:result.themed})).ok)
+  const data=await state(s.url)
+  assert.equal(data.error,null)
+  const run=data.done.fixed
+  const {css}=await (await post(s.url,'export',{page:0,run,copyOnly:true})).json() as {css:string}
+  assert.match(css,/background-color: #2648ab/)
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    try {
+      await page.setContent(html)
+      await page.addStyleTag({content:css})
+      for (const colorScheme of ['light','dark','light'] as const) {
+        await page.emulateMedia({colorScheme})
+        assert.equal(await page.locator('p').evaluate(el=>getComputedStyle(el).color),
+          colorScheme==='light'?'rgb(115, 115, 115)':'rgb(128, 128, 128)')
+      }
+    } finally {await page.close()}
+  })
+  assert.equal(readFileSync(log,'utf8'),before)
+})
+
+test('项目页面优先跟随根元素的 Bootstrap 主题，脚本撤回切换时不推荐，导出能独立切换',{timeout:120000},async t=>{
+  let revert=false, writes=0
+  const html='<!doctype html><html lang="zh" data-bs-theme="light"><title>自提</title><style>p{color:#727272;background:white;font:16px/24px sans-serif}button{background:#222;color:white}html[data-bs-theme=dark] p{background:#121212}</style><h1>取件</h1><p>凭证号码</p><button>查看详情</button>'
+  const site=createServer((req,res)=>{
+    if (req.method!=='GET') writes++
+    res.setHeader('content-type','text/html; charset=utf-8')
+    const script='const root=document.documentElement;new MutationObserver(()=>{if(root.dataset.bsTheme==="dark"){fetch("/pref",{method:"POST"});'+(revert?'root.dataset.bsTheme="light"':'')+'}}).observe(root,{attributes:true,attributeFilter:["data-bs-theme"]})'
+    res.end(html+'<script>'+script+'</script>')
+  })
+  await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const url='http://127.0.0.1:'+(site.address() as {port:number}).port
+  const p=make(url)
+  p.colorScheme='dark'
+  P.pointTo(p,url)
+  P.saveProject(p)
+  const spec='---\nname: Order\ncolors:\n  paper: "#FFFFFF"\n  night: "#121212"\n  gray: "#737373"\n  muted: "#808080"\n---\n# Order'
+  writeFileSync(P.designFile(p),spec)
+  const {tune}=await import('../src/pipeline.ts')
+  const source=await tune(p.pages[0].case,{agent:'claude',direction:'overall',design:spec})
+  assert.equal(source.status,'candidate')
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  const index=source.designAudit!.rows.findIndex(r=>r.label==='文字颜色' && r.actual==='#727272')
+  const base={page:0,run:source.id}, picks=[{index,value:'#737373'}]
+  const all=async()=>{
+    const reply=await post(s.url,'previewAll',{...base,picks,sizes:['theme']})
+    const text=await reply.text()
+    assert.equal(reply.status,200,text)
+    assert.doesNotMatch(text,/凭证号码|selector|<html|base64|MutationObserver/)
+    return text.trim().split('\n').map(x=>JSON.parse(x))
+  }
+  revert=true
+  const failed=await all()
+  assert.equal(failed.at(-1).complete,false)
+  assert.match(failed[1].error,/无法稳定模拟/)
+  assert.equal(failed.at(-1).themed,undefined)
+  revert=false
+  const rows=await all()
+  const plan=rows.at(-1).themed
+  assert.deepEqual(plan,[{index,value:'#737373',themes:{light:'#737373',dark:'#808080',source:'data-bs-theme'}}])
+  const preview=await post(s.url,'previewDesign',{...base,picks:plan,size:'theme'})
+  assert.equal(preview.status,200)
+  const result=await preview.json() as any
+  assert.equal(result.pageDark,true)
+  assert.deepEqual(result.warnings,[])
+  assert.equal(writes,0)
+  assert.ok((await post(s.url,'repairDesign',{...base,picks:plan})).ok)
+  const data=await state(s.url)
+  assert.equal(data.error,null)
+  const {css}=await (await post(s.url,'export',{page:0,run:data.done.fixed,copyOnly:true})).json() as {css:string}
+  assert.doesNotMatch(css,/prefers-color-scheme/)
+  await withBrowser(async b=>{
+    const page=await b.newPage({colorScheme:'dark'})
+    try {
+      await page.setContent(html)
+      await page.addStyleTag({content:css})
+      for(const mode of ['light','dark','light']) {
+        await page.evaluate(mode=>document.documentElement.dataset.bsTheme=mode,mode)
+        assert.equal(await page.locator('p').evaluate(el=>getComputedStyle(el).color),
+          mode==='light'?'rgb(115, 115, 115)':'rgb(128, 128, 128)')
+      }
+    } finally {await page.close()}
+  })
+})

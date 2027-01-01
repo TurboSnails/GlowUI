@@ -1,6 +1,6 @@
 // 两条微调生成路径：patch（默认，只提议属性改动）与 html（整页重写，对照用）。
 import type { Measurement, Node } from './measure.ts'
-import { currentValue, groupNodes, unit, type Direction, type ResolvedChange } from './patch.ts'
+import { changeTarget, currentValue, groupNodes, unit, type Direction, type ResolvedChange } from './patch.ts'
 import { contrast, onScreen } from './check.ts'
 
 export type Mode = 'patch' | 'html'
@@ -165,7 +165,7 @@ export const changeList = (changes: ResolvedChange[]) => {
   for (const c of changes) by.set(c.selectors.join(), [...(by.get(c.selectors.join()) ?? []), c])
   return [...by.values()].map((g) => {
     const c = g[0]!
-    return `- “${c.label}” ${c.kind?.split('>').slice(-3).join(' > ') ?? c.selectors[0]}${c.state ? `（状态 ${c.state}）` : ''}\n${g.map((x) => `    ${x.property}: ${x.from} → ${x.value}${x.strong ? '（被原有的 !important 压着，要改原来的规则）' : ''}`).join('\n')}`
+    return `- “${c.label}” ${c.kind?.split('>').slice(-3).join(' > ') ?? c.selectors[0]}${c.state ? `（状态 ${c.state}）` : ''}\n${g.map((x) => `    ${x.property}: ${x.from} → ${changeTarget(x)}${x.strong ? '（被原有的 !important 压着，要改原来的规则）' : ''}`).join('\n')}`
   }).join('\n')
 }
 

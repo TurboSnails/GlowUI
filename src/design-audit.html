@@ -76,22 +76,33 @@ async function readDesignResults(body,signal,receive) {
   }
 }
 
-function previewSizeName(x) {
-  const r=x.reading
-  if (r) return '阅读 '+r.width+'×'+r.height+(r.dark?' 深色':' 浅色')+(r.screen>1?' 第'+r.screen+'屏':'')
-  return x.key.replace('x','×').replace('-dark','')+(x.key.endsWith('-dark')?' 深色':' 浅色')+
-    ((x.screen ?? 1)>1?' 第'+x.screen+'屏':'')
+function previewSizeName(x,pageDark) {
+  if (x.theme) return '模拟页面'+(x.theme.dark?'浅色':'深色')
+  const r=x.reading,key=x.original ?? x.key
+  const name=r?'阅读 '+r.width+'×'+r.height:key.replace('x','×').replace('-dark','')
+  const dark=r?r.dark:key.endsWith('-dark'), screen=r?.screen ?? x.screen ?? 1
+  const page=pageDark===undefined?'另一主题':'页面'+(pageDark?'深色':'浅色')
+  return name+(x.system?' 系统':' ')+(dark?'深色':'浅色')+(screen>1?' 第'+screen+'屏':'')+(x.original?' · 模拟'+page:'')
 }
 
 // 只导航到当前选择的预览。展开依据或查看画面不能改动勾选项或试用值。
 function colorProof({index,columns,rows},audit,records,show) {
-  const name=key=>key?previewSizeName(records.find(x=>x.key===key)):'主画面'
+  const pair=columns.find(c=>c.themes)
+  const main=pair?'主画面 '+(pair.value===pair.themes.dark?'深色':'浅色'):'主画面'
+  const name=key=>{
+    const dark=rows.find(r=>r.size===key)?.pageDark
+    const page=dark===undefined?'':'页面'+(dark?'深色':'浅色')
+    if (!key) return page?'主画面（'+(dark?'深色':'浅色')+'）':main
+    const record=records.find(x=>x.key===key)
+    return previewSizeName(record,dark)+(page && !record.theme && !record.original?' · '+page:'')
+  }
   const label=audit[index].label+'（原色 '+audit[index].actual+'）'
-  const column=Math.max(0,columns.findIndex(c=>c.kind==='excluded'))
+  const column=Math.max(0,columns.findIndex(c=>c.kind==='excluded' || c.kind==='uniform'))
   const failure=rows.find(r=>!r.cells[column].pass)
-  const why=failure?' · '+columns[column].value+' 在 '+name(failure.size)+' 未达标':''
-  const titles={selected:'当前',excluded:'已排除',suggested:'建议'}
+  const why=failure?' · '+(pair?'单用 ':'')+columns[column].value+' 在 '+name(failure.size)+' 未达标':''
+  const titles={selected:'当前',excluded:'已排除',suggested:'建议',uniform:'单用'}
   const headings=columns.map(c=>{
+    if (c.themes) return el('th',{scope:'col'},'建议',el('small',{},'分主题'))
     const swatch=el('i',{className:'swatch','aria-hidden':'true'})
     swatch.style.backgroundColor=c.value
     return el('th',{scope:'col'},swatch,titles[c.kind],el('small',{},c.value))
@@ -100,7 +111,7 @@ function colorProof({index,columns,rows},audit,records,show) {
     const text=name(size)
     const link=el('button',{type:'button','aria-label':'查看当前预览 · '+text+'，最低要求 '+minimum+':1',onclick:()=>show(size,'normal')},text)
     return el('tr',{},el('th',{scope:'row'},link,el('small',{},minimum+':1')),
-      cells.map(c=>el('td',{className:c.pass?'':'risk'},c.ratio,el('small',{},c.pass?'达标':'偏低'))))
+      cells.map(c=>el('td',{className:c.pass?'':'risk'},c.value?el('small',{},c.value):null,c.ratio,el('small',{},c.pass?'达标':'偏低'))))
   })
   return el('details',{className:'color-proof'},
     el('summary',{textContent:'配色依据 · '+label+why}),
@@ -113,13 +124,15 @@ function colorProof({index,columns,rows},audit,records,show) {
 // 选项一变即丢弃旧结果。仅浏览不同画面时保留汇总，避免把局部建议当作全部画面的建议。
 function designBatch(region,records,source,show,offer,rows) {
   const total=records.length+1, reading=records.some(x=>x.reading)
+  const theme=records.find(x=>x.theme)?.theme
   const unit=reading?' 组':' 个画面'
   const title=records.length?'检查全部 '+total+unit:'试算其他规范值'
   const start=el('button',{type:'button'},title)
   const status=el('div',{role:'status',className:'scope',tabIndex:-1})
   const list=el('ul',{}), advice=el('div',{})
   const panel=el('div',{className:'preview-all',hidden:!records.length},start,
-    el('div',{className:'scope'},!records.length?'仅检查主画面。先试单项，需要时再试两项组合。':reading?'包含主画面、已查过的布局和阅读设置。每组阅读设置检查原字号、字号 200% 和加大间距。':'包含主画面和已查过的布局尺寸、配色。'),status,list,advice)
+    theme?el('div',{className:'scope'},'主画面为'+(theme.dark?'深色':'浅色')+'。'+(total===2?'':'每组都')+'模拟切换'+(theme.source==='class'?'主题类名':' '+theme.source)+'，系统偏好保持不变。'):null,
+    theme && total===2?null:el('div',{className:'scope'},!records.length?'仅检查主画面。先试单项，需要时再试两项组合。':reading?'包含主画面、已查过的布局和阅读设置。每组阅读设置检查原字号、字号 200% 和加大间距。':'包含主画面和已查过的布局尺寸、配色。'),status,list,advice)
   let active, picks
   function reset(next) {
     active?.abort()
@@ -146,6 +159,10 @@ function designBatch(region,records,source,show,offer,rows) {
     if (document.activeElement!==start) status.focus({preventScroll:true})
     function receive(row) {
       if (!current()) { controller.abort();return }
+      if (row.testingThemes) {
+        status.textContent='正在按浅色和深色分别试用文字颜色，复核全部画面…'
+        return
+      }
       if (row.testingBackground) {
         status.textContent='正在复核背景色 '+row.testingBackground.map(x=>x.value).join('、')+'，文字色保持不变。'
         return
@@ -210,14 +227,18 @@ function designBatch(region,records,source,show,offer,rows) {
             if (choice) advice.append(choice)
           }
         }
-        if (row.alternatives.length) {
+        if (row.themed) {
+          advice.append(el('p',{className:'scope'},'没有通用的近似文字色。按'+(theme?'页面主题':'系统浅色和深色')+'分别设置后，所查画面均未发现预览风险。'))
+          const choice=offer(row.themed,run)
+          if (choice) advice.append(choice)
+        } else if (row.alternatives.length) {
           advice.append(el('p',{className:'scope'},'以下文字色在全部画面的原字号下均达到对比度要求。试用后会重新检查全部画面。'))
           for (const item of row.alternatives) {
             const choice=offer(item,run)
             if (choice) advice.append(choice)
           }
         }
-        for (const item of row.unresolved) advice.append(el('p',{className:'scope'},'原色 '+rows[item.index].actual+'，'+item.reason))
+        if (!row.themed) for (const item of row.unresolved) advice.append(el('p',{className:'scope'},'原色 '+rows[item.index].actual+'，'+item.reason))
         for (const comparison of row.comparisons ?? []) advice.append(colorProof(comparison,rows,records,show))
         return
       }
@@ -225,12 +246,13 @@ function designBatch(region,records,source,show,offer,rows) {
       const record=records.find(x=>x.key===row.size)
       if ((!record && row.size!=='') || seen.has(row.size)) throw new Error('检查范围已变化，请重新选择方案。')
       seen.add(row.size)
-      const name=record?previewSizeName(record):'主画面'
+      const name=record?previewSizeName(record,row.pageDark):'主画面'
       const detail=el('div',{})
       if (row.error) failed++
       else {
         if (row.warnings.length) risks++
-        detail.append(el('div',{},(record?.reading?'原字号 · ':'')+'预计待核对 '+row.previous+' → '+row.review))
+        const page=record?.theme || record?.original || row.pageDark===undefined?'':'页面'+(row.pageDark?'深色':'浅色')+' · '
+        detail.append(el('div',{},page+(record?.reading?'原字号 · ':'')+'预计待核对 '+row.previous+' → '+row.review))
         if (row.readings.length) detail.append(el('div',{className:'scope'},row.readings.join(' ')))
       }
       if (row.error || row.warnings.length) detail.append(el('div',{className:'risk'},row.error || row.warnings.join(' ')))
@@ -262,6 +284,9 @@ function designBatch(region,records,source,show,offer,rows) {
   return {panel,reset,run}
 }
 
+const pickText=({themes,value})=>themes?'浅色 '+themes.light+' / 深色 '+themes.dark:value
+const menuValue=pick=>pick.themes?'themes':pick.value
+
 function designPreview(picture, source, run, menus, apply) {
   const region = el('div',{className:'repair-preview',hidden:true})
   const status = el('div',{className:'scope',role:'status',tabIndex:-1})
@@ -271,12 +296,16 @@ function designPreview(picture, source, run, menus, apply) {
   const settings=[run.reading,...(run.history ?? []).map(x=>x.report)].filter(Boolean).map(r=>({
     key:'reading/'+r.width+'x'+r.height+(r.dark?'-dark':'-light')+'-p'+r.screen+'/'+r.checkedAt,reading:r
   }))
-  const records=[...layouts,...settings]
-  const fits=records.filter(x=>x.reading || (x.shots && !x.findings.some(f=>f.rule==='too-wide' || f.rule==='unstable_page')))
+  const theme=run.designAudit.pageTheme
+  const saved=[...layouts,...settings]
+  const records=theme?[{key:'theme',theme},...saved.flatMap(x=>[
+    {...x,system:true},{...x,system:true,key:'theme/'+x.key,original:x.key}
+  ])]:saved
+  const fits=records.filter(x=>x.theme || x.reading || (x.shots && !x.findings.some(f=>f.rule==='too-wide' || f.rule==='unstable_page')))
   const modes=el('select',{'aria-label':'修正预览阅读模式'},
     el('option',{value:'normal'},'原字号'),el('option',{value:'large'},'字号 200%'),el('option',{value:'spacing'},'加大间距'))
   const modeLabel=el('label',{className:'preview-size',hidden:true},'阅读模式',modes)
-  const sizes=el('select',{'aria-label':'修正预览画面'},el('option',{value:''},'主画面'),
+  const sizes=el('select',{'aria-label':'修正预览画面'},el('option',{value:''},'主画面'+(theme?(theme.dark?' · 页面深色':' · 页面浅色'):'')),
     fits.map(x=>el('option',{value:x.key},previewSizeName(x))))
   const batch=designBatch(region,records,source,(key,mode)=>{
     sizes.value=key
@@ -295,16 +324,17 @@ function designPreview(picture, source, run, menus, apply) {
   modes.onchange=sizes.onchange=()=>update(selection)
   function offer(item,again,added=[]) {
     const changes=Array.isArray(item)?item:[item]
-    const available=()=>changes.every(({index,value})=>{
+    const available=()=>changes.every(({index,value,themes})=>{
       const menu=menus.get(index)
       const valid=added.includes(index) ? !selection?.some(p=>p.index===index) && value.startsWith('#') :
-        selection?.some(p=>p.index===index && p.value===menu?.value)
+        selection?.some(p=>p.index===index && menuValue(p)===menu?.value)
       return valid && menu && !menu.disabled &&
-        [...menu.options].some(x=>x.value===value)
+        (themes?[themes.light,themes.dark]:[value]).every(v=>[...menu.options].some(x=>x.value===v))
     })
     if (!available()) return null
     const {index,value}=changes[0], row=run.designAudit.rows[index]
-    const label=added.length || changes.length>1?(added.length?'加选并试用 · ':'一起试用 · ')+changes.map(x=>{
+    const label=changes.some(x=>x.themes)?'分主题试用 · '+changes.map(x=>'原色 '+run.designAudit.rows[x.index].actual+' → '+pickText(x)).join('，'):
+      added.length || changes.length>1?(added.length?'加选并试用 · ':'一起试用 · ')+changes.map(x=>{
       const row=run.designAudit.rows[x.index]
       return row.label+' '+(added.includes(x.index)?row.actual:menus.get(x.index).value)+' → '+x.value
     }).join('，'):
@@ -312,9 +342,9 @@ function designPreview(picture, source, run, menus, apply) {
       value.startsWith('#')?'试用 '+value+'（原色 '+row.actual+'）':'试用'+row.label+' '+value+'（当前选择 '+menus.get(index).value+'，原值 '+row.actual+'）'
     return el('button',{type:'button',onclick:()=>{
       if (!available()) return
-      const previous=changes.map(({index})=>({index,value:menus.get(index).value,checked:!added.includes(index)}))
+      const previous=changes.map(({index})=>selection.find(p=>p.index===index) ?? {index,value:menus.get(index).value,checked:false})
       apply(changes)
-      undoText.textContent='已试用'+changes.map(({index,value})=>run.designAudit.rows[index].label+' '+value).join('、')
+      undoText.textContent='已试用'+changes.map(x=>run.designAudit.rows[x.index].label+' '+pickText(x)).join('、')
       undoRow.hidden=false
       undo.onclick=()=>{
         apply(previous)
@@ -324,7 +354,7 @@ function designPreview(picture, source, run, menus, apply) {
       else status.focus({preventScroll:true})
     }},label)
   }
-  function display({png,before,width,height,boxes,review,canTry,previous=run.designAudit.review,warnings=[],alternatives=[],readings=[]}) {
+  function display({png,before,width,height,boxes,review,canTry,pageDark,previous=run.designAudit.review,warnings=[],alternatives=[],readings=[]}) {
     const src = {before:before?'data:image/png;base64,'+before:picture(), after:'data:image/png;base64,'+png}
     const labels = {before:'修正前',after:'修正预览'}
     const crop = boxes.length ? changeCrop(boxes,width/height) : {x:0,y:0,w:100,h:100}
@@ -339,7 +369,8 @@ function designPreview(picture, source, run, menus, apply) {
     expand.hidden = false
     const suffix=(sizes.value?' · '+sizes.selectedOptions[0].textContent:'')+(modeLabel.hidden?'':' · '+modes.selectedOptions[0].textContent)
     expand.onclick = () => compareSize('修正前后对照'+suffix,width,key=>src[key],labels)
-    status.textContent = (modeLabel.hidden?'':'原字号 · ')+'预计待核对 ' + previous + ' → ' + review + '，尚未另存'
+    const themeLabel=pageDark===undefined?'':(sizes.value.startsWith('theme')?'模拟':'')+'页面'+(pageDark?'深色':'浅色')+' · '
+    status.textContent = themeLabel+(modeLabel.hidden?'':'原字号 · ')+'预计待核对 ' + previous + ' → ' + review + '，尚未另存'
     content.replaceChildren(pair)
     if (readings.length) status.append(el('div',{},readings.join(' ')))
     if (warnings.length) {
@@ -361,7 +392,7 @@ function designPreview(picture, source, run, menus, apply) {
     }
     selection=picks
     const size=sizes.value || undefined
-    modeLabel.hidden=!size?.startsWith('reading/')
+    modeLabel.hidden=!fits.find(x=>x.key===size)?.reading
     const mode=modeLabel.hidden?undefined:modes.value
     const id = ++revision
     clearTimeout(timer)
@@ -450,20 +481,20 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
     const menus=new Map(), fields=new Map()
     // 同时更新全部选项，只触发一次预览，避免显示只改了一半的结果。
     const preview = canPick && source ? designPreview(picture,source,run,menus,changes=>{
-      for (const {index,value,checked=true} of changes) {
-        const {box,target}=fields.get(index)
+      for (const {checked=true,...pick} of changes) {
+        const {box,target,choose}=fields.get(pick.index)
         box.checked=checked
         target.hidden=!checked
-        menus.get(index).value=value
-        if (checked) selected.set(index,value)
-        else selected.delete(index)
+        choose(pick)
+        if (checked) selected.set(pick.index,pick)
+        else selected.delete(pick.index)
       }
       update()
     }) : null
-    const picks = () => [...selected].map(([index,value]) => ({index,value}))
+    const picks = () => [...selected.values()]
     const update = () => {
       let n = 0, missing = false
-      for (const [i,v] of selected) { n += report.rows[i].count; missing ||= !v }
+      for (const [i,v] of selected) { n += report.rows[i].count; missing ||= !v.value }
       hint.textContent = missing ? '请为已选偏差选择目标值' : n ? '已选 ' + n + ' 处，另存新方案，不用 AI' : '勾选要修正的偏差，另存新方案，不用 AI'
       action.disabled = blocked || missing || !n
       preview?.update(action.disabled ? null : picks())
@@ -517,13 +548,20 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
             menu.setAttribute('aria-description',tip.textContent)
           }
           // 用户清空目标值时保留空选项，轮询重绘也不能重新填入推荐。
-          menu.value = selected.get(index) ?? (choices.length === 1 ? choices[0] : recommended)
+          let pair
+          function choose(pick) {
+            menu.querySelector('option[value="themes"]')?.remove()
+            pair=pick.themes?pick:null
+            if (pair) menu.append(el('option',{value:'themes',textContent:pickText(pair)}))
+            menu.value=menuValue(pick)
+          }
+          choose(selected.get(index) ?? {index,value:choices.length===1?choices[0]:recommended})
           const target = el('label',{className:'target-value',hidden:!box.checked},'修正为',menu)
-          fields.set(index,{box,target})
+          fields.set(index,{box,target,choose})
           if (choices.length > 1) sample.append(target)
           box.onchange = menu.onchange = () => {
             target.hidden = !box.checked
-            if (box.checked) selected.set(index,menu.value)
+            if (box.checked) selected.set(index,menu.value==='themes'?pair:{index,value:menu.value})
             else selected.delete(index)
             update()
           }

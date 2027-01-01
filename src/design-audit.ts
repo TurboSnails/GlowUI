@@ -9,7 +9,7 @@ import type { Measurement, Node } from './measure.ts'
 type Status = 'review' | 'unknown' | 'match'
 type Recommendation = { value: string; reason: string }
 type Row = { recommendation?: Recommendation; choices?: string[]; status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
-export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string }
+export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string; pageTheme?:Measurement['pageTheme'] }
 type AuditTarget = { node: Node; properties: string[] }
 export type AuditTargets = Map<Row, AuditTarget[]>
 const empty = (note: string): DesignAudit => ({ match: 0, review: 0, unknown: 0, rows: [], note })
@@ -47,10 +47,15 @@ export function nearbyColors(actual:string, choices:string[]) {
   })).filter(x => x.distance <= 0.08)
 }
 
+/** 区分没有通用色和多个通用色并列，后者仍留给用户选择。 */
+export function eligibleInk(actual:string, choices:string[], backgrounds:InkBackground[]) {
+  if (!backgrounds.length || !choices.length) return []
+  return nearbyColors(actual,choices).filter(x => backgrounds.every(b => b.color && contrastRatio(x.value,b.color) >= b.minimum))
+}
+
 /** 初次推荐和切换预览时共用同一试色范围，复核时使用修正后的字号、字重和背景。 */
 export function recommendInk(actual:string, choices:string[], backgrounds:InkBackground[]) {
-  if (!backgrounds.length || !choices.length) return
-  return closest(nearbyColors(actual,choices).filter(x => backgrounds.every(b => b.color && contrastRatio(x.value,b.color) >= b.minimum)))
+  return closest(eligibleInk(actual,choices,backgrounds))
 }
 
 // 只为同组所有元素都可选的值排序。推荐不参与判定，也不改变可手选的规范值。
@@ -76,6 +81,7 @@ export function auditDesign(text: string, m: Measurement, targets?: AuditTargets
     const { designSystem, summary } = lint(text.trimStart())
     const hits: AuditTargets = targets ?? new Map()
     const result = compare(designSystem, m, hits)
+    if (m.pageTheme) result.pageTheme=m.pageTheme
     if (summary.errors) {
       result.note = '规范有格式错误，仅列出可解析的项目。请核对 DESIGN.md。'
       return result

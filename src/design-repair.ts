@@ -1,11 +1,11 @@
-import { auditDesign, inkBackground, nearbyColors, recommendInk, type AuditTargets, type DesignAudit, type InkBackground } from './design-audit.ts'
+import { auditDesign, eligibleInk, inkBackground, nearbyColors, recommendInk, type AuditTargets, type DesignAudit, type InkBackground } from './design-audit.ts'
 import { hex } from './designmd.ts'
 import { check, contrast, minimumContrast, onScreen } from './check.ts'
 import { colorMath } from './color-math.ts'
 import type { Measurement, Node } from './measure.ts'
-import { currentValue, DIRECTIONS, resolveChanges, type Change, type ResolvedChange } from './patch.ts'
+import { currentValue, DIRECTIONS, resolveChanges, type Change, type ResolvedChange, type ThemeColors } from './patch.ts'
 
-export type DesignPick = { index: number; value: string }
+export type DesignPick = { index: number; value: string; themes?: ThemeColors }
 
 // 外部只能选择已有行和目标值，不能提交选择器、样式名或新样式。
 export function designPicks(report: DesignAudit | undefined, input: unknown): DesignPick[] {
@@ -18,14 +18,26 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
     // 旧报告未保存选项。正式打补丁前还会按当前实测值核对完整的规则。
     if (typeof value !== 'string' || !(row.choices ?? row.expected.split('、')).includes(value)) throw new Error('请选择规范中列出的目标值')
     seen.add(index)
+    if (item.themes!==undefined) {
+      const {light,dark,source}=item.themes ?? {}
+      if (source!==report.pageTheme?.source) throw new Error('分主题修正方式与页面不符')
+      if (!row.label.endsWith('文字颜色') || light===dark || ![light,dark].includes(value) ||
+          ![light,dark].every(v=>typeof v==='string' && /^#[0-9A-F]{6}$/.test(v) && row.choices?.includes(v)))
+        throw new Error('请为浅色和深色分别选择规范文字色')
+      return {index,value,themes:{light,dark,...(source?{source}:{})}}
+    }
     return {index,value}
   })
 }
 
-export function designPatch(spec: string, m: Measurement, locked: string[], report: DesignAudit, picks: DesignPick[]) {
+export function designPatch(spec: string, m: Measurement, locked: string[], report: DesignAudit, picks: DesignPick[],mainDark=false) {
   const targets: AuditTargets = new Map()
   const measured = auditDesign(spec, m, targets)
+  const pageTheme=report.pageTheme
+  if (pageTheme && (pageTheme.source!==m.pageTheme?.source || pageTheme.dark!==m.pageTheme.dark))
+    throw new Error('页面主题已变化，请重新出稿后再修正')
   const byNode = new Map<Node, Change[]>()
+  const themed = new Map<Node,ThemeColors>()
   const inks:{index:number;actual:string;choices:string[];selectors:string[]}[]=[]
   const fills:typeof inks=[]
   const numbers:DesignPick[][]=[]
@@ -36,7 +48,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     return row && row.count===old.count && JSON.stringify(row.locations)===JSON.stringify(old.locations) ? row : undefined
   }
   let count = 0
-  for (const {index,value} of picks) {
+  for (const {index,value,themes} of picks) {
     const old = report.rows[index]!
     const row = match(old)
     if (!row)
@@ -45,6 +57,11 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     count += row.count
     const hits=targets.get(row)!
     const property=hits[0].properties[0], choices=row.choices.filter(v=>old.choices?.includes(v) ?? false)
+    if (themes) {
+      if (themes.source!==pageTheme?.source || property!=='color' || value!==((pageTheme?.dark ?? mainDark)?themes.dark:themes.light) ||
+          !choices.includes(themes.light) || !choices.includes(themes.dark)) throw new Error('分主题文字色与主画面或规范不符')
+      for (const {node} of hits) themed.set(node,themes)
+    }
     if (property==='color' || property==='background-color') {
       const groups=property==='color' ? inks : fills
       groups.push({index,actual:row.actual,choices,selectors:hits.map(t=>t.node.selector)})
@@ -68,6 +85,11 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     // 普通微调会把同类一起改，这里只允许命中的元素，保留其余角色和屏外的样式。
     const { accepted, rejected } = resolveChanges({...m,nodes:[node]}, direction, requests, s => protectedNodes.has(s))
     if (rejected.length) throw new Error('无法修正所选偏差，' + rejected[0]!.why)
+    const themes=themed.get(node)
+    if (themes) for (const change of accepted) if (change.property==='color') {
+      change.themes=themes
+      change.reason+='（浅色 '+themes.light+'，深色 '+themes.dark+'）'
+    }
     changes.push(...accepted)
   }
   if (!changes.length) throw new Error('没有找到能直接修正的偏差')
@@ -84,7 +106,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     const choices=row.choices.filter(v=>old.choices!.includes(v))
     if (choices.length) relatedInks.push({index,actual:row.actual,choices,selectors:hits.map(t=>t.node.selector)})
   }
-  return {changes, inks, fills, typography, relatedInks, numbers, numberTargets, summary:{groups:picks.length,count,previous:report.review}}
+  return {changes, inks, fills, typography, relatedInks, numbers, numberTargets, pageTheme, summary:{groups:picks.length,count,previous:report.review}}
 }
 
 export const trialLimit=6
@@ -150,9 +172,10 @@ export async function tryDimensions(groups:DesignPick[][], test:(picks:DesignPic
   return {tried,choices,pairsTried}
 }
 
-function applied(node:Node,change:ResolvedChange) {
+function applied(node:Node,change:ResolvedChange,dark?:boolean) {
   const actual = currentValue(node.style,change.property)
-  return change.property.endsWith('color') ? hex(actual)?.toUpperCase() === change.value :
+  const expected=change.themes && dark!==undefined ? (dark?change.themes.dark:change.themes.light) : change.value
+  return change.property.endsWith('color') ? hex(actual)?.toUpperCase() === expected :
     !actual.includes(' ') && Math.abs(parseFloat(actual) - parseFloat(change.value)) < 0.02
 }
 
@@ -164,10 +187,10 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
   const owners=new Map(surfaces.flatMap(g=>g.ink.selectors.map(s=>[s,g] as const)))
   const minima=new Map<string,{index:number;minimum:number;ratio:number}>()
   // 只有用户当前选择需要逐张解释。临时试算不保留画面、位置或逐张颜色记录。
-  const picked=new Map(selected.map(x=>[x.index,x.value]))
-  type Sample={size:string;minimum:number;ratio:number;colors:Set<string>}
+  const picked=new Map(selected.map(x=>[x.index,x]))
+  type Sample={size:string;dark:boolean;minimum:number;ratio:number;colors:Set<string>}
   const samples=new Map<number,Map<string,Sample>>()
-  function record(group:ReturnType<typeof track>,node:Node,other:InkBackground,size:string) {
+  function record(group:ReturnType<typeof track>,node:Node,other:InkBackground,size:string,dark:boolean) {
     const {color,minimum}=other
     const ratio=contrast(node), index=group.ink.index, key=index+'/'+minimum
     if (!color || ratio===null) {group.uncertain=true;return}
@@ -176,18 +199,18 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
     if (!picked.has(index)) return
     if (!samples.has(index)) samples.set(index,new Map())
     const frames=samples.get(index)!, id=size+'/'+minimum
-    const sample=frames.get(id) ?? {size,minimum,ratio,colors:new Set<string>()}
+    const sample=frames.get(id) ?? {size,dark,minimum,ratio,colors:new Set<string>()}
     sample.ratio=Math.min(sample.ratio,ratio)
     sample.colors.add(color)
     frames.set(id,sample)
   }
-  function include(nodes:Map<string,Node>, risks:Set<string>, different:Set<string>,size='') {
+  function include(nodes:Map<string,Node>, risks:Set<string>, different:Set<string>,size='',dark=false) {
     for (const group of groups) for (const selector of group.ink.selectors) {
       const node=nodes.get(selector)
       if (!node?.text || different.has(selector)) {group.uncertain=true;continue}
       if (risks.has(selector) && (patch.inks.includes(group.ink) || patch.typography.has(selector) ||
           (node.backdropOwner && owners.has(node.backdropOwner)))) group.risk=true
-      record(group,node,inkBackground(node),size)
+      record(group,node,inkBackground(node),size,dark)
     }
     // 换底色时反过来固定文字色。逐张收集所有受该底色影响的文字，包括当前达标的位置。
     for (const [selector,group] of owners) {
@@ -197,36 +220,62 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
       const group=node.backdropOwner && owners.get(node.backdropOwner)
       if (!group || !node.text) continue
       if (risks.has(node.selector)) group.risk=true
-      record(group,node,{color:hex(node.style.color),minimum:minimumContrast(node)},size)
+      record(group,node,{color:hex(node.style.color),minimum:minimumContrast(node)},size,dark)
     }
+  }
+  // 同一主题的所有尺寸和阅读记录共用一档。即使通用色并列，也不能把它误报为主题冲突。
+  function themeChanges(alternatives:DesignPick[]) {
+    const changes=[...alternatives]
+    for (const {ink,risk,uncertain,constraints} of groups) {
+      if (!risk || !patch.inks.includes(ink)) continue
+      const index=ink.index, frames=samples.get(index)
+      if (uncertain || !frames || picked.get(index)?.themes) return []
+      if (alternatives.some(x=>x.index===index)) continue
+      if (eligibleInk(ink.actual,ink.choices,[...constraints.values()]).length) return []
+      const rows=[...frames.values()]
+      function forScheme(dark:boolean) {
+        const backgrounds=rows.filter(row=>row.dark===dark).flatMap(row=>[...row.colors].map(color=>({color,minimum:row.minimum})))
+        return recommendInk(ink.actual,ink.choices,backgrounds)
+      }
+      const light=forScheme(false), dark=forScheme(true)
+      const main=rows.find(row=>row.size==='')
+      if (!light || !dark || !main) return []
+      changes.push({index,value:main.dark?dark:light,themes:{light,dark,...(patch.pageTheme?{source:patch.pageTheme.source}:{})}})
+    }
+    return changes.some(x=>x.themes)?changes:[]
   }
   function comparisons(suggestions:DesignPick[]) {
     const {measure,label}=colorMath()
     return [...groups,...surfaces].flatMap(({ink,risk,uncertain})=>{
-      const index=ink.index, current=picked.get(index), frames=samples.get(index)
-      if (!current || !risk || uncertain || !frames || frames.size<2) return []
+      const index=ink.index, pick=picked.get(index), frames=samples.get(index)
+      if (!pick || pick.themes || !risk || uncertain || !frames || frames.size<2) return []
+      const current=pick.value
       const rows=[...frames.values()]
-      const suggested=suggestions.find(x=>x.index===index)?.value
+      const suggested=suggestions.find(x=>x.index===index)
       // 找到最接近原色、部分条件合格却无法通用的一档。用完整精度判定，最后才格式化。
       function predict(value:string,sample:Sample) {
         let minimum=Infinity
         for (const color of sample.colors) minimum=Math.min(minimum,measure(value,color))
         return minimum
       }
-      const excluded=nearbyColors(ink.actual,ink.choices).sort((a,b)=>a.distance-b.distance).find(({value})=>{
-        if (value===current || value===suggested) return false
+      // 分主题时直接对照另一档套用到所有画面的结果，让用户看清为什么不能只换一次颜色。
+      const themes=suggested?.themes
+      const excluded=themes ? undefined : nearbyColors(ink.actual,ink.choices).sort((a,b)=>a.distance-b.distance).find(({value})=>{
+        if (value===current || value===suggested?.value) return false
         const passes=rows.map(r=>predict(value,r)>=r.minimum)
         return passes.includes(true) && passes.includes(false)
       })
       if (!suggested && !excluded) return []
-      const columns=[{kind:'selected',value:current}]
+      const columns:{kind:string;value:string;themes?:ThemeColors}[]=[{kind:'selected',value:current}]
       if (excluded) columns.push({kind:'excluded',value:excluded.value})
-      if (suggested) columns.push({kind:'suggested',value:suggested})
+      if (themes) columns.push({kind:'uniform',value:current===themes.dark?themes.light:themes.dark})
+      if (suggested) columns.push({kind:'suggested',value:suggested.value,...(themes?{themes}:{})})
       return [{index,columns,rows:rows.map(sample=>({
-        size:sample.size,minimum:sample.minimum,
+        size:sample.size,minimum:sample.minimum,...(patch.pageTheme?{pageDark:sample.dark}:{}),
         cells:columns.map(c=>{
-          const ratio=c.kind==='selected'?sample.ratio:predict(c.value,sample)
-          return {ratio:label(ratio),pass:ratio>=sample.minimum}
+          const value=c.themes ? (sample.dark?c.themes.dark:c.themes.light) : c.value
+          const ratio=c.kind==='selected'?sample.ratio:predict(value,sample)
+          return {ratio:label(ratio),pass:ratio>=sample.minimum,...(c.themes?{value}:{})}
         })
       }))}]
     })
@@ -264,12 +313,17 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
   }
   const canTryBackground=()=>surfaces.some(g=>g.risk && g.ink.choices.length>1)
   const canTryColor=()=>canTryBackground() || groups.some(g=>g.risk && patch.relatedInks.includes(g.ink))
-  return {include,result,minima,evidence,backgroundChanges,canTryColor,canTryBackground,comparisons}
+  return {include,result,minima,evidence,backgroundChanges,canTryColor,canTryBackground,comparisons,themeChanges}
 }
 
 // 预览只返回数值与提示，不把页面文字、元素路径或补丁内容发给浏览器。
-export function previewFeedback(from:Measurement,next:Measurement,main:Measurement,patch:ReturnType<typeof designPatch>,batch?:ReturnType<typeof inkTrial>,size='') {
+export function previewFeedback(from:Measurement,next:Measurement,main:Measurement,patch:ReturnType<typeof designPatch>,batch?:ReturnType<typeof inkTrial>,size='',dark?:boolean) {
   const warnings:string[]=[]
+  if (patch.pageTheme) {
+    if (next.pageTheme?.source!==patch.pageTheme.source || from.pageTheme?.source!==patch.pageTheme.source || from.pageTheme.dark!==next.pageTheme.dark)
+      throw new Error('页面主题标记不一致，请逐张检查')
+    dark=next.pageTheme.dark
+  }
   const previous=new Map(from.nodes.map(n=>[n.selector,n]))
   const readings:string[]=[]
   const visible=(m:Measurement)=>new Map(m.nodes.filter(n=>onScreen(m,n)).map(n=>[n.selector,n]))
@@ -280,7 +334,7 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
   const different=new Set<string>()
   for (const change of patch.changes) {
     const selector=change.selectors[0], a=original.get(selector), b=current.get(selector)
-    if (b && (!a || a.kind!==b.kind || a.text!==b.text || !applied(b,change))) different.add(selector)
+    if (b && (!a || a.kind!==b.kind || a.text!==b.text || !applied(b,change,dark))) different.add(selector)
   }
   if (different.size) warnings.push('有 '+different.size+' 个目标与主画面内容不同或未达到修正值，请核对整屏。')
   const risks=new Set<string>()
@@ -317,7 +371,7 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
     trial.include(original,risks,new Set())
   }
   assess(current,batch?'':main===next?'主画面':'所选画面',false)
-  trial.include(current,risks,different,size)
+  trial.include(current,risks,different,size,dark)
   const findings=check(from,next)
   const layout=new Set(findings.map(f=>f.rule))
   const prior=warnings.length

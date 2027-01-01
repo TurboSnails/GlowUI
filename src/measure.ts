@@ -88,8 +88,9 @@ export type Node = {
   /** 它表示的内容：自身文字；图标、圆点和外框则取里面或紧挨着的短文字。用来只改“已取消”这样的某一种。 */
   about?: string
 }
+export type PageTheme = {source:'data-theme'|'data-bs-theme'|'class';dark:boolean}
 /** top：当前滚动到的位置。节点坐标是整页坐标。step：翻一屏滚动多少。lead：滚动区上方固定不动的高度。 */
-export type Measurement = { rootFontSize?: number; tabFlows?:Record<string,string>; width: number; height: number; top: number; step?: number; lead?: number; scrollWidth: number; scrollHeight: number; nodes: Node[]; motion?:MotionSample[] }
+export type Measurement = { pageTheme?:PageTheme; rootFontSize?: number; tabFlows?:Record<string,string>; width: number; height: number; top: number; step?: number; lead?: number; scrollWidth: number; scrollHeight: number; nodes: Node[]; motion?:MotionSample[] }
 
 export const screens = (m: Measurement) => 1 + Math.max(0, Math.ceil((m.scrollHeight - m.height) / (m.step ?? m.height)))
 
@@ -816,7 +817,15 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
       if (button && enter) enter.button=visibleButtons.get(button)
     }
     const d = document.documentElement
-    return { identities,nativeKeys,anchors,fields, submission, links, m:{ rootFontSize: parseFloat(getComputedStyle(d).fontSize), ...(Object.keys(tabFlows).length?{tabFlows}:{}), ...(motion.length?{motion}:{}),width: innerWidth, height: innerHeight, top: round(down), step: main?.clientHeight ?? innerHeight, lead: main ? round(main.getBoundingClientRect().top) : 0, scrollWidth: d.scrollWidth, scrollHeight: d.scrollHeight + (main ? main.scrollHeight - main.clientHeight : 0), nodes } }
+    // 只识别根元素上唯一且明确的主题标记。组件局部属性及自定义主题名不代表整页。
+    const markers:PageTheme[]=[]
+    for (const source of ['data-theme','data-bs-theme','class'] as const) {
+      for (const mode of ['light','dark']) {
+        if (source==='class' ? d.classList.contains(mode) : d.getAttribute(source)===mode)
+          markers.push({source,dark:mode==='dark'})
+      }
+    }
+    return { identities,nativeKeys,anchors,fields, submission, links, m:{ ...(markers.length===1?{pageTheme:markers[0]}:{}),rootFontSize: parseFloat(getComputedStyle(d).fontSize), ...(Object.keys(tabFlows).length?{tabFlows}:{}), ...(motion.length?{motion}:{}),width: innerWidth, height: innerHeight, top: round(down), step: main?.clientHeight ?? innerHeight, lead: main ? round(main.getBoundingClientRect().top) : 0, scrollWidth: d.scrollWidth, scrollHeight: d.scrollHeight + (main ? main.scrollHeight - main.clientHeight : 0), nodes } }
   }, [STYLE_PROPS, MAIN, forReading, withPaths || !!mode, mode, widgets, animations] as const).finally(()=>Promise.all([widgets?.dispose(),animations.dispose()]))
   if (anchors.length) rememberAuditAnchors(result.m,anchors)
   for (const [index,keys] of nativeKeys) rememberIdentifiers(result.submission.native!.controls[index]!,keys)

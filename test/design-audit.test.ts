@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withBrowser } from '../src/browser.ts'
 import { designPatch, designPicks, inkTrial, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
-import { toCss } from '../src/patch.ts'
+import { mergeChanges, toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
 import { auditDesign } from '../src/design-audit.ts'
 
@@ -198,6 +198,70 @@ test('配色依据区分大字与正文，逐行取各处最小值，遇到未�
       previewFeedback(m,await measure(p),next,patch,trial,'320x740')
       assert.deepEqual(trial.comparisons([]),[])
     } finally {await p.close()}
+  })
+})
+
+test('页面主题只识别明确的根标记，按类名切换时每个选择器都遵守页面主题',async()=>{
+  const rules='---\nname: Order\ncolors:\n  gray: "#737373"\n  muted: "#808080"\n---\n# Order'
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({colorScheme:'light'})
+    try {
+      for(const attrs of ['data-theme="custom"','class="light dark"','data-theme="light" data-bs-theme="dark"','class="highlight"']){
+        await page.setContent('<html '+attrs+'><body><p data-theme="dark">局部</p></body></html>')
+        assert.equal((await measure(page)).pageTheme,undefined)
+      }
+      await page.setContent('<html class="site dark"><style>p{color:#727272;background:white}.dark p{background:#121212}</style><p id="order">取件</p><p id="queue">排队</p></html>')
+      const m=await measure(page), report=auditDesign(rules,m)
+      assert.deepEqual(report.pageTheme,{source:'class',dark:true})
+      const index=report.rows.findIndex(x=>x.label==='文字颜色')
+      const pick={index,value:'#808080',themes:{light:'#737373',dark:'#808080',source:'class'}}
+      const picks=designPicks(report,[pick])
+      const {changes}=designPatch(rules,m,[],report,picks)
+      const selectors=changes.flatMap(c=>c.selectors)
+      assert.equal(selectors.length,2)
+      const css=toCss([{...changes[0],selectors}])
+      assert.doesNotMatch(css,/prefers-color-scheme/)
+      await page.addStyleTag({content:css})
+      for (const mode of ['dark','light','','dark']) {
+        await page.evaluate(mode=>document.documentElement.className='site '+mode,mode)
+        const values=await page.locator('p').evaluateAll(els=>els.map(el=>getComputedStyle(el).color))
+        assert.deepEqual(values,Array(2).fill(mode==='dark'?'rgb(128, 128, 128)':'rgb(115, 115, 115)'))
+      }
+      await page.evaluate(()=>document.documentElement.className='site light')
+      const other=await measure(page)
+      assert.throws(()=>designPatch(rules,other,[],report,picks),/主题已变化/)
+    } finally {await page.close()}
+  })
+})
+
+test('分主题试色按浏览器偏好归组，同一主题内有冲突不拆分，手选通用色会移除旧主题规则',async()=>{
+  const rules='---\nname: Order\ncolors:\n  paper: "#FFFFFF"\n  night: "#121212"\n  gray: "#737373"\n  muted: "#808080"\n---\n# Order'
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    try {
+      await page.setContent('<style>p{font:16px/1.5 sans-serif;background:white;color:#727272}</style><p>通知</p>')
+      const from=await measure(page), report=auditDesign(rules,from)
+      const index=report.rows.findIndex(x=>x.label==='文字颜色')
+      const pick={index,value:'#737373'}, themes={light:'#737373',dark:'#808080'}
+      const patch=designPatch(rules,from,[],report,[pick])
+      const trial=inkTrial(patch,[pick])
+      await page.addStyleTag({content:toCss(patch.changes)})
+      const light=await measure(page)
+      previewFeedback(from,light,light,patch,trial,'',false)
+      await page.addStyleTag({content:'p{background:#121212}'})
+      const dark=await measure(page)
+      previewFeedback(from,dark,light,patch,trial,'390x844-dark',true)
+      assert.deepEqual(trial.themeChanges([]),[{...pick,themes}])
+      // 深色模式下也可能有白底内容，不能按底色把它错误地分到浅色模式。
+      previewFeedback(from,light,light,patch,trial,'820x1180-dark',true)
+      assert.deepEqual(trial.themeChanges([]),[])
+      const pair=designPicks(report,[{...pick,themes}])
+      const fixed=designPatch(rules,from,[],report,pair)
+      assert.throws(()=>designPatch(rules,from,[],report,pair,true),/主画面/)
+      assert.throws(()=>designPatch(rules,from,fixed.changes[0].selectors,report,pair),/锁定/)
+      assert.match(toCss(fixed.changes),/prefers-color-scheme: dark/)
+      assert.equal(toCss(mergeChanges(fixed.changes,patch.changes)),toCss(patch.changes))
+    } finally {await page.close()}
   })
 })
 

@@ -408,7 +408,8 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     async previewDesign(b) {
       if (busy) throw new Error('正在处理，请稍等')
       const r = getRun(at(b.page), b.run)
-      if (b.size!==undefined && (typeof b.size!=='string' || (!b.size.startsWith('reading/') && (!checkedSize(b.size) || !r.fit?.some(x=>x.size===b.size && x.shot)))))
+      const key=r.designAudit?.pageTheme && typeof b.size==='string' && b.size.startsWith('theme/') ? b.size.slice(6) : b.size
+      if (key!==undefined && !(b.size==='theme' && r.designAudit?.pageTheme) && (typeof key!=='string' || (!key.startsWith('reading/') && (!checkedSize(key) || !r.fit?.some(x=>x.size===key && x.shot)))))
         throw new Error('请选择已检查的尺寸')
       if (!site && !p.url) {
         site = await openSite()

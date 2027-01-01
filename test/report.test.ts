@@ -122,6 +122,15 @@ function withChanges() {
   return run
 }
 
+test('分主题文字色在离线报告和源码修改要求中同时列出两档值',async()=>{
+  const r=withChanges()
+  Object.assign(r.changes[0],{property:'color',value:'#808080',themes:{light:'#737373',dark:'#808080'}})
+  const html=readFileSync(saveReport(c,r,false,{changes:true}),'utf8')
+  const {changeList}=await import('../src/generate.ts')
+  for (const text of [html,changeList(r.changes)]) assert.match(text,/浅色 #737373 \/ 深色 #808080（prefers-color-scheme）/)
+  assert.doesNotMatch(html,/private-1|rationale/)
+})
+
 test('改动清单单独选择，文字版不读截图，不展示标注、意见和无效位置',()=>{
   const r=withChanges(), dir=runDir(r.case,r.id)
   assert.throws(()=>saveReport(c,undefined,false,{changes:true}),/逐条样式/)

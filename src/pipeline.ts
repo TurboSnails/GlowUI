@@ -457,6 +457,49 @@ function previewTarget(c:Case,parent:Run,size:unknown) {
 
 type ReadingTarget={report:ReadingReport;archive:string|null}
 type PreviewSize={key:string;screen?:number;shots:boolean;checkedAt?:number;reading?:ReadingTarget}
+class ThemeSimulationError extends Error {}
+
+type ThemeFrame={m:Measurement;png:Buffer}
+
+// 先对齐原主题截图。只在独立上下文切换已识别的根标记，不点击控件或保存站点偏好。
+async function switchPageTheme(page:Page,expected:ThemeFrame,actual:Measurement,live:boolean) {
+  const theme=expected.m.pageTheme
+  if (!theme || actual.pageTheme?.source!==theme.source || actual.pageTheme.dark!==theme.dark ||
+      !expected.png.equals(await page.screenshot({animations:'disabled'})))
+    throw new Error('模拟前的页面与原主题截图不同，请重新检查')
+  let missing=false
+  page.on('requestfailed',req=>{if (['image','font','stylesheet'].includes(req.resourceType())) missing=true})
+  if (live) await page.context().setOffline(true)
+  await page.evaluate(({source,dark})=>{
+    const root=document.documentElement, value=dark?'light':'dark'
+    if (source==='class') root.classList.replace(dark?'dark':'light',value)
+    else root.setAttribute(source,value)
+  },theme)
+  await calm(page)
+  return (m:Measurement)=>{
+    if (m.pageTheme?.source!==theme.source || m.pageTheme.dark===theme.dark)
+      throw new Error('网站恢复了原主题，无法模拟另一主题')
+    if (missing) throw new ThemeSimulationError('模拟主题所需的图片、字体或样式未加载，请核对完整页面。')
+  }
+}
+function requireThemeChange(changed:boolean) {
+  if (!changed) throw new ThemeSimulationError('切换主题标记后画面没有变化，无法确认另一主题。')
+}
+async function simulateTheme(b:Browser,c:Case,main:Shot,html:string|undefined,changes:ResolvedChange[],compare?:Comparison) {
+  const {page}=await open(b,c,html)
+  try {
+    const live=!html && c.source.kind==='url'
+    if (!html && changes.length) {
+      await page.addStyleTag({content:toCss(changes,true)})
+      if (live) await calm(page)
+    }
+    const read=async()=> (await measureAt(page,main.m,{reading:'preview',compare})).m
+    const checkTheme=await switchPageTheme(page,main,await read(),live)
+    const m=await read(), png=await page.screenshot({animations:'disabled'})
+    checkTheme(m)
+    return {m,png,dark:main.dark}
+  } finally {await page.context().close()}
+}
 function savedReadingTargets(parent:Run):PreviewSize[] {
   const latest=loadReading(parent.case,parent.id)
   if (!latest) return []
@@ -492,10 +535,22 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
   const after=await sampleReading(b,target,{html:candidate,changes,stopped,preview:true})
   if (stopped?.()) throw new Error('已停止')
   verify()
-  const frame=(sample:typeof before,mode:string)=>({m:sample.measurements.get(mode)!,png:sample.screenshots.get(mode)!})
-  return {from:frame(before,'normal'),next:frame(after,'normal'),risks:readingPreviewRisks(before.report,after.report),
-    readingFits:()=>readingModes.every(mode=>fitsForTrial(after.measurements.get(mode)!)),
-    display:(mode:string)=>({from:frame(before,mode),next:frame(after,mode)})}
+  const frame=(sample:typeof before,mode:string)=>({dark,m:sample.measurements.get(mode)!,png:sample.screenshots.get(mode)!})
+  const view=(a:typeof before,z:typeof after)=>({
+    from:frame(a,'normal'),next:frame(z,'normal'),risks:readingPreviewRisks(a.report,z.report),
+    readingFits:()=>readingModes.every(mode=>fitsForTrial(z.measurements.get(mode)!)),
+    display:(mode:string)=>({from:frame(a,mode),next:frame(z,mode)})
+  })
+  return {...view(before,after),simulate:async()=>{
+    verify()
+    const a=await sampleReading(b,target,{html,changes:parent.changes,stopped,preview:true,themeBase:frame(before,'normal')})
+    if (stopped?.()) throw new Error('已停止')
+    requireThemeChange([...a.screenshots].some(([mode,png])=>!png.equals(before.screenshots.get(mode)!)))
+    const z=await sampleReading(b,target,{html:candidate,changes,stopped,preview:true,themeBase:frame(after,'normal')})
+    if (stopped?.()) throw new Error('已停止')
+    verify()
+    return view(a,z)
+  }}
 }
 type PreviewSource={parent:Run;spec:string;sizes:PreviewSize[]}
 type PreviewBatch={sizes:PreviewSize[];send:(item:unknown)=>void;fresh:()=>boolean}
@@ -504,14 +559,15 @@ type PreviewBatch={sizes:PreviewSize[];send:(item:unknown)=>void;fresh:()=>boole
 export function previewAll(source:()=>PreviewSource,input:unknown,keys:unknown,busy:()=>boolean,explain:(msg:string)=>string) {
   const current=()=>{
     const {parent,spec,sizes}=source()
-    return {parent,spec,sizes:[...sizes,...savedReadingTargets(parent)]}
+    const theme=parent.designAudit?.pageTheme?[{key:'theme',shots:true}]:[]
+    return {parent,spec,sizes:[...theme,...sizes,...savedReadingTargets(parent)]}
   }
   const {parent,spec,sizes}=current()
-  const signature=({parent,spec,sizes}:PreviewSource)=>JSON.stringify([parent.id,parent.designSha,spec,
+  const signature=({parent,spec,sizes}:PreviewSource)=>JSON.stringify([parent.id,parent.designSha,parent.designAudit?.pageTheme,spec,
     sizes.map(x=>[x.key,x.screen,x.shots,x.checkedAt])])
   const initial=signature({parent,spec,sizes})
-  const known=new Set(sizes.map(x=>x.key))
-  if (!Array.isArray(keys) || keys.length!==sizes.length || new Set(keys).size!==sizes.length ||
+  const known=new Set(sizes.flatMap(x=>parent.designAudit?.pageTheme && x.key!=='theme'?[x.key,'theme/'+x.key]:[x.key]))
+  if (!Array.isArray(keys) || keys.length!==known.size || new Set(keys).size!==known.size ||
     keys.some(key=>!known.has(key))) throw new Error('检查范围已变化，请重新选择方案')
   const picks=designPicks(parent.designAudit,input)
   return async(send:PreviewBatch['send'],disconnected:()=>boolean)=>{
@@ -532,10 +588,13 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
     throw new Error('请选择有设计规范验收结果的方案')
   if (!spec || sha256(spec) !== parent.designSha) throw new Error('设计规范已更新，请按新规范出稿后再修正')
   const picks = designPicks(parent.designAudit, input)
-  const reading=typeof size==='string' && size.startsWith('reading/') ? savedReadingTargets(parent).find(x=>x.key===size)?.reading : undefined
+  const mirror=!!parent.designAudit.pageTheme && typeof size==='string' && size.startsWith('theme/')
+  const key=mirror ? size.slice(6) : size
+  const reading=typeof key==='string' && key.startsWith('reading/') ? savedReadingTargets(parent).find(x=>x.key===key)?.reading : undefined
   if (mode!==undefined && (!reading || (mode!=='normal' && mode!=='large' && mode!=='spacing')))
     throw new Error('请选择已检查的阅读设置')
-  const extra=preview && !reading && size!==undefined ? previewTarget(c,parent,size) : undefined
+  const simulate=preview && size==='theme' && !!parent.designAudit.pageTheme
+  const extra=preview && !reading && !simulate && key!==undefined ? previewTarget(c,parent,key) : undefined
   const path = (name: string) => storedPath(join(runDir(caseId,parent.id),name))
   const html = whole ? readFileSync(path('candidate.html'),'utf8') : undefined
   const expected = sha256(readFileSync(path('after.png')))
@@ -549,7 +608,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       : await render(b,c,{changes:parent.changes,reading:preview,locked:c.locked,ref:base})
     if (sha256(from.png) !== expected) throw new Error('当前画面与方案截图不同，请重新出稿后再修正')
     const apply=async(picks:ReturnType<typeof designPicks>)=>{
-      const patch = designPatch(spec,from.m,from.lockedSelectors,parent.designAudit!,picks)
+      const patch = designPatch(spec,from.m,from.lockedSelectors,parent.designAudit!,picks,c.colorScheme==='dark')
       if (stopped?.()) throw new Error('已停止')
       const changes = whole ? [] : mergeChanges(parent.changes,patch.changes)
       const candidate = whole ? await repairedHtml(b,html!,patch.changes) : undefined
@@ -574,18 +633,40 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       if (sha256(before.png)!==expected) throw new Error('当前画面与该尺寸的截图不同，请重新检查该尺寸')
       const after=await render(b,target,whole?{html:candidate,compare,reading:true}:{changes,ref,reading:true})
       if (stopped?.()) throw new Error('已停止')
-      return {from:before,next:after}
+      return {from:before,next:after,simulate:async()=>{
+        const opposite=await simulateTheme(b,target,before,html,parent.changes,compare)
+        if (stopped?.()) throw new Error('已停止')
+        requireThemeChange(!opposite.png.equals(before.png))
+        const next=await simulateTheme(b,target,after,candidate,changes,compare)
+        if (stopped?.()) throw new Error('已停止')
+        return {from:opposite,next}
+      }}
     }
     const read=(item:ReadingTarget,{candidate,changes}:Attempt)=>replayReading(b,c,parent,item,html,candidate,changes,stopped)
+    let opposite:Awaited<ReturnType<typeof simulateTheme>>|undefined
+    const otherTheme=async(attempt:Attempt)=>{
+      opposite ??= await simulateTheme(b,c,from,html,parent.changes,compare)
+      if (stopped?.()) throw new Error('已停止')
+      requireThemeChange(!opposite.png.equals(from.png))
+      const next=await simulateTheme(b,c,attempt.next,attempt.candidate,attempt.changes,compare)
+      if (stopped?.()) throw new Error('已停止')
+      return {from:opposite,next}
+    }
+    if (simulate) return {...result,simulated:await otherTheme(selected)}
     if (reading) {
-      const view=await read(reading,selected)
+      const original=await read(reading,selected)
+      const view=mirror ? await original.simulate() : original
       return {...result,reading:{...view,display:view.display(mode ?? 'normal')}}
     }
-    if (extra) return {...result,...await replay(extra,selected)}
+    if (extra) {
+      const view=await replay(extra,selected)
+      return mirror ? {...result,simulated:await view.simulate()} : {...result,from:view.from,next:view.next}
+    }
     if (batch) {
       const trial=inkTrial(selected.patch,picks)
-      type View={from:{m:Measurement};next:{m:Measurement};readingFits?:()=>boolean;risks?:ReturnType<typeof readingPreviewRisks>}
-      const viewAt=async(item:PreviewSize,attempt:Attempt):Promise<View>=>{
+      type View={from:{m:Measurement};next:{m:Measurement;dark:boolean};readingFits?:()=>boolean;risks?:ReturnType<typeof readingPreviewRisks>}
+      const viewAt=async(item:PreviewSize,attempt:Attempt):Promise<View & {simulate?:()=>Promise<View>}>=>{
+        if (item.key==='theme') return otherTheme(attempt)
         if (item.reading) return read(item.reading,attempt)
         if (!item.shots) throw new Error('缺少截图')
         const target=previewTarget(c,parent,item.key)
@@ -596,7 +677,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       let complete=true, layoutRisk=false
       // 试算和当前选择共用风险判定。每档独立重放，不能把试算背景混入所选文字色的推荐。
       const assess=(size:string,{from,next,readingFits,risks=[]}:View,attempt:Attempt,colors=trial)=>{
-        const {warnings,readings,layoutRisk:layout,onlyContrast}=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors,size)
+        const {warnings,readings,layoutRisk:layout,onlyContrast}=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors,size,next.dark)
         const previous=auditDesign(spec,from.m), current=auditDesign(spec,next.m)
         if (attempt!==selected) {
           const score=scores.get(size)
@@ -611,20 +692,36 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         warnings.push(...risks.map(x=>x.message))
         scores.set(size,{review:current.review,unknown:current.unknown})
         layoutRisk ||= layout || risks.some(r=>r.mode!=='normal')
-        batch.send({size,previous:previous.review,review:current.review,warnings,readings,mode:risks[0]?.mode})
+        batch.send({size,previous:previous.review,review:current.review,warnings,readings,mode:risks[0]?.mode,pageDark:next.m.pageTheme?.dark})
+      }
+      // 原记录和模拟画面成对重放，预览与每次候选验证都必须走完同一组条件。
+      const visit=async(attempt:Attempt,accept:(key:string,view:View)=>boolean)=>{
+        for (const item of batch.sizes) {
+          if (stopped?.()) throw new Error('已停止')
+          const paired=!!attempt.patch.pageTheme && item.key!=='theme'
+          let key=item.key
+          try {
+            const view=await viewAt(item,attempt)
+            if (!accept(key,view)) return false
+            if (paired) {
+              key='theme/'+item.key
+              if (stopped?.()) throw new Error('已停止')
+              if (!accept(key,await view.simulate!())) return false
+            }
+          } catch(e) {
+            if (stopped?.()) throw new Error('已停止')
+            if (attempt!==selected) return false
+            complete=false
+            const error=(e as Error).message.includes('截图不同')?'当前画面与截图不同，请重新检查这个尺寸。':'无法复核，请重新检查这个尺寸。'
+            const themeError=e instanceof ThemeSimulationError?e.message:'无法稳定模拟另一主题，请核对页面主题设置。'
+            batch.send({size:key,error:key==='theme' || key!==item.key?themeError:item.reading ? error.replace('这个尺寸','阅读设置') : error})
+            if (paired && key===item.key) batch.send({size:'theme/'+key,error:'原记录无法复核，已跳过主题模拟。'})
+          }
+        }
+        return true
       }
       assess('',result,selected)
-      for (const item of batch.sizes) {
-        if (stopped?.()) throw new Error('已停止')
-        try {
-          assess(item.key,await viewAt(item,selected),selected)
-        } catch(e) {
-          if (stopped?.()) throw new Error('已停止')
-          complete=false
-          const error=(e as Error).message.includes('截图不同')?'当前画面与截图不同，请重新检查这个尺寸。':'无法复核，请重新检查这个尺寸。'
-          batch.send({size:item.key,error:item.reading ? error.replace('这个尺寸','阅读设置') : error})
-        }
-      }
+      await visit(selected,(key,view)=>{assess(key,view,selected);return true})
       const ensureFresh=()=>{
         if (stopped?.()) throw new Error('已停止')
         if (!batch.fresh()) throw new Error('规范或检查记录已变化，请刷新页面后重新检查。')
@@ -660,10 +757,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
             return status==='pass'
           }
           if (!accepts('',{from,next:attempt.next})) return
-          for (const item of batch.sizes) {
-            if (stopped?.()) throw new Error('已停止')
-            if (!accepts(item.key,await viewAt(item,attempt))) return
-          }
+          if (!await visit(attempt,accepts)) return
           if (!needsColor) return colors
           planColors(replacements,colors)
         } catch {
@@ -701,12 +795,22 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           if (verified) break
         }
       }
+      // 通用色无解时，分主题候选也必须重新渲染。只要有一张未通过，就不显示试用入口。
+      const colors=complete?trial.result():{alternatives:[],unresolved:[]}
+      let themed:DesignPick[]|undefined
+      if (colors.unresolved.length && !layoutRisk && !background && !extension) {
+        const plan=trial.themeChanges(colors.alternatives)
+        if (plan.length) {
+          ensureFresh()
+          batch.send({testingThemes:true})
+          if (await testValues(plan,false)) themed=plan
+        }
+      }
       ensureFresh()
       const relatedBlocked=relatedRisk && !background && !extension && !mixed?.changes.length && !dimensions?.choices.length && !dimensions?.pair
       const backgroundBlocked=complete && !layoutRisk && trial.canTryBackground() && !background && !extension
-      const colors=complete?trial.result():{alternatives:[],unresolved:[]}
-      const comparisons=complete?trial.comparisons([...colors.alternatives,...(background?.changes ?? [])]):[]
-      batch.send({done:true,complete,dimensions,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,...colors})
+      const comparisons=complete?trial.comparisons(themed ?? [...colors.alternatives,...(background?.changes ?? [])]):[]
+      batch.send({done:true,complete,dimensions,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,themed,...colors})
     }
     return result
   })
@@ -716,17 +820,18 @@ export async function previewDesign(parent: Run, spec: string, input: unknown, s
   const result=await renderDesignRepair(parent,spec,input,{preview:true,stopped,size,mode})
   const {patch,main}=result
   const reading='reading' in result ? result.reading : undefined
-  const {from,next}=reading ?? result
+  const simulated='simulated' in result ? result.simulated : undefined
+  const {from,next}=reading ?? simulated ?? result
   // 放大与间距只用于展示和阅读风险比较。规范与文字色始终以原字号画面为准。
-  const view=reading?.display ?? result
-  const feedback=previewFeedback(from.m,next.m,main,patch)
+  const view=reading?.display ?? simulated ?? result
+  const feedback=previewFeedback(from.m,next.m,main,patch,undefined,'',next.dark)
   if (reading) feedback.warnings.push(...reading.risks.map(x=>x.message))
   const selected = new Set(patch.changes.flatMap(change => change.selectors))
   const boxes = [view.from.m,view.next.m].flatMap(m => m.nodes.filter(n => selected.has(n.selector))
     .map(n => issueLocation(m,n,n.shownRect ?? n.rect).box).filter(box => box !== undefined))
   const canTry=(patch.numbers.length>0 && (feedback.layoutRisk || !!reading?.risks.some(r=>r.mode!=='normal'))) ||
     (feedback.canTryColor && feedback.onlyContrast)
-  return {canTry,png:view.next.png.toString('base64'), width:view.next.m.width, height:view.next.m.height, boxes, review:auditDesign(spec,next.m).review,
+  return {canTry,pageDark:next.m.pageTheme?.dark,png:view.next.png.toString('base64'), width:view.next.m.width, height:view.next.m.height, boxes, review:auditDesign(spec,next.m).review,
     ...(size===undefined?{}:{before:view.from.png.toString('base64'),previous:auditDesign(spec,from.m).review}),...feedback}
 }
 
@@ -964,7 +1069,7 @@ function checkSize({ width, height }: Size, scale: number) {
 
 // 预览和正式检查共用同一套浏览器测量。预览不保存报告，也不生成本地文字比对密钥。
 async function sampleReading(b:Browser,c:Case,
-  {html,changes,progress,plan,stamp,stopped,preview}:{preview?:boolean;html?:string;changes?:ResolvedChange[];progress?:ReadingOptions['progress'];plan?:Recheck;stamp?:boolean;stopped?:()=>boolean}) {
+  {html,changes,progress,plan,stamp,stopped,preview,themeBase}:{themeBase?:ThemeFrame;preview?:boolean;html?:string;changes?:ResolvedChange[];progress?:ReadingOptions['progress'];plan?:Recheck;stamp?:boolean;stopped?:()=>boolean}) {
   const reading=preview?'preview':true
   const measurements=new Map<string,Measurement>()
   const { width, height, scale } = c.viewport
@@ -979,9 +1084,11 @@ async function sampleReading(b:Browser,c:Case,
       await page.addStyleTag({ content: toCss(changes, true) })
       if (live) await calm(page)
     }
+    const checkTheme=themeBase ? await switchPageTheme(page,themeBase,await measure(page,reading),live) : undefined
     const base = await measure(page, reading), basePointer = await pointerBlocks(page)
     measurements.set('normal',base)
     screenshots.set('normal', await page.screenshot({ animations: 'disabled' }))
+    checkTheme?.(base)
     progress?.('正在检查原字号对比度')
     const watched=watchedColors(plan,{width,height,screen:c.screen ?? 1,dark:c.colorScheme==='dark'})
     contrast=await readingContrast(page, base, watched, stamp || watched.length ? c.id : undefined)
@@ -996,6 +1103,7 @@ async function sampleReading(b:Browser,c:Case,
         tests.push({ mode, findings: [...readingFindings(base, next, mode), ...condense(blocked)] })
         measurements.set(mode,next)
         screenshots.set(mode, await page.screenshot({ animations: 'disabled' }))
+        checkTheme?.(next)
       } finally {
         await reset.evaluate(restore => restore())
         await reset.dispose()
