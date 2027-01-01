@@ -2,10 +2,10 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { withBrowser } from '../src/browser.ts'
-import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, paddingAfterClip, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
+import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, lockedButtonProbes, paddingAfterClip, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
 import { mergeChanges, toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
-import { auditDesign, withGapAlerts, type AuditTargets, type DesignAudit } from '../src/design-audit.ts'
+import { auditDesign, blockedButtonPairs, withGapAlerts, type AuditTargets, type DesignAudit } from '../src/design-audit.ts'
 
 const spec = `---
 name: Shop
@@ -1190,6 +1190,23 @@ test('间距已到上限时只试算当前两个按钮的内边距，固定宽�
         assert.equal(patch.changes.length,4)
         assert.deepEqual([...new Set(patch.changes.map(c=>c.property))].sort(),vertical?['padding-bottom','padding-top']:['padding-left','padding-right'])
         assert.throws(()=>designPatch(rules,before,patch.changes[2].selectors,report,picks),/锁定/)
+        // 只剩一侧可改时，每侧要从 1px 加到 2px。手选仍保留整组，另一排不参与。
+        const locked=patch.changes[2].selectors
+        const blank=new Set([index])
+        assert.deepEqual(lockedButtonProbes(report,before,locked,picks,new Set()),picks)
+        const probe=lockedButtonProbes(report,before,locked,picks,blank)
+        assert.deepEqual(probe,[{index,value:'2px',buttonLocked:'1',buttonSubset:'0'}])
+        assert.throws(()=>designPicks(report,[{...probe[0],value:'1px'}]),/按钮/)
+        const one=designPatch(rules,before,locked,report,designPicks(report,probe))
+        assert.equal(one.summary.count,1)
+        assert.equal(one.buttonTargets.size,2)
+        assert.equal(one.changes.length,2)
+        assert.throws(()=>designPatch(rules,before,[],report,probe),/锁定.*变化/)
+        const style=await page.addStyleTag({content:toCss(one.changes,true)})
+        const widened=await measure(page,'preview')
+        assert.deepEqual(previewFeedback(before,widened,widened,one).warnings,[])
+        assert.equal(await page.locator('#date button').last().evaluate(el=>getComputedStyle(el).padding),'0px')
+        await style.evaluate(el=>el.parentNode!.removeChild(el))
         assert.throws(()=>designPicks(report,[{index,value:'3px'}]),/规范/)
         assert.throws(()=>designPicks(report,[{index:report.rows.findIndex(r=>r.buttonFor!==undefined && !r.gapProbe),value:'1px'}]),/待核对/)
         await page.addStyleTag({content:toCss(patch.changes,true)})
@@ -1356,7 +1373,7 @@ test('整周连续六对日期只改三个按钮，按实测顺序覆盖每一�
   })
 })
 
-test('整周日期在多画面有不同缺口时按最严格值覆盖，重复提醒不改变选择，环和旧记录保留整组',()=>{
+test('整周日期在多画面有不同缺口时按最严格值覆盖，重复提醒不改变选择，旧记录保留整组',()=>{
   const slots=[0,1,2,3,4,5,6]
   const locations=slots.map(i=>({path:'nav > button:nth-of-type('+(i+1)+')'}))
   const report:DesignAudit={match:1,review:0,unknown:0,rows:[
@@ -1370,8 +1387,11 @@ test('整周日期在多画面有不同缺口时按最严格值覆盖，重复�
   const normal=slots.slice(1).map(i=>pair(i-1,i,2))
   const choose=(more:typeof normal)=>withGapAlerts(report,[{findings:normal}],[{tests:[{mode:'large',findings:more}]}])!.rows[1]
   assert.deepEqual(choose(normal).buttonAlternative?.slots,[1,3,5])
-  assert.equal(choose([pair(0,6,2)]).buttonAlternative,undefined)
+  assert.deepEqual(choose([pair(0,6,2)]).buttonAlternative?.slots,[0,2,4,6])
   assert.equal(choose([pair(0,1)]).buttonAlternative,undefined)
+  const old:DesignAudit={...report,rows:[{...report.rows[0],gapRisk:10},
+    {...report.rows[1],buttonMain:slots,buttonPairs:[[0,1,2],[1,2,2]]}]}
+  assert.equal(withGapAlerts(old,[],[])!.rows[1].buttonAlternative,undefined)
   // 穷举同一条日期栏上 64 种窄屏缺口组合，每种都与 128 个可能的按钮集合核对。
   const all=Array.from({length:128},(_,mask)=>slots.filter(i=>mask & (1<<i)))
   for (let mask=0;mask<64;mask++) {
@@ -1383,4 +1403,117 @@ test('整周日期在多画面有不同缺口时按最严格值覆盖，重复�
     assert.equal(selected.length,Math.min(...all.filter(enough).map(s=>s.length)))
     assert.deepEqual(choose([...harder,...normal]).buttonAlternative?.slots ?? slots,selected)
   }
+  // 增加周日与周一的边，再逐一添加跨日换位形成的交叉关系。
+  const ring=[...normal,pair(6,0,2)]
+  const chords=slots.flatMap(i=>slots.filter(j=>j>i+1 && j-i<6).map(j=>[i,j]))
+  for (let mask=0;mask<256;mask++) {
+    const extra=chords.filter((_,k)=>mask & (1<<k)).map(([i,j])=>pair(i,j,2))
+    const more=[pair(6,0,2),...extra]
+    const selected=choose(more).buttonAlternative!.slots
+    const enough=(set:number[])=>[...ring,...extra].every(edge=>edge.locations.some(p=>set.includes(locations.indexOf(p))))
+    assert.ok(enough(selected))
+    assert.equal(selected.length,Math.min(...all.filter(enough).map(s=>s.length)))
+    assert.deepEqual(choose(more.reverse()).buttonAlternative?.slots,selected)
+  }
+})
+
+test('上课日窄屏从周日开始，三个按钮的方案漏掉周日和周一，改四个能同时通过两种顺序',async()=>{
+  const rules='---\nname: Classes\nspacing:\n  small: 2px\n  max: 8px\n---\n# Classes'
+  const {repairedGapFindings,gapKey}=await import('../src/target-spacing.ts')
+  const html=readFileSync(new URL('./fixtures/class-days.html',import.meta.url),'utf8')
+  await withBrowser(async browser=>{
+    const page=await browser.newPage()
+    try {
+      const render=async(width:number,css='')=>{
+        await page.setViewportSize({width,height:740})
+        await page.setContent(html)
+        if (css) await page.addStyleTag({content:css})
+        return measure(page,'preview')
+      }
+      const main=await render(390),small=await render(320)
+      const audit=auditDesign(rules,main)
+      const single=withGapAlerts(audit,[],[])!
+      const index=single.rows.findIndex(r=>r.buttonSlots)
+      const pick={index,buttonScope:'0,1,2,3,4,5,6',value:'2px'}
+      const first={...pick,buttonSubset:'1,3,5'}
+      const partial=designPatch(rules,main,[],single,designPicks(single,[first]))
+      const changed=await render(320,toCss(partial.changes,true))
+      assert.match(previewFeedback(small,changed,changed,partial).warnings.join(),/误触/)
+      const nav=small.nodes.find(n=>n.tag==='nav')!
+      const findings=repairedGapFindings(small,new Set([gapKey(nav.selector,'column-gap')]))
+      const both=withGapAlerts(audit,[{findings,key:'320x740'}],[])!
+      const all=designPatch(rules,main,[],both,designPicks(both,[pick]))
+      const shifted=await render(390,toCss(all.changes,true))
+      assert.match(previewFeedback(main,shifted,shifted,all).warnings.join(),/位移超过 12px，最大位移 14px/)
+      const next=both.rows[index].buttonAlternative
+      assert.equal(next?.slots.length,4)
+      assert.throws(()=>designPicks(both,[first]),/按钮.*变化/)
+      const candidate={...pick,buttonSubset:next!.slots.join(',')}
+      assert.deepEqual(all.numbers[0][0],candidate)
+      const plan=designPatch(rules,main,[],both,designPicks(both,[candidate]))
+      const css=toCss(plan.changes,true)
+      const fixed=await render(390,css)
+      for (const [before,after] of [[main,fixed],[small,await render(320,css)]]) {
+        assert.deepEqual(previewFeedback(before,after,fixed,plan).warnings,[])
+        const buttons=after.nodes.filter(n=>n.tag==='button')
+        const centers=buttons.map(n=>n.tapBox!.x+n.tapBox!.w/2).sort((a,b)=>a-b)
+        assert.ok(centers.slice(1).every((c,i)=>c-centers[i]>=24))
+        const original=before.nodes.filter(n=>n.tag==='button')
+        assert.equal(Math.max(...buttons.map((n,i)=>Math.abs(original[i].rect.x-n.rect.x))),8)
+      }
+    } finally {await page.close()}
+  })
+})
+
+test('跨屏形成的多个环独立处理，长环按实际相邻关系选择，大型交叉组仍覆盖每一对',()=>{
+  const check=(lengths:number[],cross=false)=>{
+    const size=lengths.reduce((sum,n)=>sum+n,0)
+    const locations=Array.from({length:size},(_,i)=>({path:'nav > button:nth-of-type('+(i+1)+')'}))
+    const pairs:[number,number,number][]=[]
+    let offset=0
+    for (const n of lengths) {
+      for (let i=0;i<n;i++) {
+        pairs.push([offset+i,offset+(i+1)%n,2])
+        if (cross) pairs.push([offset+i,offset+(i+3)%n,2])
+      }
+      offset+=n
+    }
+    const report:DesignAudit={match:1,review:0,unknown:0,rows:[
+      {status:'match',label:'列间距',actual:'8px',expected:'2px、8px',count:1,locations:[{path:'nav'}],gapAxis:'column-gap',gapRisk:10},
+      {status:'match',label:'按钮',actual:'0px',expected:'2px、8px',count:size,locations,buttonFor:0,buttonMain:locations.map((_,i)=>i),buttonPairs:pairs,choices:['2px','8px']}
+    ]}
+    const choose=()=>withGapAlerts(report,[],[])!.rows[1].buttonAlternative!
+    const {value,slots}=choose()
+    assert.equal(value,'2px')
+    assert.ok(slots.length<size)
+    const kept=new Set(slots)
+    assert.ok(pairs.every(([i,j])=>kept.has(i) || kept.has(j)))
+    pairs.reverse()
+    assert.deepEqual(choose().slots,slots)
+    return slots.length
+  }
+  assert.equal(check([3,4,7,100,101]),2+2+4+50+51)
+  assert.equal(check([6,10,20],true),18)
+  check([21,53],true)
+})
+
+test('锁定冲突去重时取最大缺口，区分可改端数，保留亚像素和完整计数',()=>{
+  const row:DesignAudit['rows'][number]={
+    status:'match',label:'内边距',actual:'1px',expected:'2px、4px',choices:['4px','2px'],
+    count:7,locations:[],mainPairCount:3,
+    buttonPairs:[[0,1,2],[1,2,3],[4,5,6.25],[1,0,3],[1,2,3.125],[3,4,4],[5,6,1]]
+  }
+  const conflicts=blockedButtonPairs(row,'0,1,3')
+  assert.equal(conflicts.max,4)
+  assert.equal(conflicts.total,4)
+  assert.deepEqual(conflicts.items,[
+    {slots:[1,0],locked:[1,0],shortfall:3,remaining:3,main:false},
+    {slots:[3,4],locked:[3],shortfall:4,remaining:1,main:false},
+    {slots:[4,5],locked:[],shortfall:6.25,remaining:.25,main:true},
+    {slots:[1,2],locked:[1],shortfall:3.125,remaining:.125,main:false}
+  ])
+  const many=blockedButtonPairs({...row,buttonPairs:Array.from({length:20},(_,i)=>[0,i+1,3+(i+1)/100])},'0')
+  assert.equal(many.total,20)
+  assert.equal(many.items.length,12)
+  assert.deepEqual(many.items[0].slots,[0,20])
 })

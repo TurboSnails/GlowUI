@@ -19,11 +19,16 @@
 #proof .proof-panes figcaption{font-size:13px;overflow-wrap:anywhere;margin:0 0 6px;padding:0}
 #proof .proof-panes .distance{color:var(--text);display:block;font-variant-numeric:tabular-nums}
 #proof .proof-panes strong{color:var(--text);display:block;font-size:14px}
-#proof .proof-panes figure>div{outline:1px solid var(--line)}
+#proof .proof-panes figure>div{outline:1px solid var(--line);position:relative;overflow:clip}
+#proof .proof-toggle{display:flex;gap:6px;align-items:center;cursor:pointer;min-height:36px}
+#proof .proof-toggle input{margin:0;accent-color:var(--accent);width:16px;height:16px}
+#proof .button-marks{position:absolute;inset:0;pointer-events:none}
+#proof .button-marks span{position:absolute;height:3px;border-radius:2px;background:var(--accent);outline:1px solid var(--accent-ink)}
+@media(forced-colors:active){#proof .button-marks span{forced-color-adjust:none;background:CanvasText;outline-color:Canvas}}
 #proof .proof-viewer{container-type:inline-size}
 @container (max-width:560px){#proof .proof-panes{grid-template-columns:minmax(0,1fr)}}
 #proof .local-view{position:relative;overflow:clip;aspect-ratio:var(--crop-ratio)}
-#proof .local-view img{position:absolute;inset:auto;left:var(--crop-x);top:var(--crop-y);width:var(--crop-width);height:var(--crop-height)}
+#proof .local-view img,#proof .local-view .button-marks{position:absolute;inset:auto;left:var(--crop-x);top:var(--crop-y);width:var(--crop-width);height:var(--crop-height)}
 /* 分隔线按可见窗口移动，裁切比例相对于整张原图。 */
 #proof .local-view img+img{clip-path:inset(0 0 0 calc(var(--start) + var(--split) * var(--span)))}
 #proof .local-view i:after{top:18px}
@@ -56,6 +61,30 @@ function compareSize(title, width, src, labels={expected:'设计稿',actual:'实
   focus.focus({preventScroll:true})
 }
 
+// 标记与截图共用同一套裁切比例。位置说明始终指整组，切换到局部时不重新编号。
+function buttonMarkers(marks,frames,controls) {
+  const toggle=el('input',{type:'checkbox',checked:true})
+  const label=el('label',{className:'proof-toggle'},toggle,'标出调整内边距的按钮')
+  controls.append(label)
+  const layers=marks.map(({boxes,axis,positions,total},i)=>{
+    const layer=el('div',{className:'button-marks','aria-hidden':'true'})
+    for (const {x,y,w,h} of boxes) {
+      const bar=el('span',{})
+      bar.style.left=x+'%'
+      bar.style.width=w+'%'
+      bar.style.top='min(calc(100% - 4px), '+(y+h)+'%)'
+      layer.append(bar)
+    }
+    frames[i].append(layer)
+    const changed=positions && positions.length<=12?
+      '从'+(axis==='x'?'左':'上')+'起调整第 '+positions.join('、')+' 个':'调整 '+boxes.length+' 个'
+    const scope=boxes.length===total?'本组 '+total+' 个按钮全部调整':changed+'，其余 '+(total-boxes.length)+' 个保留原值'
+    frames[i].previousElementSibling.append(el('span',{className:'distance'},scope))
+    return layer
+  })
+  toggle.onchange=()=>layers.forEach(layer=>layer.hidden=!toggle.checked)
+  return label
+}
 // 两种视图共用同一对截图和取景参数。切换时保留滑块、焦点和所选区域。
 function trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview) {
   const dlg=$('proof'),line=pair.querySelector('.compare')
@@ -68,6 +97,7 @@ function trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview) 
   const readings=images.map(()=>el('span',{className:'distance'}))
   const panes=el('div',{className:'proof-panes'},images.map((img,i)=>el('figure',{},
     el('figcaption',{},el('strong',{},img.alt),issue.captions?.[i],readings[i]),frames[i])))
+  const toggle=issue.buttons && issue.marks?.length===2 && buttonMarkers(issue.marks,frames,controls)
   let dual=!!issue.captions,local=!!crop
   if (spots?.length>1) {
     const menu=el('select',{'aria-label':'查看变化位置'},spots.map(({position},i)=>
@@ -100,8 +130,9 @@ function trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview) 
     zoom.textContent=local?'查看整屏':spots?'放大变化位置':'放大问题位置'
   }
   function render() {
+    if (toggle) toggle.hidden=!dual
     if (dual) {
-      frames.forEach((frame,i)=>frame.append(images[i]))
+      frames.forEach((frame,i)=>frame.prepend(images[i]))
       pair.replaceWith(panes)
     } else if (panes.parentNode) {
       line.prepend(...images)

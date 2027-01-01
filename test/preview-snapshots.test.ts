@@ -231,3 +231,30 @@ test('少改按钮的建议只保留整轮通过的版本，失败截图和成�
   assert.throws(()=>cache.read(token,'changed','large','',trial),/已变化/)
   cache.clear()
 })
+
+test('只标出替代方案涉及的按钮，保留同组邻居的序号，任一侧缺框都只展示概览',()=>{
+  const box={x:1,y:2,w:6,h:3,path:'private',text:'客户内容'}
+  const bounds={x:1,y:2,w:6,h:11,axis:'y' as const}
+  const items=[2,6,10].map(y=>({box:{...box,y},picks:[{index:5}]}))
+  const kept={index:5,unchanged:true as const}
+  const subset=items.map((v,i)=>({...v,picks:i===1?v.picks:[kept,{index:7}]}))
+  function compare(targets:typeof subset) {
+    const cache=new PreviewSnapshots(),batch=cache.beginBatch()
+    batch.capture('',{normal:{...frame,buttonBox:{...bounds,targets:items}}},details)
+    const option=batch.beginOption('buttons',[5])
+    option.capture('','normal',Buffer.from('passed'),[],{...bounds,targets})
+    option.commit()
+    const {token,options}=batch.finish('key',new Map())!
+    assert.doesNotMatch(JSON.stringify(cache.read(token,'key','normal')),/targets|private|客户内容|marks/)
+    const proof=cache.read(token,'key','normal','',options![0].trial)!
+    assert.doesNotMatch(JSON.stringify(proof),/targets|private|客户内容|picks|unchanged/)
+    assert.equal(proof.boxes.length,2)
+    cache.clear()
+    return 'marks' in proof?proof.marks:undefined
+  }
+  const marks=compare(subset)
+  assert.deepEqual(marks?.[0].positions,[1,2,3])
+  assert.deepEqual(marks?.[1],{boxes:[{x:1,y:6,w:6,h:3}],total:3,axis:'y',positions:[2]})
+  assert.equal(compare(subset.slice(1)),undefined)
+  for (const x of [-1,98,NaN]) assert.equal(compare([{...subset[0],box:{...box,x}},...subset.slice(1)]),undefined)
+})

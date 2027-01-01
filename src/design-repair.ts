@@ -1,4 +1,4 @@
-import { auditDesign, eligibleInk, inkBackground, nearbyColors, recommendInk, type AuditTargets, type DesignAudit, type InkBackground } from './design-audit.ts'
+import { auditDesign, blockedButtonPairs, eligibleInk, inkBackground, lockedButtonChoice, nearbyColors, recommendInk, type AuditTargets, type DesignAudit, type InkBackground } from './design-audit.ts'
 import { hex } from './designmd.ts'
 import { check, contrast, minimumContrast, onScreen } from './check.ts'
 import { colorMath } from './color-math.ts'
@@ -11,7 +11,7 @@ const overall=DIRECTIONS.find(d=>d.id==='overall')!
 const direction={...overall,properties:[...overall.properties,...RADIUS_PROPERTIES],
   maxDelta:{...overall.maxDelta,...Object.fromEntries(RADIUS_PROPERTIES.map(k=>[k,overall.maxDelta['border-radius']]))}}
 
-export type DesignPick = { index: number; value: string; themes?: ThemeColors; buttonScope?:string; buttonSubset?:string }
+export type DesignPick = { index: number; value: string; themes?: ThemeColors; buttonScope?:string; buttonSubset?:string; buttonLocked?:string }
 export const pickLimit=12
 
 // 外部只能选择已有行和目标值，不能提交选择器、样式名或新样式。
@@ -27,9 +27,12 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
     if (typeof value !== 'string' || !(row.choices ?? row.expected.split('、')).includes(value)) throw new Error('请选择规范中列出的目标值')
     const buttonScope=row.buttonSlots?.join(',')
     if (item.buttonScope!==buttonScope) throw new Error('需调整的按钮已变化，请重新选择并试算')
-    const buttonSubset=item.buttonSubset
-    if (buttonSubset!==undefined && (!buttonScope || !row.buttonAlternative ||
-        row.buttonAlternative.slots.join(',')!==buttonSubset || value!==row.buttonAlternative.value))
+    const {buttonSubset,buttonLocked}=item
+    if (buttonLocked!==undefined && (typeof buttonLocked!=='string' || !buttonLocked || !buttonSubset))
+      throw new Error('锁定的按钮已变化，请重新试算')
+    const plan=buttonLocked?lockedButtonChoice(row,buttonLocked):row.buttonAlternative
+    if (buttonSubset!==undefined && (!plan || (!buttonScope && !buttonLocked) ||
+        plan.slots.join(',')!==buttonSubset || value!==plan.value))
       throw new Error('需调整的按钮已变化，请重新选择并试算')
     seen.add(index)
     if (item.themes!==undefined) {
@@ -40,7 +43,32 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
         throw new Error('请为浅色和深色分别选择规范文字色')
       return {index,value,themes:{light,dark,...(source?{source}:{})}}
     }
-    return {index,value,...(buttonScope?{buttonScope}:{}),...(buttonSubset?{buttonSubset}:{})}
+    return {index,value,...(buttonScope?{buttonScope}:{}),...(buttonSubset?{buttonSubset}:{}),...(buttonLocked?{buttonLocked}:{})}
+  })
+}
+
+export class LockedButtonError extends Error {
+  conflicts:{index:number} & ReturnType<typeof blockedButtonPairs>
+  constructor(index:number,row:DesignAudit['rows'][number],locked:string) {
+    super('保留锁定按钮后，现有内边距档位无法拉开所有拥挤的按钮。请核对按钮间距或尺寸。')
+    this.conflicts={index,...blockedButtonPairs(row,locked)}
+  }
+}
+
+// 仅调整明确留空的试算项。用浏览器匹配出的真实锁定节点定位，不能拿 CSS 选择器字符串猜结构路径。
+export function lockedButtonProbes(report:DesignAudit,m:Measurement,locked:string[],picks:DesignPick[],blank:Set<number>) {
+  if (!locked.length || !blank.size) return picks
+  const protectedNodes=new Set(locked)
+  const paths=new Set(m.nodes.flatMap(n=>n.tapBox && protectedNodes.has(n.selector)?[n.tapBox.path]:[]))
+  return picks.map(pick=>{
+    const row=report.rows[pick.index]
+    if (!blank.has(pick.index) || row.buttonFor===undefined || pick.buttonSubset || pick.value!==row.gapProbe) return pick
+    const buttonLocked=row.locations.flatMap((p,i)=>paths.has(p.path)?[row.buttonSlots?.[i] ?? i]:[]).join(',')
+    if (!buttonLocked) return pick
+    if (!row.buttonPairs?.length) throw new Error('部分按钮已锁定，原记录缺少按钮间距数据，请重新检查。')
+    const plan=lockedButtonChoice(row,buttonLocked)
+    if (!plan) throw new LockedButtonError(pick.index,row,buttonLocked)
+    return {...pick,value:plan.value,buttonSubset:plan.slots.join(','),buttonLocked}
   })
 }
 
@@ -85,23 +113,29 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
       x.count===old.count && JSON.stringify(x.locations)===JSON.stringify(old.locations))
   }
   let count = 0
-  for (const {index,value,themes,buttonScope,buttonSubset} of picks) {
+  const protectedNodes = new Set(locked)
+  for (const {index,value,themes,buttonScope,buttonSubset,buttonLocked} of picks) {
     const old = report.rows[index]!
     const row = match(old)
     if (!row)
       throw new Error('偏差的位置或数量已变化，请重新出稿后再修正')
     if (!row.choices?.includes(value)) throw new Error('这项偏差不能直接修正，请选择可用的规范值')
-    const alternative=old.buttonAlternative
+    if (buttonLocked!==undefined) {
+      const actual=targets.get(row)!.flatMap(({node},i)=>protectedNodes.has(node.selector)?[old.buttonSlots?.[i] ?? i]:[]).join(',')
+      if (actual!==buttonLocked) throw new Error('锁定的按钮已变化，请重新试算')
+    }
+    const alternative=buttonLocked?lockedButtonChoice(old,buttonLocked):old.buttonAlternative
     const subset=buttonSubset!==undefined?new Set(alternative?.slots):undefined
-    if (subset && (!old.buttonSlots || !subset.size || alternative?.value!==value ||
-        alternative.slots.join(',')!==buttonSubset || !alternative.slots.every(i=>old.buttonSlots!.includes(i))))
+    const slots=old.buttonSlots ?? [0,1]
+    if (subset && (!subset.size || alternative?.value!==value ||
+        alternative.slots.join(',')!==buttonSubset || !alternative.slots.every(i=>slots.includes(i))))
       throw new Error('需调整的按钮已变化，请重新选择并试算')
     // 缩小补丁范围时，未改动的邻居仍要参与误触、裁切与各画面实测。
     const hits=targets.get(row)!.filter(({node,properties},i)=>{
       if (row.buttonFor===undefined) return true
       const path=node.tapBox!.path
       const axes=buttonTargets.get(path) ?? new Map()
-      const unchanged=subset && !subset.has(old.buttonSlots![i])
+      const unchanged=subset && !subset.has(slots[i])
       axes.set(properties.includes('padding-left')?'x':'y',{index,css:parseFloat(value),...(unchanged?{unchanged:true}:{})})
       buttonTargets.set(path,axes)
       return !unchanged
@@ -140,7 +174,6 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
       for (const property of properties) byNode.get(node)!.push({ref:node.ref, property, value, reason:'按设计规范修正' + row.label})
     }
   }
-  const protectedNodes = new Set(locked)
   const changes: ResolvedChange[] = []
   for (const [node, requests] of byNode) {
     // 普通微调会把同类一起改，这里只允许命中的元素，保留其余角色和屏外的样式。

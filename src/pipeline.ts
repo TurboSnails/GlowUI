@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { dirname, extname, join } from 'node:path'
 import { encodeFrame, verifyScreens, type PreviewSnapshots } from './preview-snapshots.ts'
 import { auditDesign, type AuditTargets, type DesignAudit } from './design-audit.ts'
-import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, paddingAfterClip, pickLimit, preservesReviews, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick, type PaddingPlan } from './design-repair.ts'
+import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, LockedButtonError, lockedButtonProbes, paddingAfterClip, pickLimit, preservesReviews, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick, type PaddingPlan } from './design-repair.ts'
 import type { VariantGap } from './variants.ts'
 import { saveStyles } from './consistency.ts'
 import { provenSelectors, saveThemeProof, themeName, type ThemeProof } from './theme-proof.ts'
@@ -17,7 +17,7 @@ import { PNG } from 'pngjs'
 import { runAgent, type AgentId } from './agents.ts'
 import { planWidths, type Size } from './breakpoints.ts'
 import { pointerBlocks, pointerFindings, type PointerBlock } from './pointer.ts'
-import { clippedTargets, gapKey, gapSampleGroup, gapSamples, measureSpaces, mergeGapHints, readingTargetFindings, repairedGapFindings, targetCrowding, type ButtonTargets, type GapSample, type TargetTrace, type GapHints, type TargetPair } from './target-spacing.ts'
+import { buttonBox, clippedTargets, gapKey, gapSampleGroup, gapSamples, measureSpaces, mergeGapHints, readingTargetFindings, repairedGapFindings, targetCrowding, type ButtonTargets, type GapSample, type TargetTrace, type GapHints, type TargetPair } from './target-spacing.ts'
 import { collectImageNames, imageNameFindings, noteVariableImages } from './image-names.ts'
 import { brokenControlErrors, collectControls, noteVariableControls, semanticFindings, type Control } from './controls.ts'
 import { issueIndex, lastBatch, reviewOriginal } from './fit-comparison.ts'
@@ -948,24 +948,10 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
   }}
 }
 type PreviewSource={parent:Run;spec:string;sizes:PreviewSize[]}
-type PreviewBatch={sizes:PreviewSize[];send:(item:unknown)=>void;fresh:()=>boolean;probe:boolean;capture?:ReturnType<PreviewSnapshots['beginBatch']>}
+type PreviewBatch={sizes:PreviewSize[];send:(item:unknown)=>void;fresh:()=>boolean;probe:boolean;blank:Set<number>;capture?:ReturnType<PreviewSnapshots['beginBatch']>}
 type FrameView={from:ThemeFrame;next:ThemeFrame;targetPairs?:TargetPair[];traces?:TargetTrace[]}
 type PreviewView={from:ThemeFrame;next:ThemeFrame & {dark:boolean};readingIssue?:()=>TrialIssue|undefined;risks?:ReadingRisk[]
   crowded?:Set<string>;gaps?:GapHints;display?:(mode:string)=>FrameView}
-
-// 对照整组与部分按钮时采用两张图各自的实测范围，不能从发生变化的像素推断按钮边界。
-function buttonBox(m:Measurement,buttons?:ButtonTargets):Rect|undefined {
-  if (!buttons?.size) return
-  let x=m.width,y=m.height,right=0,bottom=0,count=0
-  for (const {tapBox:b} of m.nodes) if (b && buttons.has(b.path)) {
-    x=Math.min(x,b.x)
-    y=Math.min(y,b.y)
-    right=Math.max(right,b.x+b.w)
-    bottom=Math.max(bottom,b.y+b.h)
-    count++
-  }
-  if (count===buttons.size) return {x:x*100/m.width,y:y*100/m.height,w:(right-x)*100/m.width,h:(bottom-y)*100/m.height}
-}
 
 function previewFrame(view:FrameView,selected:Set<string>,buttons?:ButtonTargets) {
   const boxes = [view.from.m,view.next.m].flatMap(m => m.nodes.filter(n => selected.has(n.selector))
@@ -978,7 +964,7 @@ function readingFrames(view:FrameView,display:(mode:string)=>FrameView,selected:
 }
 
 /** 与展示给用户的所有记录逐项对齐。缺图的记录也要报告，不能悄悄缩小推荐范围。 */
-export function previewAll(source:()=>PreviewSource,input:unknown,keys:unknown,busy:()=>boolean,explain:(msg:string)=>string,snapshots?:PreviewSnapshots,probe=false) {
+export function previewAll(source:()=>PreviewSource,input:unknown,keys:unknown,busy:()=>boolean,explain:(msg:string)=>string,snapshots?:PreviewSnapshots,probe=false,probeIndices?:unknown) {
   const current=()=>{
     const {parent,spec,sizes}=source()
     const theme=parent.designAudit?.pageTheme?[{key:'theme',shots:true}]:[]
@@ -992,10 +978,15 @@ export function previewAll(source:()=>PreviewSource,input:unknown,keys:unknown,b
   if (!Array.isArray(keys) || keys.length!==known.size || new Set(keys).size!==known.size ||
     keys.some(key=>!known.has(key))) throw new Error('检查范围已变化，请重新选择方案')
   const picks=designPicks(parent.designAudit,input)
+  const blank=new Set<number>(probe?picks.filter(p=>Array.isArray(probeIndices)?probeIndices.includes(p.index):
+    probeIndices===undefined && picks.length===1).map(p=>p.index):[])
   return async(send:PreviewBatch['send'],disconnected:()=>boolean)=>{
-    const batch={sizes,send,probe,fresh:()=>signature(current())===initial,capture:snapshots?.beginBatch()}
+    const batch={sizes,send,probe,blank,fresh:()=>signature(current())===initial,capture:snapshots?.beginBatch()}
     try {await renderDesignRepair(parent,spec,picks,{preview:true,stopped:()=>busy() || disconnected(),batch})}
-    catch (e) {send({error:explain((e as Error).message)})}
+    catch (e) {
+      const conflicts=e instanceof LockedButtonError && batch.fresh()?e.conflicts:undefined
+      send({error:explain((e as Error).message),...(conflicts?.total?{buttonConflicts:conflicts}:{})})
+    }
     finally {batch.capture?.discard()}
   }
 }
@@ -1010,7 +1001,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
   if (parent.status === 'failed' || !parent.designAudit || (whole ? c.source.kind !== 'brief' : !parent.changes.length))
     throw new Error('请选择有设计规范验收结果的方案')
   if (!spec || sha256(spec) !== parent.designSha) throw new Error('设计规范已更新，请按新规范出稿后再修正')
-  const picks = designPicks(parent.designAudit, input)
+  const requested = designPicks(parent.designAudit, input)
   const mirror=!!parent.designAudit.pageTheme && typeof size==='string' && size.startsWith('theme/')
   const key=mirror ? size.slice(6) : size
   const reading=typeof key==='string' && key.startsWith('reading/') ? savedReadingTargets(parent).find(x=>x.key===key)?.reading : undefined
@@ -1026,7 +1017,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
   function remember(file:string,hash:string) {
     if (!evidence.has(file)) evidence.set(file,hash)
   }
-  const batchKey=batch?.capture?snapshotBase(parent,spec,picks):undefined
+  const batchKey=batch?.capture?snapshotBase(parent,spec,requested):undefined
   const rendered=await withCaseBrowser(c, async b => {
     const compare = rewrite ? 'rewrite' : undefined
     const base = draft ? await render(b,c,{html,reading:true,locked:c.locked,audit:!preview,controls:!preview})
@@ -1054,7 +1045,10 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       return {patch,changes,candidate,next}
     }
     type Attempt=Awaited<ReturnType<typeof apply>>
+    const picks=batch?lockedButtonProbes(parent.designAudit!,from.m,from.lockedSelectors,requested,batch.blank):requested
     const selected=await apply(picks)
+    const adjusted=picks.filter((p,i)=>p!==requested[i])
+    if (adjusted.length) batch!.send({lockedProbes:adjusted})
     const result={caseId,c,draft,rewrite,whole,base,from,...selected,main:selected.next.m}
     // 同批静态初稿的 HTML 固定。只复用已核对的原画面，每个候选仍独立渲染，
     // 每次读取检查记录并核对截图。限制保留数量和体积，不跨请求、项目或阅读模式。
@@ -1262,7 +1256,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           // 同一轮可能有多个独立的替代值。只为首个通过全部画面的缩小范围建议保留对照。
           const buttons=!scope && allowColor && !buttonComparison && replacements.some(p=>p.buttonSubset)
           const option=scope?batch.capture?.beginOption(scope.index===undefined?'padding':'deferred'):
-            buttons?batch.capture?.beginOption('buttons'):undefined
+            buttons?batch.capture?.beginOption('buttons',replacements.map(p=>p.index)):undefined
           let needsColor=false
           let reported=false
           function accepts(key:string,view:View) {
@@ -1383,8 +1377,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       }
       ensureFresh()
       if (complete) verifyScreens(evidence)
-      if (batchKey && batchKey!==snapshotBase(parent,spec,picks)) throw new Error('检查期间方案已变化，请重新检查。')
-      const captures=complete && batchKey?batch.capture?.finish(batchKey,evidence,minimums):undefined
+      if (batchKey && batchKey!==snapshotBase(parent,spec,requested)) throw new Error('检查期间方案已变化，请重新检查。')
+      const captures=complete && batchKey?batch.capture?.finish(adjusted.length?snapshotBase(parent,spec,picks):batchKey,evidence,minimums):undefined
       const measured=captures && !hasWarnings?picks.flatMap(({index})=>
         gapSampleGroup(samples.get(index) ?? [],captures.sizes) ?? []):[]
       const relatedBlocked=relatedRisk && !background && !extension && !mixed?.changes.length && !verifiedLayout

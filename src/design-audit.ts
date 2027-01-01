@@ -22,7 +22,7 @@ type Row = {
   buttonFor?:number
   /** 主画面命中的位置和跨画面合并后实际选择的位置。编号按原验收组顺序，不能由请求扩展。 */
   buttonMain?:number[]; buttonSlots?:number[]
-  buttonPairs?:ButtonPair[]; buttonAlternative?:{value:string;slots:number[]}
+  buttonPairs?:ButtonPair[]; mainPairCount?:number; buttonAlternative?:{value:string;slots:number[]}
 }
 export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string; pageTheme?:Measurement['pageTheme']; spacingBySide?:true }
 type AuditTarget = { node: Node; properties: string[] }
@@ -234,7 +234,8 @@ export function withGapAlerts(report:DesignAudit|undefined,layouts:GapLayout[],r
     const main=row.buttonMain ?? (report.rows[row.buttonFor].gapRisk && row.count===2?[0,1]:[])
     const {slots,edges}=affectedButtons(row.locations,risk?.pairs,main,row.buttonPairs)
     // 旧记录可能只有命中编号，缺少每一对的实测缺口。此时保留整组试算。
-    const complete=(!main.length || !!row.buttonPairs) && edges.every(([,,d])=>d>0)
+    const paired=new Set(row.buttonPairs?.flatMap(([a,b])=>[a,b]))
+    const complete=main.every(i=>paired.has(i)) && edges.every(([,,d])=>Number.isFinite(d) && d>0)
     const shortfall=complete?edges.reduce((n,[,,d])=>Math.max(n,d),0):owner.gapRisk-parseFloat(owner.actual)
     if (slots.length<2) continue
     // 两个同宽按钮每侧增加 1px 时，中心距通常增加 2px。固定尺寸和伸缩布局必须重放。
@@ -243,7 +244,8 @@ export function withGapAlerts(report:DesignAudit|undefined,layouts:GapLayout[],r
     const many=row.count>2
     const alternative=complete && slots.length>2 && gapProbe?sharedButtons(slots,edges,row.actual,gapProbe,row.choices):undefined
     const scope=many?'只调整实测拥挤的 '+slots.length+' 个按钮，':'两个按钮'
-    rows[index]={...row,gapProbe,count:slots.length,locations:slots.map(i=>row.locations[i]),
+    rows[index]={...row,gapProbe,count:slots.length,locations:slots.map(i=>row.locations[i]),buttonPairs:complete?edges:undefined,
+      mainPairCount:row.buttonPairs?.length ?? 0,
       ...(many?{buttonSlots:slots}:{}),...(alternative?{buttonAlternative:alternative}:{}),
       gapNote:'保留原排列间距。'+scope+'每侧先试 '+gapProbe+'，以复查结果为准。'}
   }
@@ -434,49 +436,138 @@ function affectedButtons(locations:IssueLocation[],pairs:CrowdedPair[]=[],main:n
   return {slots:[...used].sort((a,b)=>a-b),edges}
 }
 
+// 小范围交叉换位时，比较“调整一个按钮”和“保留它、调整全部邻居”。
+// 每次只递归未覆盖的部分。孤立点不必改，只有一个邻居时优先改邻居。
+function coverCrossings(group:number[],neighbors:Map<number,Set<number>>):number[] {
+  const active=new Set(group)
+  let pivot=-1, adjacent:number[]=[]
+  for (const i of group) {
+    const links=[...neighbors.get(i)!].filter(j=>active.has(j))
+    if (links.length===1) {
+      const [only]=links
+      return [only,...coverCrossings(group.filter(j=>j!==i && j!==only),neighbors)]
+    }
+    if (links.length>adjacent.length) {pivot=i;adjacent=links}
+  }
+  if (!adjacent.length) return []
+  const include=[pivot,...coverCrossings(group.filter(i=>i!==pivot),neighbors)]
+  if (include.length<=adjacent.length) return include
+  const exclude=[...adjacent,...coverCrossings(group.filter(i=>i!==pivot && !neighbors.get(pivot)!.has(i)),neighbors)]
+  return include.length<=exclude.length?include:exclude
+}
+
+// 去掉树枝后，按互不相连的按钮组处理。简单环只需断开一处，沿环隔一个选一个。
+function coverCycles(remaining:Map<number,Set<number>>,keep:Set<number>) {
+  const seen=new Set<number>()
+  for (const [start,links] of remaining) {
+    if (!links.size || seen.has(start)) continue
+    const group=new Set([start])
+    for (const i of group) {
+      seen.add(i)
+      for (const j of remaining.get(i)!) group.add(j)
+    }
+    const nodes=[...group]
+    if (nodes.every(i=>remaining.get(i)!.size===2)) {
+      let previous=-1,current=start
+      for (let k=0;k<nodes.length;k++) {
+        if (k%2===0) keep.add(current)
+        const [a,b]=remaining.get(current)!
+        const next=k===0?Math.min(a,b):a===previous?b:a
+        previous=current
+        current=next
+      }
+    } else if (nodes.length<=20) {
+      for (const i of coverCrossings(nodes.sort((a,b)=>a-b),remaining)) keep.add(i)
+    } else {
+      // 大型交叉组限制计算量。每保留一个按钮就选中其全部邻居，保证每对至少有一端调整。
+      for (const i of nodes.sort((a,b)=>a-b)) if (!keep.has(i))
+        for (const j of remaining.get(i)!) keep.add(j)
+    }
+  }
+}
+
 // 每条边代表一对实测拥挤的按钮。不同画面重复命中时合并邻居，保留最大的缺口。
-function sharedButtons(slots:number[],edges:ButtonPair[],actual:string,probe:string,choices:string[]) {
+function sharedButtons(slots:number[],edges:ButtonPair[],actual:string,probe:string,choices:string[],locked=new Set<number>()) {
   const neighbors=new Map(slots.map(i=>[i,new Set<number>()]))
   for (const [i,j] of edges) {
+    if (i===j || !neighbors.has(i) || !neighbors.has(j)) return
     neighbors.get(i)!.add(j)
     neighbors.get(j)!.add(i)
   }
+  // 画面回传顺序不应改变同成本方案的取舍。
+  for (const [i,links] of neighbors) neighbors.set(i,new Set([...links].sort((a,b)=>a-b)))
   const delta=(value:string)=>parseFloat(value)-parseFloat(actual)
-  let cost=slots.length*delta(probe), best:Row['buttonAlternative']
+  let cost=locked.size?Infinity:slots.length*delta(probe), best:Row['buttonAlternative']
   for (const value of choices) {
     const increase=delta(value)
     if (increase<delta(probe) || edges.some(([,,d])=>d>2*increase)) continue
+    // 锁定一侧时，另一侧必须独自补足缺口。两侧都锁定时没有可用解。
+    if (locked.size && edges.some(pair=>buttonDeficit(pair,increase,locked)>0)) continue
     const remaining=new Map(slots.map(i=>[i,new Set(neighbors.get(i))]))
-    const keep=new Set<number>(), ends:number[]=[]
-    function select(i:number) {
+    const keep=new Set<number>()
+    function select(i:number,ends?:number[]) {
       if (keep.has(i)) return
       keep.add(i)
       for (const j of remaining.get(i)!) {
         const other=remaining.get(j)!
         other.delete(i)
-        if (other.size===1) ends.push(j)
+        if (other.size===1) ends?.push(j)
       }
       remaining.get(i)!.clear()
     }
     // 一端加宽仍不够的边两端都要改。独立的一对沿用对称调整。
-    for (const [i,j,d] of edges) if (d>increase || (neighbors.get(i)!.size===1 && neighbors.get(j)!.size===1)) {
-      select(i)
-      select(j)
+    for (const [i,j,d] of edges) {
+      if (locked.has(i)) select(j)
+      else if (locked.has(j)) select(i)
+      else if (d>increase || (neighbors.get(i)!.size===1 && neighbors.get(j)!.size===1)) {
+        select(i)
+        select(j)
+      }
     }
-    for (const i of slots) if (remaining.get(i)!.size===1) ends.push(i)
+    const ends=slots.filter(i=>remaining.get(i)!.size===1)
     // 从外向内消去已覆盖的边。端点只有一个邻居，选择邻居还能覆盖下一对。
-    // 跨画面换位可能形成环，剩余环内的按钮全部保留。实际效果仍须重放验证。
     for (const i of ends) {
       const adjacent=remaining.get(i)!
-      if (adjacent.size===1) select(adjacent.values().next().value!)
+      if (adjacent.size===1) select(adjacent.values().next().value!,ends)
     }
-    const selected=slots.filter(i=>keep.has(i) || remaining.get(i)!.size>0)
+    coverCycles(remaining,keep)
+    const selected=slots.filter(i=>keep.has(i))
     if (selected.length*increase<cost) {
       best={value,slots:selected}
       cost=selected.length*increase
     }
   }
   return best
+}
+
+// 与试算共用同一缺口公式。每对只列限制最严格的一次，保留它实际出现的画面。
+function buttonDeficit([i,j,d]:ButtonPair,increase:number,fixed:Set<number>) {
+  return d-increase*(Number(!fixed.has(i))+Number(!fixed.has(j)))
+}
+export function blockedButtonPairs(row:Row,locked:string) {
+  const fixed=new Set(locked.split(',').map(Number))
+  const max=Math.max(...(row.choices ?? []).map(parseFloat))
+  const increase=max-parseFloat(row.actual)
+  const pairs=new Map<string,{slots:number[];locked:number[];shortfall:number;remaining:number;main:boolean}>()
+  if (Number.isFinite(increase) && increase>0) row.buttonPairs?.forEach((pair,index)=>{
+    const [a,b,shortfall]=pair
+    const remaining=buttonDeficit(pair,increase,fixed)
+    const key=Math.min(a,b)+','+Math.max(a,b)
+    if (remaining<=(pairs.get(key)?.remaining ?? 0)) return
+    const slots=[a,b]
+    pairs.set(key,{slots,locked:slots.filter(i=>fixed.has(i)),shortfall,remaining,main:index<(row.mainPairCount ?? 0)})
+  })
+  const items=[...pairs.values()].sort((a,b)=>b.remaining-a.remaining)
+  return {max,total:items.length,items:items.slice(0,12)}
+}
+
+// 按钮编号来自验收组。只有所有已查画面的缺口齐全时才允许为锁定项缩小范围。
+export function lockedButtonChoice(row:Row,locked:string) {
+  if (row.buttonFor===undefined || !row.buttonPairs?.length || !row.gapProbe || !row.choices) return
+  const slots=row.buttonSlots ?? [0,1]
+  const fixed=new Set(locked.split(',').map(Number))
+  if (!locked || slots.filter(i=>fixed.has(i)).join(',')!==locked) return
+  return sharedButtons(slots,row.buttonPairs,row.actual,row.gapProbe,row.choices,fixed)
 }
 
 function buttonActions(rows:Row[],m:Measurement,targets:AuditTargets,spacing:(string|null)[],pairs:Map<string,CrowdedPair[]>) {

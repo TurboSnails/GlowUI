@@ -4,22 +4,23 @@ import { readFileSync } from 'node:fs'
 import type { previewFeedback } from './design-repair.ts'
 import type { Rect } from './measure.ts'
 import type { ReadingMode } from './reading.ts'
-import type { MeasuredSpace, TargetPair } from './target-spacing.ts'
+import type { ButtonBox, MeasuredSpace, TargetPair } from './target-spacing.ts'
 import { previewRegions } from './visual-diff.ts'
 import { sha256, storedPath } from './store.ts'
 
 type Mode = 'normal' | ReadingMode
 type GapLocation = {index:number;size:string;mode:Mode;pair:number}
-type Frame = { png:Buffer; before:Buffer; width:number; height:number; boxes:Rect[]; targetPairs?:TargetPair[]; buttonBox?:Rect }
+type Frame = { png:Buffer; before:Buffer; width:number; height:number; boxes:Rect[]; targetPairs?:TargetPair[]; buttonBox?:ButtonBox }
 type Details = Omit<ReturnType<typeof previewFeedback>,'targetPairs'|'firstWarningBoxes'> & {
   canTry:boolean; pageDark?:boolean; review:number; previous:number
 }
 type Frames = {normal:Frame} & Partial<Record<ReadingMode,Frame>>
 type Option = 'padding'|'deferred'|'buttons'
 type Comparison = {size:string;mode:Mode;trial:number;kind:Option|'both'}
-type OptionShot={png:Buffer;spaces:MeasuredSpace[];boxes:Rect[]}
+type ButtonMarks={boxes:Rect[];axis?:'x'|'y';positions?:number[];total:number}
+type OptionShot={png:Buffer;spaces:MeasuredSpace[];boxes:Rect[];marks?:ButtonMarks[]}
 type Spacing={axis:'x'|'y';px:number[];boxes:Rect[]}
-type Trial = {spacings?:Spacing[];mode:Mode;png:Buffer;boxes:Rect[];before?:Buffer;kind?:Comparison['kind']}
+type Trial = {spacings?:Spacing[];mode:Mode;png:Buffer;boxes:Rect[];before?:Buffer;kind?:Comparison['kind'];marks?:ButtonMarks[]}
 type Entry = { frames:Frames; details:Details; bytes:number; trials?:Map<number,Trial> }
 const limit=16*1024*1024
 
@@ -31,6 +32,28 @@ function visibleBoxes(boxes:Rect[]) {
     const width=Math.min(100-left,w+Math.min(0,x)),height=Math.min(100-top,h+Math.min(0,y))
     return width>0 && height>0?[{x:left,y:top,w:width,h:height}]:[]
   })
+}
+
+// 只标注两份选择中有差别的修正项。两侧必须完整，不能因丢失一个框而误报“保留原值”。
+function buttonMarks(first:ButtonBox,last:ButtonBox,indices:number[]) {
+  if (!first.targets?.length || first.targets.length!==last.targets?.length || first.targets.length>64) return
+  const marks:ButtonMarks[]=[]
+  for (const {axis,targets} of [first,last]) {
+    const boxes:Rect[]=[],positions:number[]=[]
+    let total=0
+    for (const [i,{box:{x,y,w,h},picks}] of targets!.entries()) {
+      if (![x,y,w,h].every(Number.isFinite) || x<0 || y<0 || w<=0 || h<=0 || x+w>100.000001 || y+h>100.000001) return
+      const changed=picks.filter(p=>indices.includes(p.index))
+      if (!changed.length) continue
+      total++
+      if (changed.every(p=>p.unchanged)) continue
+      boxes.push({x,y,w,h})
+      positions.push(i+1)
+    }
+    if (!boxes.length) return
+    marks.push({boxes,total,...(axis && total===targets!.length?{axis,positions}:{})})
+  }
+  if (marks[0].total===marks[1].total) return marks
 }
 
 export function verifyScreens(evidence:ReadonlyMap<string,string>) {
@@ -115,12 +138,12 @@ export class PreviewSnapshots {
         return trial
       },
       // 每个候选独立暂存，整轮复查通过才占用剩余预算。后续试算不接收迟到的旧画面。
-      beginOption:(kind:Option)=>{
+      beginOption:(kind:Option,indices:number[]=[])=>{
         const id=++generation,shots=new Map<Entry,Map<Mode,OptionShot>>()
         const active=()=>generation===id && entries===this.entries && !this.current && !verified.has(kind)
         let bytes=0
         return {
-          capture:(size:string,mode:Mode,png:Buffer,spaces:MeasuredSpace[]=[],buttonBox?:Rect)=>{
+          capture:(size:string,mode:Mode,png:Buffer,spaces:MeasuredSpace[]=[],buttonBox?:ButtonBox)=>{
             const entry=entries.get(size),frame=entry?.frames[mode]
             if (!active() || !entry || !frame || shots.get(entry)?.has(mode)) return
             // 两种建议都可能与某个尺寸的当前选择完全相同。
@@ -131,7 +154,8 @@ export class PreviewSnapshots {
             }
             if (!shots.has(entry)) shots.set(entry,new Map())
             const boxes=kind==='buttons' && frame.buttonBox && buttonBox?visibleBoxes([frame.buttonBox,buttonBox]):[]
-            shots.get(entry)!.set(mode,{png:match ?? png,spaces,boxes:boxes.length===2?boxes:[]})
+            const marks=boxes.length===2?buttonMarks(frame.buttonBox!,buttonBox!,indices):undefined
+            shots.get(entry)!.set(mode,{png:match ?? png,spaces,boxes:boxes.length===2?boxes:[],marks})
           },
           commit:()=>{
             if (!active()) return
@@ -171,7 +195,7 @@ export class PreviewSnapshots {
             })
             const trial=++nextTrial
             entry.trials ??=new Map()
-            entry.trials.set(trial,{mode,before,png:right.png,kind,boxes:right.boxes,spacings})
+            entry.trials.set(trial,{mode,before,png:right.png,kind,boxes:right.boxes,spacings,marks:right.marks})
             options.push({size,mode,kind,trial})
           }
         }
@@ -199,7 +223,7 @@ export class PreviewSnapshots {
       if (!shot || shot.mode!==mode) throw new Error('请选择本次检查中对应的试算画面。')
       const before=shot.before ?? frame.png
       return {...encodeFrame({...frame,before,png:shot.png,boxes:shot.boxes,targetPairs:undefined}),
-        trial,kind:shot.kind,spacings:shot.spacings,differences:shot.kind?previewRegions(before,shot.png):undefined,snapshot:token,reused:true,fromBatch:true}
+        trial,kind:shot.kind,spacings:shot.spacings,marks:shot.marks,differences:shot.kind?previewRegions(before,shot.png):undefined,snapshot:token,reused:true,fromBatch:true}
     }
     return {...entry.details,...encodeFrame(frame),snapshot:token,reused:true,fromBatch:!!current.evidence}
   }

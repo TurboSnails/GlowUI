@@ -111,6 +111,48 @@ function gapHint(a:Box,b:Box,shortfall:number,layouts:Map<string,Node>) {
 }
 
 const percent=(m:Measurement,{x,y,w,h}:Box)=>({x:100*x/m.width,y:100*y/m.height,w:100*w/m.width,h:100*h/m.height})
+
+export type ButtonBox=Rect & {
+  axis?:'x'|'y'
+  targets?:{box:Rect;picks:{index:number;unchanged?:true}[]}[]
+}
+
+// 用每张图自己的命中框取景。保留参与检查的邻居，只有实际应用的修正项能画标记。
+export function buttonBox(m:Measurement,buttons?:ButtonTargets):ButtonBox|undefined {
+  if (!buttons?.size) return
+  const taps=m.nodes.flatMap(n=>n.tag==='button' && n.tapBox?[n.tapBox]:[])
+  const group=taps.filter(b=>buttons.has(b.path))
+  if (group.length!==buttons.size || new Set(group.map(b=>b.path)).size!==buttons.size) return
+  let x=m.width,y=m.height,right=0,bottom=0
+  for (const b of group) {
+    x=Math.min(x,b.x)
+    y=Math.min(y,b.y)
+    right=Math.max(right,b.x+b.w)
+    bottom=Math.max(bottom,b.y+b.h)
+  }
+  const bounds={x:x*100/m.width,y:y*100/m.height,w:(right-x)*100/m.width,h:(bottom-y)*100/m.height}
+  if (group.length>64) return bounds
+  // 序号只用于同一父容器内完整且不重叠的单行或单列。换行、缺项时仍可标出实测位置。
+  const parent=(path:string)=>path.slice(0,path.lastIndexOf(' > '))
+  const owner=parent(group[0].path)
+  const complete=group.every(b=>parent(b.path)===owner) && m.nodes.every(n=>{
+    if (n.tag!=='button' || !n.seen) return true
+    const path=n.tapBox?.path ?? n.structure ?? n.clippedTapPath ?? n.selector
+    return !path.startsWith('#') && (parent(path)!==owner || buttons.has(path))
+  })
+  let axis:ButtonBox['axis']
+  if (complete) {
+    if (group.every(b=>b.y<=cy(group[0]) && b.y+b.h>cy(group[0]))) {
+      group.sort((a,b)=>a.x-b.x)
+      if (group.every((b,i)=>!i || group[i-1].x+group[i-1].w<=b.x)) axis='x'
+    } else if (group.every(b=>b.x<=cx(group[0]) && b.x+b.w>cx(group[0]))) {
+      group.sort((a,b)=>a.y-b.y)
+      if (group.every((b,i)=>!i || group[i-1].y+group[i-1].h<=b.y)) axis='y'
+    }
+  }
+  return {...bounds,axis,targets:group.map(b=>({box:percent(m,b),
+    picks:[...buttons.get(b.path)!.values()].map(({index,unchanged})=>({index,unchanged}))}))}
+}
 type Space={axis:'x'|'y';px:number;boxes:Rect[]}
 export type TargetTrace={paths:[string,string];current:Space}
 export type MeasuredSpace={pair:number;current:Space;actual:Space}

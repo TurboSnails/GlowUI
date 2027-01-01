@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { withBrowser } from '../src/browser.ts'
 import { measure, measurePage, type Measurement } from '../src/measure.ts'
-import { clippedTargets, crowdedTargets, gapKey, gapSampleGroup, gapSamples, measureSpaces, mergeGapHints, targetCrowding, type TargetTrace } from '../src/target-spacing.ts'
+import { buttonBox, clippedTargets, crowdedTargets, gapKey, gapSampleGroup, gapSamples, measureSpaces, mergeGapHints, targetCrowding, type ButtonTargets, type TargetTrace } from '../src/target-spacing.ts'
 
 test('竖排控件交换位置后仍按原控件配对，原图缺一项时不猜位置',async()=>{
   await withBrowser(async b=>{
@@ -14,12 +14,51 @@ test('竖排控件交换位置后仍按原控件配对，原图缺一项时不�
       const before=await measure(page,'preview')
       await page.addStyleTag({content:'body{gap:0}button:first-child{order:1}'})
       const after=await measure(page,'preview')
+      const buttons:ButtonTargets=new Map()
+      for (const n of before.nodes) if (n.tapBox)
+        buttons.set(n.tapBox.path,new Map([['y',{index:3,css:2,...(buttons.size?{unchanged:true}:{})}]]))
+      const group=buttonBox(after,buttons)!
+      assert.equal(group.axis,'y')
+      assert.deepEqual(group.targets?.map(t=>[t.box.y,!!t.picks[0].unchanged]),[[0,true],[2.5,false]])
+      assert.doesNotMatch(JSON.stringify(group),/button|nth-of-type|path/)
       const [pair]=targetCrowding(before,after)!.pairs
       assert.deepEqual(pair.before.map(b=>b.y),[0,4])
       assert.deepEqual(pair.after.map(b=>b.y),[2.5,0])
       await page.addStyleTag({content:'button:last-child{visibility:hidden}'})
       const missing=await measure(page,'preview')
+      assert.equal(buttonBox(missing,buttons),undefined)
       assert.deepEqual(targetCrowding(missing,after)?.pairs[0],{...pair,before:[]})
+    } finally {await page.close()}
+  })
+})
+
+test('换行或同排存在禁用按钮时不报序号，超过 64 个按钮仍能取景且不展示残缺标记',async()=>{
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:400,height:800}})
+    try {
+      await page.setContent(`<style>nav{display:flex;flex-wrap:wrap;width:100px}
+        button{width:20px;height:20px;padding:0;flex:none}</style>
+        <nav>${'<button>1</button>'.repeat(65)}</nav><footer><button disabled>2</button></footer>`)
+      async function inspect() {
+        const m=await measure(page,'preview')
+        const buttons:ButtonTargets=new Map()
+        for (const n of m.nodes) if (n.tapBox)
+          buttons.set(n.tapBox.path,new Map([['x',{index:1,css:2}]]))
+        return buttonBox(m,buttons)!
+      }
+      const many=await inspect()
+      assert.equal(many.h,32.5)
+      assert.equal(many.targets,undefined)
+      await page.addStyleTag({content:'nav button:nth-child(n+7){display:none}'})
+      const wrapped=await inspect()
+      assert.equal(wrapped.axis,undefined)
+      assert.equal(wrapped.targets?.length,6)
+      await page.addStyleTag({content:'nav{width:120px}'})
+      assert.equal((await inspect()).axis,'x')
+      await page.locator('nav button').nth(2).evaluate(el=>el.setAttribute('disabled',''))
+      const partial=await inspect()
+      assert.equal(partial.axis,undefined)
+      assert.equal(partial.targets?.length,5)
     } finally {await page.close()}
   })
 })

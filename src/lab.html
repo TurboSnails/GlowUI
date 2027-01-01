@@ -1703,6 +1703,14 @@ function results() {
 }
 function workspace(data) {
   const first = !c
+  if (!first && JSON.stringify(c.locked)!==JSON.stringify(data.locked)) {
+    // 更改锁定范围后只清空依赖原锁定范围的试用值，保留手选项。
+    for (const run of data.runs) {
+      const picks=auditPicks.get(run.id)
+      if (picks) for (const [index,p] of picks) if (p.buttonLocked)
+        picks.set(index,{index,value:'',buttonScope:p.buttonScope})
+    }
+  }
   c = data
   $('workspace').style.visibility = ''
   put('name',c.title); show('delete',c.private)
@@ -1740,7 +1748,7 @@ function workspace(data) {
   show('draft',!c.ready); show('tune',c.ready)
   // 报告落盘后，轮询有可能比检查请求先返回。等待请求成功再替换控件和移动焦点。
   if (!first && readingRequest?.loading) return
-  const sig = JSON.stringify([c.runs,c.design?.sha,c.accepted,c.reading,c.history,c.fits,c.fitNote,stamp])
+  const sig = JSON.stringify([c.runs,c.design?.sha,c.accepted,c.reading,c.history,c.fits,c.fitNote,c.locked,stamp])
   if (sig !== resultSig) {
     // 表单常驻，方案有变化时也等用户离开正在操作的控件再更新。
     if (!first && document.activeElement.matches('#results input, #preview [role=button], #scope, #element, #screen')) return

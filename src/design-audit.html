@@ -233,7 +233,8 @@ function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferre
         return expired(data.error || '试算截图已变化，请重新检查。')
       notes.textContent=''
       compareSize(title,data.width,key=>'data:image/png;base64,'+data[key],labels,
-        {reason,boxes:data.boxes,height:data.height,differences:data.differences,spacings:data.spacings,captions,buttons:kind==='buttons'})
+        {reason,boxes:data.boxes,height:data.height,differences:data.differences,spacings:data.spacings,captions,
+          buttons:kind==='buttons',marks:data.marks})
       $('proof').addEventListener('close',()=>$('proofImages').replaceChildren(),{once:true})
     } catch {
       if (current()) notes.textContent='无法打开试算截图，请重试。'
@@ -405,6 +406,12 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
   }
   function run() {
     if (!picks) return
+    // 留空项每次都从原档位重新匹配锁定范围。试算对象与实际勾选分开。
+    for (const p of probes) if (p.buttonLocked) {
+      p.value=rows[p.index].gapProbe
+      delete p.buttonLocked
+      delete p.buttonSubset
+    }
     reset(picks)
     panel.hidden=false
     region.classList.add('has-batch')
@@ -417,6 +424,24 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
     if (document.activeElement!==start) status.focus({preventScroll:true})
     function receive(row) {
       if (!current()) { controller.abort();return }
+      if (row.error && row.buttonConflicts) {
+        finished=true
+        intro.hidden=true
+        const {total,items,index}=row.buttonConflicts
+        status.textContent=designFieldName(rows,picks,index)+' · '+total+' 对按钮无法按当前规范拉开。'+
+          (items.length<total?'仅列出缺口最大的 '+items.length+' 对。':'')+'未填入目标值。'
+        advice.append(buttonConflicts(row.buttonConflicts,rows,records,picture))
+        return
+      }
+      if (row.lockedProbes) {
+        for (const next of row.lockedProbes) {
+          const probe=probes.find(p=>p.index===next.index)
+          if (!probe) throw new Error('试算范围已变化，请重新检查。')
+          Object.assign(probe,next)
+        }
+        intro.textContent='试算起点 · '+probes.map(p=>designFieldName(rows,picks,p.index)+' '+pickText(p)).join('、')+'。仅在试用后填入目标值。'
+        return
+      }
       if (row.testingThemes) {
         status.textContent='正在按浅色和深色分别试用文字颜色，复核全部画面…'
         return
@@ -470,6 +495,19 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
           advice.append(gapReadings(sample,field,seen,records,captures.token,show))
         }
         if (probes.length && !risks) {
+          for (const p of probes) if (p.buttonLocked) {
+            const row=rows[p.index],fixed=buttonLocations(row,p.buttonLocked),changed=buttonLocations(row,p.buttonSubset)
+            const locate=(message,locations)=>{
+              const control=locateIssue({message,locations},picture)
+              if (control?.tagName==='BUTTON') {
+                control.textContent=message
+                control.removeAttribute('aria-label')
+              }
+              return control
+            }
+            advice.append(el('div',{className:'scope'},'保留 '+fixed.length+' 个锁定按钮的内边距，只调整另外 '+changed.length+' 个。'),
+              el('div',{className:'option-proof'},locate('查看锁定的按钮',fixed),locate('查看将调整的按钮',changed)))
+          }
           const action=offer(probes,run)
           if (action) advice.append(action)
           return
@@ -630,7 +668,7 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
             const choice=offer(item,run,row.extension?.added,bundle?'一起试用 '+bundleName:undefined)
             if (!choice) continue
             for (const pick of [item].flat()) if (pick.buttonSubset) {
-              const row=rows[pick.index], locations=subsetLocations(row)
+              const row=rows[pick.index], locations=buttonLocations(row,pick.buttonSubset)
               const message='只改 '+locations.length+' 个按钮，另外 '+(row.count-locations.length)+' 个保留原值'
               advice.append(el('div',{className:'scope'},'加宽中间的按钮，可以同时拉开它与两侧的距离。'+message+'。',locateIssue({message,locations},picture)))
             }
@@ -680,7 +718,8 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
     auditPreviewTask=auditPreviewTask.then(async()=>{
       if (!current()) return
       try {
-        await readDesignResults({...source(),picks,sizes:records.map(x=>x.key),capture:true,...(probes.length?{probe:true}:{})},controller.signal,receive)
+        await readDesignResults({...source(),picks,sizes:records.map(x=>x.key),capture:true,
+          ...(probes.length?{probe:true,probeIndices:probes.map(p=>p.index)}:{})},controller.signal,receive)
         if (!finished) throw new Error('检查中断，请重新检查。')
       } catch(e) {
         if (current()) {
@@ -706,9 +745,75 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
 const pickText=({themes,value,buttonSubset})=>themes?'浅色 '+themes.light+' / 深色 '+themes.dark:
   buttonSubset?value+'（仅 '+buttonSubset.split(',').length+' 个按钮）':value
 const menuValue=pick=>pick.themes?'themes':pick.buttonSubset?'subset':pick.value
-function subsetLocations(row) {
-  const slots=new Set(row.buttonAlternative.slots)
-  return row.locations.filter((_,i)=>slots.has(row.buttonSlots[i]))
+function buttonLocations(row,indices) {
+  const slots=new Set(indices.split(',').map(Number))
+  return row.locations.filter((_,i)=>slots.has(row.buttonSlots?.[i] ?? i))
+}
+
+// 主画面的结构编号能跨尺寸匹配，坐标不能。只用具有相同缺口、同一方向和同一对按钮的实测截图。
+function conflictEvidence(item,row,owner,records,picture) {
+  const places=buttonLocations(row,item.slots.join(','))
+  if (places.length!==2) return
+  const src=new URL(picture(),location.href)
+  if (item.main) return {name:'主画面',places,src:src.href}
+  for (const record of records) {
+    if (record.original || record.theme || !(record.reading || record.shots)) continue
+    for (const {mode,findings} of record.reading?.tests ?? [record]) {
+      const hit=findings.find(f=>f.rule==='pointer-crowded' && f.gapRisk?.shortfall===item.shortfall &&
+        f.gapRisk.path===owner.locations[0].path && f.gapRisk.axis===owner.gapAxis && f.locations?.length===2 &&
+        places.every(p=>f.locations.some(x=>x.path===p.path)))
+      if (!hit) continue
+      let name=previewSizeName(record)
+      if (record.reading) {
+        src.searchParams.set('kind','reading')
+        src.searchParams.set('mode',mode)
+        src.searchParams.set('t',record.reading.checkedAt)
+        if (record.archive) src.searchParams.set('record',record.archive)
+        name+=mode==='large'?' · 字号 200%':' · 加大间距'
+      } else {
+        src.searchParams.set('size',record.key)
+        if (record.checkedAt) src.searchParams.set('v',record.checkedAt)
+      }
+      return {name,places:places.map(p=>hit.locations.find(x=>x.path===p.path)),src:src.href}
+    }
+  }
+}
+
+function buttonConflicts({index,max,items},rows,records,picture) {
+  const row=rows[index],owner=rows[row.buttonFor]
+  const area=el('div',{className:'option-proof'})
+  const detail=el('div',{'aria-live':'polite'})
+  const px=n=>n<.01?'不到 0.01px':(Math.round(n*100)/100===n?'':'约 ')+Math.round(n*100)/100+'px'
+  const draw=item=>{
+    const evidence=conflictEvidence(item,row,owner,records,picture)
+    const places=evidence?.places
+    let which='一个按钮'
+    if (item.locked.length===1 && places?.every(p=>p.box)) {
+      const fixed=buttonLocations(row,item.locked.join(','))[0]
+      const [a,b]=places.map(p=>p.box)
+      const first=places[0].path===fixed.path
+      if (a.x+a.w<=b.x || b.x+b.w<=a.x) which=((a.x<b.x)===first?'左':'右')+'侧按钮'
+      else if (a.y+a.h<=b.y || b.y+b.h<=a.y) which=((a.y<b.y)===first?'上':'下')+'方按钮'
+    }
+    const reason=item.locked.length===2?'两个按钮都已锁定，不能改内边距。':
+      (item.locked.length?which+'已锁定。另一个按钮':'两个按钮')+'的内边距即使从 '+row.actual+' 增至 '+max+'px，仍差 '+px(item.remaining)+'。'
+    const label=evidence?.name ?? '已查画面'
+    const text=label+' · '+reason
+    const hint='按原控件大小估算，'+(owner.gapAxis==='column-gap'?'列':'行')+'间距需增加 '+px(item.shortfall)+'。请核对容器留白或按钮尺寸。'
+    detail.replaceChildren(el('div',{},text),el('div',{className:'scope'},hint))
+    if (places?.every(p=>p.box)) {
+      detail.append(locateIssue({rule:'pointer-crowded',message:text+hint,locations:places},()=>evidence.src))
+    } else detail.append(el('div',{className:'scope'},'无法定位该画面，请重新检查。'))
+  }
+  if (items.length>1) {
+    const menu=el('select',{'aria-label':'查看受限的按钮对'},items.map((item,i)=>
+      el('option',{},(i+1)+' / '+items.length+' · '+['档位不足','一侧锁定','两侧锁定'][item.locked.length]+' · 仍差 '+px(item.remaining))))
+    menu.onchange=()=>draw(items[menu.selectedIndex])
+    area.append(menu)
+  }
+  draw(items[0])
+  area.append(detail)
+  return area
 }
 
 function designPreview(picture, source, run, menus, apply) {
@@ -717,8 +822,8 @@ function designPreview(picture, source, run, menus, apply) {
   const content = el('div',{})
   const expand = el('button',{type:'button',hidden:true},'整屏对照')
   const layouts=run.fits ?? run.fit?.map(x=>({key:x.size,screen:x.screen,shots:x.shot,findings:x.findings})) ?? []
-  const settings=[run.reading,...(run.history ?? []).map(x=>x.report)].filter(Boolean).map(r=>({
-    key:'reading/'+r.width+'x'+r.height+(r.dark?'-dark':'-light')+'-p'+r.screen+'/'+r.checkedAt,reading:r
+  const settings=[{report:run.reading},...(run.history ?? [])].filter(x=>x.report).map(({report:r,key})=>({
+    key:'reading/'+r.width+'x'+r.height+(r.dark?'-dark':'-light')+'-p'+r.screen+'/'+r.checkedAt,reading:r,archive:key
   }))
   const theme=run.designAudit.pageTheme
   const saved=[...layouts,...settings]
@@ -1060,7 +1165,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
     const row=report.rows[index]
     const pick=selected.get(index)
     if ((row?.status!=='review' && !retries.includes(row)) || pick.buttonScope!==row?.buttonSlots?.join(',') ||
-        pick.buttonSubset && (pick.buttonSubset!==row?.buttonAlternative?.slots.join(',') || pick.value!==row.buttonAlternative.value))
+        pick.buttonSubset && !pick.buttonLocked && (pick.buttonSubset!==row?.buttonAlternative?.slots.join(',') || pick.value!==row.buttonAlternative.value))
       selected.delete(index)
   }
   const peers=new Map(report.rows.filter(r=>r.sharedGapIndex!==undefined).map(r=>[report.rows[r.sharedGapIndex],r]))
@@ -1093,7 +1198,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
     const picks = () => [...selected.values()]
     const update = () => {
       let n = 0, missing = false
-      for (const [i,v] of selected) { n += v.buttonSubset?report.rows[i].buttonAlternative.slots.length:report.rows[i].count; missing ||= !v.value }
+      for (const [i,v] of selected) { n += v.buttonSubset?v.buttonSubset.split(',').length:report.rows[i].count; missing ||= !v.value }
       const canProbe=missing && !blocked && preview && picks().every(p=>{
         const row=report.rows[p.index]
         return p.value || (row.gapProbe && row.choices?.includes(row.gapProbe))
@@ -1169,13 +1274,8 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
           }
           // 用户清空目标值时保留空选项，轮询重绘也不能重新填入推荐。
           let special
-          const subsetNote=row.buttonAlternative?el('div',{className:'scope',hidden:true}):null
-          if (subsetNote) {
-            const locations=subsetLocations(row)
-            const message='当前只调整 '+locations.length+' 个按钮'
-            subsetNote.append(message+'。',locateIssue({message,locations},picture))
-            sample.append(subsetNote)
-          }
+          const subsetNote=row.buttonFor!==undefined?el('div',{className:'scope',hidden:true}):null
+          if (subsetNote) sample.append(subsetNote)
           function syncField() {
             if (subsetNote) subsetNote.hidden=!box.checked || menu.value!=='subset'
             updateTip()
@@ -1184,6 +1284,12 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
             menu.querySelector('option[value="themes"],option[value="subset"]')?.remove()
             special=pick.themes || pick.buttonSubset?pick:null
             if (special) menu.append(el('option',{value:menuValue(pick),textContent:pickText(pick)}))
+            if (subsetNote && pick.buttonSubset) {
+              const locations=buttonLocations(row,pick.buttonSubset)
+              const message='当前只调整 '+locations.length+' 个按钮'
+              subsetNote.replaceChildren(message+'。',locateIssue({message,locations},picture))
+              if (pick.buttonLocked) subsetNote.append('锁定按钮保留原值。')
+            }
             menu.value=menuValue(pick)
             syncField()
           }
