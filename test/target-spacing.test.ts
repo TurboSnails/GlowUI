@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { withBrowser } from '../src/browser.ts'
 import { measure, measurePage, type Measurement } from '../src/measure.ts'
-import { clippedTargets, crowdedTargets, gapKey, gapSamples, measureSpaces, mergeGapHints, targetCrowding, type TargetTrace } from '../src/target-spacing.ts'
+import { clippedTargets, crowdedTargets, gapKey, gapSampleGroup, gapSamples, measureSpaces, mergeGapHints, targetCrowding, type TargetTrace } from '../src/target-spacing.ts'
 
 test('竖排控件交换位置后仍按原控件配对，原图缺一项时不猜位置',async()=>{
   await withBrowser(async b=>{
@@ -249,6 +249,21 @@ test('只复核已勾选间距的原有风险，变好但不足仍需提示，�
   })
 })
 
+test('优先核对距离下限最近的画面，同余量时看原先更拥挤的一对，截图缺失时不替换',()=>{
+  const main={size:'',mode:'normal',index:3,css:8,axis:'x' as const,previous:8,px:8,distance:24,limit:24,before:[],after:[]}
+  const large={...main,size:'reading',mode:'large',priorDistance:20}
+  const spacing={...large,mode:'spacing',distance:25,priorDistance:18}
+  const phone={...main,size:'320x740',distance:12.5,limit:12,priorDistance:8}
+  const group=[main,large,spacing,phone]
+  const result=gapSampleGroup(group,['','reading'])
+  assert.equal(result?.mode,'large')
+  assert.deepEqual(result?.others,[main,spacing])
+  assert.equal(gapSampleGroup(group,['',phone.size]),undefined)
+  assert.deepEqual(gapSampleGroup(group,['reading'])?.others,[spacing])
+  assert.deepEqual(gapSampleGroup([main,phone],['']),main)
+  assert.equal(gapSampleGroup([spacing,phone],['reading',phone.size])?.size,phone.size)
+})
+
 test('同组按实际余量找最近阈值的一对，保留亚像素，换轴、隐藏和未选方向都不定位',async()=>{
   await withBrowser(async b=>{
     const page=await b.newPage({viewport:{width:360,height:750},deviceScaleFactor:2})
@@ -268,10 +283,12 @@ test('同组按实际余量找最近阈值的一对，保留亚像素，换轴�
       }
       const fixed=await read('nav{row-gap:4.125px}#small{row-gap:4.0625px}')
       const closest=gapSamples(from,fixed,both).get(0)!
+      assert.equal(closest.priorDistance,23)
       assert.equal(closest.distance,24.0625)
       assert.equal(closest.limit,24)
       const pair=gapSamples(from,fixed,new Map([[mixed,3]])).get(3)!
       assert.equal(pair.axis,'y')
+      assert.equal(pair.priorDistance,11)
       assert.equal(pair.distance,12.125)
       assert.equal(pair.limit,12)
       assert.equal(pair.previous,3)
@@ -279,6 +296,13 @@ test('同组按实际余量找最近阈值的一对，保留亚像素，换轴�
       assert.doesNotMatch(JSON.stringify(pair),/secret|mixed|path|button/)
       assert.equal(gapSamples(from,fixed,new Map([[gapKey('#mixed','column-gap'),3]])).size,0)
       assert.equal(gapSamples(from,from,both).size,0)
+      // 原来两个小按钮量中心距，修正后其中一个变大，只能量到边缘。
+      const resized=await read('#small button+button{width:24px;height:24px}')
+      const changed=gapSamples(from,resized,new Map([[small,1]])).get(1)!
+      assert.equal(changed.limit,12)
+      assert.equal(changed.priorDistance,undefined)
+      const swapped=await read('#small button:first-child{width:24px;height:24px}#small button+button{width:16px;height:18px}')
+      assert.equal(gapSamples(resized,swapped,new Map([[small,1]])).get(1)!.priorDistance,undefined)
       assert.equal(gapSamples(from,await read('#small{visibility:hidden}#mixed{flex-direction:row;column-gap:8px}'),
         new Map([...both,[gapKey('#mixed','column-gap'),0]])).size,0)
     } finally {await page.close()}
@@ -306,6 +330,7 @@ test('两端对齐的 Flex 和 Grid 保留实际空白，横竖排、反向、�
             assert.equal(sample.axis,writing==='horizontal-tb'?'x':'y')
             assert.equal(sample.previous,width-32)
             assert.equal(sample.px,width-32)
+            assert.equal(sample.priorDistance,undefined)
             assert.equal(sample.distance,width-16)
             assert.equal(sample.limit,24)
           }
@@ -340,6 +365,31 @@ test('阅读模式只报新增或加重的误触，原本两个大按钮不虚�
       assert.ok(p.normalBox && p.box && p.normalBox.w>p.box.w)
       await page.locator('button').last().evaluate(el=>el.setAttribute('disabled',''))
       assert.deepEqual(readingTargetFindings(big,await sample(16)),[])
+    } finally {await page.close()}
+  })
+})
+
+test('按钮内边距复查只要求本对消除旧风险，和第三个控件靠得更近仍须拦下',async()=>{
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    try {
+      await page.setContent(`<style>button{border:0;padding:0;display:block}
+        #submit{width:80px;height:30px}
+        nav{display:flex;gap:8px}nav button{box-sizing:content-box;width:14px;height:16px}</style>
+        <button id="submit"></button><nav><button></button><button></button></nav>`)
+      const before=await measure(page,'preview')
+      const paths=before.nodes.flatMap(n=>n.tapBox && n.selector!=='#submit'?[n.tapBox.path]:[])
+      assert.equal(paths.length,2)
+      const buttons=new Map(paths.map(path=>[path,new Map([['x',{index:3,css:1}]])]))
+      const review=(next:Measurement)=>targetCrowding(before,next,undefined,undefined,buttons)
+      assert.equal(review(before)?.pairs.length,1)
+      await page.addStyleTag({content:'nav button{padding-inline:1px}'})
+      const fixed=await measure(page,'preview')
+      assert.equal(review(fixed),undefined)
+      await page.addStyleTag({content:'nav{margin-top:-1px}'})
+      const worse=review(await measure(page,'preview'))
+      assert.equal(worse?.pairs.length,2)
+      assert.ok(worse?.selectors.has('#submit'))
     } finally {await page.close()}
   })
 })

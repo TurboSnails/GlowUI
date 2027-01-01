@@ -1873,14 +1873,15 @@ test('项目补丁按竖排控件大小预填行距，保留背景修改，未�
   assert.equal(readFileSync(log,'utf8'),before)
 })
 
-for (const first of [false,true]) test(first?'项目初稿按钮从 28px 缩到 14px 时，按手机实测值试算合规列距并保留其余补丁':
+for (const [first,padding] of [[false,false],[true,false],[false,true]]) test(
+  padding?'项目成稿间距已到上限，试算按钮内边距并保留原列距和背景补丁':first?'项目初稿按钮从 28px 缩到 14px 时，按手机实测值试算合规列距并保留其余补丁':
   '项目页从手机误触提醒继续调整已合规列距，重放后仍保留背景补丁和原宽度',{timeout:100000},async t=>{
   const site=createServer((_,res)=>{
     res.setHeader('content-type','text/html; charset=utf-8')
     res.end(`<!doctype html><html lang="zh"><title>选择日期</title>
       <style>body{margin:0}#buy{color:white;background:#182838;padding:8px}
       h1{margin:0}nav{display:flex;${first?'gap:8px':'column-gap:6.5px'}}
-      nav button{width:${first?28:16}px;height:${first?28:16}px;padding:0;border:0;background:#145758}
+      nav button{${padding?'box-sizing:content-box;':''}width:${first?28:16}px;height:${first?28:16}px;padding:0;border:0;background:#145758}
       @media(max-width:400px){nav button{width:14px;height:16px}}</style>
       <h1>选择日期</h1><button id="buy">下一步</button>
       <nav><button aria-label="前一天"></button><button aria-label="后一天"></button></nav>`)
@@ -1888,14 +1889,15 @@ for (const first of [false,true]) test(first?'项目初稿按钮从 28px 缩到 
   await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
   t.after(()=>site.close())
   const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
-  const design='---\nname: Date\nspacing:\n  base: 8px\n  wide: 12px\n  hero: 28px\n---\n# Date'
+  const design=padding?'---\nname: Date\nspacing:\n  base: 8px\n  thin: 1px\n---\n# Date':'---\nname: Date\nspacing:\n  base: 8px\n  wide: 12px\n  hero: 28px\n---\n# Date'
   writeFileSync(P.designFile(p),design)
   const {tune,repairDesign,fit}=await import('../src/pipeline.ts')
   const run=await tune(p.pages[0].case,{agent:'claude',direction:'overall',design})
   const index=run.designAudit!.rows.findIndex(r=>r.actual==='6.5px')
   const fixed=first?run:await repairDesign(run,design,[{index,value:'8px'}])
   assert.ok(!fixed.designAudit!.rows.some(r=>r.gapRisk))
-  assert.equal(fixed.designAudit!.review,0,JSON.stringify(fixed.designAudit!.rows.filter(r=>r.status==='review')))
+  // 项目已有的 #buy 左内边距为 28px。仅提供 1px 和 8px 时保留这个无关偏差。
+  assert.equal(fixed.designAudit!.review,padding?1:0,JSON.stringify(fixed.designAudit!.rows.filter(r=>r.status==='review')))
   const [phone]=await fit(run.case,fixed.id,[{width:390,height:844}])
   assert.ok(phone.findings.some(f=>f.rule==='pointer-crowded'))
   fixed.fit=[{size:phone.size,findings:phone.findings,shot:true,designAudit:phone.designAudit}]
@@ -1912,12 +1914,21 @@ for (const first of [false,true]) test(first?'项目初稿按钮从 28px 缩到 
       await page.goto(s.url)
       const phone=page.locator('details[data-size="390x844"]')
       await phone.locator(':scope > summary').click()
-      await phone.getByRole('button',{name:first?'试算更宽的间距':'试算上次调整的间距'}).press('Enter')
+      await phone.getByRole('button',{name:padding?'试算按钮内边距':first?'试算更宽的间距':'试算上次调整的间距'}).press('Enter')
       const panel=page.locator('.design-audit').first()
-      const use=panel.getByRole('button',{name:'试用排列间距（列） 12px'})
-      await use.waitFor()
-      assert.match(await panel.locator('.preview-all').innerText(),/中心相距 26px/)
-      const menu=panel.getByRole('combobox',{name:'排列间距（列）的目标值'})
+      const use=panel.getByRole('button',{name:padding?'试用按钮内边距（左右） 1px':'试用排列间距（列） 12px'})
+      await use.waitFor().catch(async e=>{throw new Error(await panel.innerText()+' '+errors.join(' '),{cause:e})})
+      const measured=panel.locator('.preview-all .gap-sample')
+      assert.match(await measured.innerText(),padding?/中心相距 24px（原为 22px/:/中心相距 26px（原为 22px/)
+      if (first) assert.equal(await measured.locator('details').count(),0)
+      else {
+        await measured.locator('summary').press('Enter')
+        assert.match(await measured.innerText(),padding?/中心相距 26px（原为 24px/:/中心相距 28px（原为 24px/)
+        await measured.getByRole('button',{name:/主画面.*两个控件/}).press('Enter')
+        await panel.getByRole('button',{name:'返回间距实测值'}).waitFor()
+        assert.match(await panel.locator('.gap-selection').innerText(),padding?/中心相距 26px（原为 24px/:/中心相距 28px（原为 24px/)
+      }
+      const menu=panel.getByRole('combobox',{name:padding?'按钮内边距（左右）的目标值':'排列间距（列）的目标值'})
       assert.equal(await menu.inputValue(),'')
       assert.ok(await panel.getByRole('button',{name:'修正并复查'}).isDisabled())
       await use.press('Enter')
@@ -1925,15 +1936,23 @@ for (const first of [false,true]) test(first?'项目初稿按钮从 28px 缩到 
       await panel.getByRole('button',{name:'修正并复查'}).click()
       // 初稿主画面两个按钮都有 28px，不能把手机的小控件距离标到主画面。
       if (first) await panel.locator('.fix-result').filter({hasText:/0 → 0/}).waitFor()
-      else await panel.locator('.saved-gaps').getByText(/列） 8px → 12px/).waitFor()
+      else await panel.locator('.saved-gaps').getByText(padding?/左右） 0px → 1px/:/列） 8px → 12px/).waitFor()
       const data=await state(s.url)
       const next=data.pages[0].runs.find((r:any)=>r.id===data.done.fixed)
       if (first) assert.equal(next.designRepair.gapProof,undefined)
-      assert.equal(next.designAudit.review,0)
+      assert.equal(next.designAudit.review,fixed.designAudit!.review)
       assert.deepEqual(next.fit.map((x:any)=>x.size),['390x844'])
       assert.ok(!next.fit[0].findings.some((f:any)=>f.rule==='pointer-crowded'))
       assert.ok(next.changes.some((c:any)=>c.property==='background-color' && c.value==='#2648ab'))
-      assert.deepEqual(next.changes.filter((c:any)=>c.property==='column-gap').map((c:any)=>[c.from,c.value]),[[first?'8px':'6.5px','12px']])
+      assert.deepEqual(next.changes.filter((c:any)=>c.property==='column-gap').map((c:any)=>[c.from,c.value]),[[first?'8px':'6.5px',padding?'8px':'12px']])
+      if (padding) {
+        const {loadRun}=await import('../src/store.ts')
+        const changes=loadRun(run.case,next.id).changes
+        assert.ok(changes.some(c=>c.property==='padding-left' && c.value==='28px' && c.selectors.includes('#buy')))
+        assert.deepEqual(changes.filter(c=>c.property.startsWith('padding-') && !c.selectors.includes('#buy')).map(c=>[c.property,c.value]).sort(),[
+          ['padding-left','1px'],['padding-left','1px'],['padding-right','1px'],['padding-right','1px']
+        ])
+      }
       assert.ok(!next.changes.some((c:any)=>c.property==='row-gap'))
       assert.deepEqual(errors,[])
       assert.equal(readFileSync(log,'utf8'),before)

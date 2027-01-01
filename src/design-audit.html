@@ -8,6 +8,7 @@
 .design-audit .scope{font-size:13px;color:var(--muted);margin:4px 0;line-height:1.6}
 .design-audit .sample{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:3px 10px;align-items:center;border-top:1px solid var(--line);padding:9px 0;font-size:13px;line-height:1.55}
 .design-audit .sample strong{font-size:14px}
+.design-audit .sample > .scope{grid-column:1/-1}
 .design-audit .sample .locate{grid-column:2;grid-row:1/3;min-height:36px;margin:0}
 .design-audit .values{display:flex;gap:2px 14px;flex-wrap:wrap;grid-column:1;color:var(--muted)}
 .design-audit .values .recommended{color:var(--accent);font-weight:600}
@@ -65,6 +66,9 @@
 .design-audit .preview-all .gap-source:hover{background:var(--hover)}
 .design-audit .gap-sample{border-left:3px solid #14756c;padding-left:10px;margin:10px 0;line-height:1.6;font-size:14px}
 .design-audit .gap-sample button{min-height:36px;white-space:normal;max-width:100%;font-size:13px}
+.design-audit .gap-sample summary{color:var(--accent);font-size:13px}
+.design-audit .gap-view{border-top:1px solid var(--line);padding:8px 0}
+.design-audit .gap-links{display:flex;flex-wrap:wrap;gap:6px}
 .design-audit .saved-gaps .preview-frame{max-width:min(100%,420px);margin:6px 0}
 .design-audit .saved-gaps summary{font-size:14px}
 .design-audit .color-proof{border-top:1px solid var(--line);margin:10px 0;max-width:720px}
@@ -100,13 +104,16 @@ function retryGapButton(run,findings) {
   const retry=gapRetries.get(run)
   if (!retry) return null
   // 阅读检查覆盖整个页面。其他区域的提醒不能触发对上次间距的试算。
-  const related=retry.rows.filter(row=>findings.some(f=>{
+  const owner=row=>row.buttonFor===undefined?row:retry.audit.rows[row.buttonFor]
+  const related=retry.rows.filter(item=>findings.some(f=>{
+    const row=owner(item)
+    if (item.buttonFor!==undefined && !f.locations?.every(p=>item.locations.some(button=>p.path===button.path))) return false
     const places=f.locations
     if (!places?.length) return false
     return row.locations.some(({path})=>{
       const inside=p=>p.path.startsWith(path+' > ')
       if (f.rule==='pointer-clipped') return row.retryGap && places.some(inside)
-      if (f.rule!=='pointer-crowded' || places.length!==2 || !places.every(inside)) return false
+      if (!item.gapProbe || f.rule!=='pointer-crowded' || places.length!==2 || !places.every(inside)) return false
       if (row.gapAxis) return f.gapRisk?.path===path && f.gapRisk.axis===row.gapAxis
       return !f.gapRisk || f.gapRisk.path===path && (row.label==='排列间距' ||
         row.label===(f.gapRisk.axis==='column-gap'?'排列间距（列）':'排列间距（行）'))
@@ -114,14 +121,15 @@ function retryGapButton(run,findings) {
   }))
   if (!related.length) return null
   // 同一容器在不同宽度下可能切换排列方向。只有两个方向都有实测提醒，才同时试算。
-  const single=related[0].locations[0].path
-  const pair=related.every(row=>row.gapRisk && row.locations[0].path===single) ?
-    retry.rows.filter(row=>row.gapRisk && row.locations[0].path===single) : []
-  if (pair.length===2 && pair[0].gapAxis!==pair[1].gapAxis) {
-    pair.sort((a,b)=>Number(a.gapAxis==='column-gap')-Number(b.gapAxis==='column-gap'))
-    return el('button',{type:'button',onclick:()=>retry.open(pair,true)},'一起试算行距和列距')
+  const single=owner(related[0]).locations[0].path
+  const sameOwner=item=>item.gapProbe && owner(item).gapRisk && owner(item).locations[0].path===single
+  const pair=related.every(sameOwner)?retry.rows.filter(sameOwner):[]
+  if (pair.length===2 && owner(pair[0]).gapAxis!==owner(pair[1]).gapAxis) {
+    const buttons=pair.filter(row=>row.buttonFor!==undefined).length
+    const title=buttons===2?'一起试算按钮上下和左右内边距':buttons?'一起试算间距和按钮内边距':'一起试算行距和列距'
+    return el('button',{type:'button',onclick:()=>retry.open(pair,true)},title)
   }
-  const label=related.length>1?'查看可调整的间距':related[0].retryGap?'试算上次调整的间距':'试算更宽的间距'
+  const label=related.length>1?'查看可调整的间距':related[0].buttonFor!==undefined?'试算按钮内边距':related[0].retryGap?'试算上次调整的间距':'试算更宽的间距'
   return el('button',{type:'button',onclick:()=>retry.open(related)},label)
 }
 // 同一标签页最多跑一次预览。快速切换时，跳过排队中已过时的选择。
@@ -325,6 +333,35 @@ function savedGapView(proof,picture) {
     }))
 }
 
+// 相同读数只列一次，截图入口始终绑定各自画面的控件和位置。
+function gapReadings({others=[],...sample},field,seen,records,token,show) {
+  function link(item) {
+    const {size,mode}=item
+    const reading=records.find(x=>x.key===size)?.reading
+    const view=seen.get(size)+(reading?' · '+({normal:'原字号',large:'字号 200%',spacing:'加大间距'})[mode]:'')
+    const button=el('button',{type:'button','aria-label':'查看'+field+' · '+view+'的两个控件'},'查看'+view+'的两个控件')
+    button.onclick=()=>show(size,mode,false,{sample:item,token,button})
+    return button
+  }
+  function measured(items) {
+    const {title,detail,note,comparison}=gapSampleText(items[0])
+    return [el('strong',{},items[0]===sample?field+' '+title:comparison),
+      note?el('div',{className:'scope'},note):null,el('div',{className:'scope'},detail),
+      el('div',{className:'gap-links'},items.map(link))]
+  }
+  const groups=new Map()
+  for (const item of others) {
+    const {axis,css,previous,px,priorDistance,distance,limit}=item
+    const key=JSON.stringify([axis,css,previous,px,priorDistance,distance,limit])
+    if (!groups.has(key)) groups.set(key,[])
+    groups.get(key).push(item)
+  }
+  const more=others.length?el('details',{},
+    el('summary',{textContent:'另有 '+others.length+' 个画面的实测值'}),
+    [...groups.values()].map(items=>el('div',{className:'gap-view'},measured(items)))):null
+  return el('div',{className:'gap-sample'},measured([sample]),more)
+}
+
 // 选项一变即丢弃旧结果。仅浏览不同画面时保留汇总，避免把局部建议当作全部画面的建议。
 function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
   const total=records.length+1, reading=records.some(x=>x.reading)
@@ -348,7 +385,7 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
     captures=undefined
     picks=next
     probes=blank
-    title=probes.length?'试算可用间距':standard
+    title=probes.length && probes.every(p=>rows[p.index].buttonFor!==undefined)?'试算可用内边距':probes.length?'试算可用间距':standard
     intro.hidden=!probes.length
     intro.textContent=probes.length?'试算起点 · '+probes.map(p=>designFieldName(rows,picks,p.index)+' '+p.value).join('、')+'。仅在试用后填入目标值。':''
     region.classList.remove('has-batch')
@@ -427,15 +464,8 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
         if (incomplete) return
         captures=row.captures
         if (!risks && captures?.token) for (const sample of row.gapSamples ?? []) {
-          const {size,mode,index}=sample
-          const field=designFieldName(rows,picks,index)
-          const view=seen.get(size)+(records.find(x=>x.key===size)?.reading?' · '+({normal:'原字号',large:'字号 200%',spacing:'加大间距'})[mode]:'')
-          const {title,detail,note}=gapSampleText(sample)
-          const button=el('button',{type:'button','aria-label':'查看'+field+' · '+view+'的两个控件'},'查看'+view+'的两个控件')
-          const origin={sample,token:captures.token,button}
-          button.onclick=()=>show(size,mode,false,origin)
-          advice.append(el('div',{className:'gap-sample'},el('strong',{},field+' '+title),
-            note?el('div',{className:'scope'},note):null,el('div',{className:'scope'},detail),button))
+          const field=designFieldName(rows,picks,sample.index)
+          advice.append(gapReadings(sample,field,seen,records,captures.token,show))
         }
         if (probes.length && !risks) {
           const action=offer(probes,run)
@@ -628,12 +658,13 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
       else {
         if (row.warnings.length) risks++
         const page=record?.theme || record?.original || row.pageDark===undefined?'':'页面'+(row.pageDark?'深色':'浅色')+' · '
-        detail.append(el('div',{},page+(record?.reading?'原字号 · ':'')+'预计待核对 '+row.previous+' → '+row.review))
+        if (page || row.previous || row.review || !probes.length)
+          detail.append(el('div',{},page+(record?.reading?'原字号 · ':'')+'预计待核对 '+row.previous+' → '+row.review))
         if (row.readings.length) detail.append(el('div',{className:'scope'},row.readings.join(' ')))
       }
       const warning=row.error || row.warnings.join(' ')
       if (warning) detail.append(el('div',{className:'risk'},warning))
-      list.append(el('li',{className:warning?'attention':''},el('button',{type:'button',disabled:!!row.error,onclick:()=>show(row.size,row.mode)},row.size?'查看 '+name:'查看主画面'),detail))
+      list.append(el('li',{className:warning?'attention':''},el('button',{type:'button',disabled:!!row.error,onclick:()=>show(row.size,row.mode)},row.size?'查看 '+name:'查看主画面'),detail.hasChildNodes()?detail:null))
       status.textContent='已检查 '+seen.size+' / '+total+unit
     }
     auditPreviewTask=auditPreviewTask.then(async()=>{
@@ -811,6 +842,8 @@ function designPreview(picture, source, run, menus, apply) {
       const {comparison,detail}=gapSampleText(link.sample)
       const focus=el('input',{type:'checkbox',checked:true,onchange:()=>locate(focus.checked)})
       const back=el('button',{type:'button',className:'gap-back',onclick:()=>{
+        const more=link.button.closest('.gap-sample details')
+        if (more) more.open=true
         link.button.focus({preventScroll:true})
         link.button.scrollIntoView({block:'center'})
       }},'返回间距实测值')
@@ -884,7 +917,7 @@ function designPreview(picture, source, run, menus, apply) {
     clearPreview()
     const changed=picks!==selection
     if (changed) {
-      probes=picks?.filter(p=>!p.value).map(({index})=>({index,value:run.designAudit.rows[index].gapProbe})) ?? []
+      probes=picks?.filter(p=>!p.value).map(p=>({...p,value:run.designAudit.rows[p.index].gapProbe})) ?? []
       effective=probes.length?picks.map(p=>probes.find(x=>x.index===p.index) ?? p):picks
       batch.reset(effective,probes)
       undoRow.hidden=true
@@ -991,13 +1024,30 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
     part.append(text)
     return part
   }
-  const retries=repair && !stale ? report.rows.filter(row=>row.status==='match' && (row.retryGap || row.gapRisk) && row.gapProbe) : []
+  // 同一容器先行后列，勾选项、试算起点和实测值使用相同顺序，保留原验收索引。
+  const containers=new Map()
+  if (repair && !stale) for (const row of report.rows) {
+    const owner=row.buttonFor===undefined?row:report.rows[row.buttonFor]
+    if (row.status!=='match' || !(row.retryGap || owner?.gapRisk && row.gapProbe)) continue
+    const key=owner.gapAxis?owner.locations[0].path:row
+    if (!containers.has(key)) containers.set(key,[])
+    const group=containers.get(key)
+    if (owner.gapAxis==='row-gap') group.unshift(row)
+    else group.push(row)
+  }
+  const retries=[...containers.values()].flat()
+  const bindButtons=pick=>{
+    const buttonScope=report.rows[pick.index].buttonSlots?.join(',')
+    return buttonScope?{...pick,buttonScope}:pick
+  }
   if (repair) for (const index of selected.keys()) {
     const row=report.rows[index]
-    if (row?.status!=='review' && !retries.includes(row)) selected.delete(index)
+    if ((row?.status!=='review' && !retries.includes(row)) || selected.get(index).buttonScope!==row?.buttonSlots?.join(','))
+      selected.delete(index)
   }
   const peers=new Map(report.rows.filter(r=>r.sharedGapIndex!==undefined).map(r=>[report.rows[r.sharedGapIndex],r]))
-  const retryTitle=retries.some(row=>row.gapRisk)?'检查控件间距':'再次调整间距'
+  const hasRisk=row=>row.gapRisk || row.buttonFor!==undefined
+  const retryTitle=retries.some(hasRisk)?'检查控件间距':'再次调整间距'
   for (const [status,title] of [['review','待核对'],['unknown','无法判断'],['match','符合']]) {
     const extra=status==='review'?retries:[]
     if (!report[status] && !extra.length) continue
@@ -1017,7 +1067,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
         box.checked=checked
         target.hidden=!checked
         choose(pick)
-        if (checked) selected.set(pick.index,pick)
+        if (checked) selected.set(pick.index,bindButtons(pick))
         else selected.delete(pick.index)
       }
       update()
@@ -1030,7 +1080,8 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
         const row=report.rows[p.index]
         return p.value || (row.gapProbe && row.choices?.includes(row.gapProbe))
       })
-      hint.textContent = canProbe?'可先试算间距，也可手选目标值':missing ? '请为已选项选择目标值' : n ? '已选 ' + n + ' 处，另存新方案，不用 AI' : extra.length?'勾选要调整的项目，另存新方案，不用 AI':'勾选要修正的偏差，另存新方案，不用 AI'
+      const blankButtons=canProbe && picks().every(p=>p.value || report.rows[p.index].buttonFor!==undefined)
+      hint.textContent = canProbe?(blankButtons?'可先试算按钮内边距，也可手选目标值':'可先试算间距，也可手选目标值'):missing ? '请为已选项选择目标值' : n ? '已选 ' + n + ' 处，另存新方案，不用 AI' : extra.length?'勾选要调整的项目，另存新方案，不用 AI':'勾选要修正的偏差，另存新方案，不用 AI'
       action.disabled = blocked || missing || !n
       preview?.update(action.disabled && !canProbe ? null : picks())
     }
@@ -1048,10 +1099,10 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
       }
     }
     let shown = 0, selectable = 0
-    for (const row of [...report.rows.filter(x => x.status === status && x.sharedGapIndex===undefined),...extra]) {
-      const retry=canPick && (row.retryGap || row.gapRisk)
+    for (const row of [...report.rows.filter(x => x.status === status && x.sharedGapIndex===undefined && x.buttonFor===undefined),...extra]) {
+      const retry=canPick && (row.retryGap || hasRisk(row))
       if (!retry) shown += row.count
-      if (row===extra[0]) group.append(note(extra.some(x=>x.gapRisk)?
+      if (row===extra[0]) group.append(note(extra.some(hasRisk)?
         '间距符合规范，但小控件仍可能误触。试算会复查已保存的画面，选用后才填入目标值。':'上次调整的间距已符合规范。若控件仍容易误触或被裁切，可用其他规范值复查已保存的画面。'))
       const peer=status==='match' && peers.get(row)
       const name=peer?'排列间距（行列）':row.label
@@ -1078,7 +1129,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
         const choices = row.choices ?? row.expected.split('、').filter(s => /^(?:#[0-9a-f]{6}|[\d.]+px|[1-9]00)$/i.test(s))
         if (choices.length) {
           selectable++
-          const box = el('input',{type:'checkbox',checked:selected.has(index),disabled:blocked,'aria-label':(row.retryGap?'再调':row.gapRisk?'试算':'修正') + message})
+          const box = el('input',{type:'checkbox',checked:selected.has(index),disabled:blocked,'aria-label':(row.retryGap?'再调':hasRisk(row)?'试算':'修正') + message})
           const field = el('label',{className:'target'},box)
           title.replaceWith(field)
           field.append(title)
@@ -1114,7 +1165,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
           box.onchange = menu.onchange = () => {
             target.hidden = !box.checked
             updateTip()
-            if (box.checked) selected.set(index,menu.value==='themes'?pair:{index,value:menu.value})
+            if (box.checked) selected.set(index,menu.value==='themes'?pair:bindButtons({index,value:menu.value}))
             else selected.delete(index)
             update()
           }
@@ -1123,7 +1174,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
       group.append(sample)
     }
     if (selectable) {
-      if (extra.length && preview && !blocked) gapRetries.set(run,{rows:extra,open:(related,together=false)=>{
+      if (extra.length && preview && !blocked) gapRetries.set(run,{rows:extra,audit:report,open:(related,together=false)=>{
         const index=report.rows.indexOf(related[0])
         const {box}=fields.get(index)
         if (!box.isConnected || box.disabled) return
@@ -1142,7 +1193,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
           choose(pick)
           box.checked=true
           target.hidden=false
-          selected.set(index,pick)
+          selected.set(index,bindButtons(pick))
         }
         update()
         preview.probe()

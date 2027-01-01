@@ -2,7 +2,7 @@ import { auditDesign, eligibleInk, inkBackground, nearbyColors, recommendInk, ty
 import { hex } from './designmd.ts'
 import { check, contrast, minimumContrast, onScreen } from './check.ts'
 import { colorMath } from './color-math.ts'
-import { clippedGapAxis, clippedTargets, gapKey, mergeGapHints, targetCrowding, type GapHints, type TargetTrace } from './target-spacing.ts'
+import { clippedGapAxis, clippedTargets, gapKey, mergeGapHints, targetCrowding, type ButtonTargets, type GapHints, type TargetTrace } from './target-spacing.ts'
 import type { Measurement, Node } from './measure.ts'
 import { currentValue, DIRECTIONS, RADIUS_PROPERTIES, resolveChanges, type Change, type ResolvedChange, type ThemeColors } from './patch.ts'
 
@@ -11,7 +11,7 @@ const overall=DIRECTIONS.find(d=>d.id==='overall')!
 const direction={...overall,properties:[...overall.properties,...RADIUS_PROPERTIES],
   maxDelta:{...overall.maxDelta,...Object.fromEntries(RADIUS_PROPERTIES.map(k=>[k,overall.maxDelta['border-radius']]))}}
 
-export type DesignPick = { index: number; value: string; themes?: ThemeColors }
+export type DesignPick = { index: number; value: string; themes?: ThemeColors; buttonScope?:string }
 export const pickLimit=12
 
 // 外部只能选择已有行和目标值，不能提交选择器、样式名或新样式。
@@ -21,9 +21,12 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
   return input.map(item => {
     const index = item?.index, value = item?.value
     const row = Number.isSafeInteger(index) && report.rows[index]
-    if (!row || (row.status !== 'review' && !(row.status==='match' && (row.retryGap || row.gapRisk && row.gapProbe))) || seen.has(index)) throw new Error('请选择不同的待核对项')
+    const button=row && row.buttonFor!==undefined && report.rows[row.buttonFor]?.gapRisk
+    if (!row || (row.status !== 'review' && !(row.status==='match' && (row.retryGap || (row.gapRisk || button) && row.gapProbe))) || seen.has(index)) throw new Error('请选择不同的待核对项')
     // 旧报告未保存选项。正式打补丁前还会按当前实测值核对完整的规则。
     if (typeof value !== 'string' || !(row.choices ?? row.expected.split('、')).includes(value)) throw new Error('请选择规范中列出的目标值')
+    const buttonScope=row.buttonSlots?.join(',')
+    if (item.buttonScope!==buttonScope) throw new Error('需调整的按钮已变化，请重新选择并试算')
     seen.add(index)
     if (item.themes!==undefined) {
       const {light,dark,source}=item.themes ?? {}
@@ -33,7 +36,7 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
         throw new Error('请为浅色和深色分别选择规范文字色')
       return {index,value,themes:{light,dark,...(source?{source}:{})}}
     }
-    return {index,value}
+    return buttonScope?{index,value,buttonScope}:{index,value}
   })
 }
 
@@ -42,6 +45,19 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
   // 旧稿的勾选项可能同时包含上下与左右，按原来的分组核对位置和命中数。
   const legacyGaps=report.rows.some(row=>row.retryGap && !row.gapAxis)
   const measured = auditDesign(spec, m, targets, report.spacingBySide === true,watched,legacyGaps)
+  // 只用服务端记录的命中范围缩小实测组，后续仍须逐个核对位置、样式和锁定状态。
+  for (const {index,buttonScope} of picks) {
+    const old=report.rows[index]
+    if (!old?.buttonSlots) continue
+    const slots=old.buttonSlots, row=measured.rows[index]
+    if (slots.join(',')!==buttonScope || old.buttonFor===undefined || row?.buttonFor!==old.buttonFor ||
+        !slots.every((i,j)=>Number.isSafeInteger(i) && i>=0 && i<row.count && (!j || i>slots[j-1])))
+      throw new Error('需调整的按钮位置或数量已变化，请重新试算')
+    const hits=targets.get(row)!
+    targets.set(row,slots.map(i=>hits[i]))
+    row.locations=slots.map(i=>row.locations[i])
+    row.count=slots.length
+  }
   const pageTheme=report.pageTheme
   if (pageTheme && (pageTheme.source!==m.pageTheme?.source || pageTheme.dark!==m.pageTheme.dark))
     throw new Error('页面主题已变化，请重新出稿后再修正')
@@ -55,14 +71,17 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
   const gapTargets=new Map<string,number>()
   const paddingTargets=new Map<string,number>()
   const gapOwners=new Set<string>()
+  const buttonTargets:ButtonTargets=new Map()
   const match=(old:DesignAudit['rows'][number])=>{
     return measured.rows.find(x=>x.status===old.status && x.gapAxis===old.gapAxis && x.retryGap===old.retryGap &&
-      (x.status==='review' || x.retryGap || old.gapRisk && x.gapAxis) &&
+      x.buttonFor===old.buttonFor &&
+      (x.status==='review' || x.retryGap || old.gapRisk && x.gapAxis ||
+        old.buttonFor!==undefined && old.gapProbe && report.rows[old.buttonFor]?.gapRisk) &&
       x.label===old.label && x.actual===old.actual && x.expected===old.expected &&
       x.count===old.count && JSON.stringify(x.locations)===JSON.stringify(old.locations))
   }
   let count = 0
-  for (const {index,value,themes} of picks) {
+  for (const {index,value,themes,buttonScope} of picks) {
     const old = report.rows[index]!
     const row = match(old)
     if (!row)
@@ -70,6 +89,12 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     if (!row.choices?.includes(value)) throw new Error('这项偏差不能直接修正，请选择可用的规范值')
     count += row.count
     const hits=targets.get(row)!
+    if (row.buttonFor!==undefined) for (const {node,properties} of hits) {
+      const path=node.tapBox!.path
+      const axes=buttonTargets.get(path) ?? new Map()
+      axes.set(properties.includes('padding-left')?'x':'y',{index,css:parseFloat(value)})
+      buttonTargets.set(path,axes)
+    }
     const property=hits[0].properties[0], choices=row.choices.filter(v=>old.choices?.includes(v) ?? false)
     if (themes) {
       if (themes.source!==pageTheme?.source || property!=='color' || value!==((pageTheme?.dark ?? mainDark)?themes.dark:themes.light) ||
@@ -82,7 +107,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     } else if (!property.endsWith('-radius') && direction.maxDelta[property]!==undefined) {
       const distance=(v:string)=>Math.abs(parseFloat(v)-parseFloat(row.actual))
       const others=choices.filter(v=>v!==value && distance(v)<=direction.maxDelta[property])
-        .sort((a,b)=>distance(a)-distance(b)).map(value=>({index,value}))
+        .sort((a,b)=>distance(a)-distance(b)).map(value=>({index,value,...(buttonScope?{buttonScope}:{})}))
       if (others.length) numbers.push(others)
       // 只有一档时没有可替换的值，但仍可试算暂缓本组。
       numberTargets.set(index,new Set(hits.map(hit=>hit.node.selector)))
@@ -142,7 +167,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     for (const {node,properties} of hits) if (gapOwners.has(node.selector)) for (const property of properties)
       relatedPadding.set(gapKey(node.selector,property),options)
   }
-  return {changes, inks, fills, typography, relatedInks, numbers, numberTargets, numberReviews, gapTargets, paddingTargets, relatedPadding, pageTheme, summary:{groups:picks.length,count,previous:report.review}}
+  return {changes, inks, fills, typography, relatedInks, numbers, numberTargets, numberReviews, gapTargets, buttonTargets, paddingTargets, relatedPadding, pageTheme, summary:{groups:picks.length,count,previous:report.review}}
 }
 
 export const trialLimit=6
@@ -572,9 +597,9 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
   const findings=check(from,next)
   const layout=new Set(findings.map(f=>f.rule))
   const prior=warnings.length
-  const clipped=clippedTargets(from,next,patch.gapTargets)
+  const clipped=clippedTargets(from,next,patch.gapTargets,patch.buttonTargets)
   if (clipped) warnings.push((readingRisks?'原字号 · ':'')+clipped.message)
-  const crowd=targetCrowding(from,next,patch.gapTargets,traces)
+  const crowd=targetCrowding(from,next,patch.gapTargets,traces,patch.buttonTargets)
   // 对照图只解释首条警告，不能把后续的控件位置配给较早的对比度等问题。
   const firstWarningBoxes=prior ? undefined : clipped
     ? clipped.locations?.flatMap(l=>l.box?[l.box]:[]).slice(0,1) : crowd?.pairs[0].after

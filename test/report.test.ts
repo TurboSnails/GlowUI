@@ -308,7 +308,13 @@ test('间距实测使用同一次成稿，离线禁用脚本可看两个标记�
   writeFileSync(file,png)
   const stale=report(true)
   assert.match(stale,/成稿截图缺失或已变化/)
-  assert.match(stale,/中心相距 24px/)
+  assert.match(stale,/中心相距 24px（参考下限 24px）/)
+  const sample=run.designRepair.gapProof!.samples[0]
+  for (const invalid of [-1,NaN,Infinity]) {
+    sample.priorDistance=invalid
+    assert.doesNotMatch(report(false),/主画面间距实测/)
+  }
+  delete sample.priorDistance
   assert.doesNotMatch(stale,/data:image|<use |查看成稿中的两个控件/)
   proof.samples[0].label='<img src=x onerror="alert(1)">'
   assert.doesNotMatch(report(true),/onerror|主画面间距实测/)

@@ -10,14 +10,22 @@ const left = (r:Rect) => small(r) ? Math.min(r.x,cx(r)-12) : r.x
 const right = (r:Rect) => small(r) ? Math.max(r.x+r.w,cx(r)+12) : r.x+r.w
 
 // 直径 24px 的圆与另一目标的矩形、另一小目标的圆都要核对。正好相切时通过。
-function clearance(a:Box,b:Box):{margin:number;distance:number;limit:12|24} {
+type Clearance={margin:number;distance:number;limit:12|24;center?:'a'|'b'}
+function clearance(a:Box,b:Box):Clearance {
   const distance = (r:Box,t:Box) => Math.hypot(
     Math.max(0,t.x-cx(r),cx(r)-t.x-t.w),
     Math.max(0,t.y-cy(r),cy(r)-t.y-t.h))
-  const edge = Math.min(small(a) ? distance(a,b) : Infinity, small(b) ? distance(b,a) : Infinity)
+  const fromA=small(a)?distance(a,b):Infinity, fromB=small(b)?distance(b,a):Infinity
+  const edge = Math.min(fromA,fromB)
   const centers = small(a) && small(b) ? Math.hypot(cx(a)-cx(b),cy(a)-cy(b)) : Infinity
   return centers-24 <= edge-12 ? {margin:centers-24,distance:centers,limit:24} :
-    {margin:edge-12,distance:edge,limit:12}
+    {margin:edge-12,distance:edge,limit:12,center:fromA<=fromB?'a':'b'}
+}
+
+// 两次都量到边缘时，也要确认量的是同一控件的中心。
+function comparableDistance(previous:Clearance|undefined,current:Clearance) {
+  if (previous?.limit===current.limit && previous.center===current.center && Number.isFinite(previous.distance))
+    return previous.distance
 }
 
 export type TargetPair = {before:Rect[];after:Rect[];detail:string;gap?:{index:number;minimum:number}}
@@ -27,14 +35,21 @@ const bySeverity=(x:Risk,y:Risk)=>x.gap.margin-y.gap.margin ||
 const displayLimit=50
 
 // 控件被裁掉后不会再进入间距计算。不能把这种情况当成间距已修好。
+// 仅在重放期间按两个按钮的结构路径和物理方向匹配，不将路径写入间距实测记录。
+export type ButtonTargets=Map<string,Map<string,{index:number;css:number}>>
 type SelectedGaps=ReadonlyMap<string,number>|ReadonlySet<string>
-export function clippedTargets(before:Measurement,after:Measurement,selected?:SelectedGaps):Finding | undefined {
+export function clippedTargets(before:Measurement,after:Measurement,selected?:SelectedGaps,buttons?:ButtonTargets):Finding | undefined {
   const clipped=after.nodes.filter(n=>n.clippedTapPath)
-  if (!clipped.length) return
+  if (!clipped.length && !buttons?.size) return
   const visible=new Set(before.nodes.flatMap(n=>n.tapBox?[n.tapBox.path]:[]))
   const watched=selected?.size ? clippedOnAxis(after,selected) : undefined
   const affected=clipped.filter(n=>visible.has(n.clippedTapPath!) || watched?.(n))
-  return clipFinding(after,affected,affected.every(n=>visible.has(n.clippedTapPath!)))
+  if (affected.length) return clipFinding(after,affected,affected.every(n=>visible.has(n.clippedTapPath!)))
+  if (buttons?.size) {
+    const present=new Set(boxes(after).map(b=>b.path))
+    for (const path of buttons.keys()) if (visible.has(path) && !present.has(path))
+      return {rule:'pointer-clipped',level:'warn',message:'调整内边距后无法确认原按钮仍可点按，请检查裁切或遮挡。'}
+  }
 }
 
 function clippedOnAxis(m:Measurement,selected:SelectedGaps) {
@@ -137,7 +152,8 @@ function* nearbyPairs(targets:Box[],shrink=0) {
   }
 }
 
-export function initialGapHints(m:Measurement,maxShrink:number):GapHints {
+export function initialGapHints(m:Measurement,maxShrink:number,
+  crowded?:(key:string,a:string,b:string)=>void):GapHints {
   const gaps:GapHints=new Map(),layouts=layoutsOf(m)
   if (!layouts.size) return gaps
   const controls=boxes(m)
@@ -150,6 +166,7 @@ export function initialGapHints(m:Measurement,maxShrink:number):GapHints {
   // 原稿恰好相切时余量为零。初选要考虑缩小后可能引入的风险，复查仍只报实测不足。
   for (const {a,b,gap} of nearbyPairs(controls,maxShrink)) {
     const hint=gapHint(a,b,-gap.margin,layouts)
+    if (hint && gap.margin<0) crowded?.(gapKey(hint.path,hint.axis),a.path,b.path)
     if (hint && hint.minimum>0) gaps.set(hint.key,Math.max(hint.minimum,gaps.get(hint.key) ?? 0))
   }
   return gaps
@@ -157,7 +174,18 @@ export function initialGapHints(m:Measurement,maxShrink:number):GapHints {
 
 export type GapSample={
   index:number;css:number;axis:Space['axis'];px:number;previous:number
-  distance:number;limit:number;before:Rect[];after:Rect[]
+  distance:number;priorDistance?:number;limit:number;before:Rect[];after:Rect[];padding?:true
+}
+
+// 各画面各保留一对。先看余量最小的画面，余量相同时优先展示原先更拥挤的一对。
+// 必须能回到取得该读数的原始画面。超出截图预算时不使用其他画面替代。
+export function gapSampleGroup<T extends GapSample & {size:string}>(group:T[],captured:string[]) {
+  const margin=(x:T)=>x.distance-x.limit
+  const previous=(x:T)=>(x.priorDistance ?? x.distance)-x.limit
+  const first=group.toSorted((a,b)=>margin(a)-margin(b) || previous(a)-previous(b))[0]
+  if (!first || !captured.includes(first.size)) return
+  const others=group.filter(x=>x!==first && captured.includes(x.size))
+  return {...first,...(others.length?{others}:{})}
 }
 
 export type GapProof={
@@ -171,8 +199,10 @@ export function checkedGapProof(proof?:GapProof) {
       ![proof.width,proof.height,proof.screen].every(n=>Number.isSafeInteger(n) && n>0) ||
       !Array.isArray(proof.samples) || !proof.samples.length || proof.samples.length>12) return
   for (const item of proof.samples) {
-    if (!item || !['排列间距','排列间距（列）','排列间距（行）'].includes(item.label) ||
+    const labels=item?.padding===true?['按钮内边距（左右）','按钮内边距（上下）']:['排列间距','排列间距（列）','排列间距（行）']
+    if (!item || !labels.includes(item.label) || (item.padding!==undefined && item.padding!==true) ||
         !['x','y'].includes(item.axis) || ![12,24].includes(item.limit) || item.distance<item.limit ||
+        (item.priorDistance!==undefined && (!Number.isFinite(item.priorDistance) || item.priorDistance<0)) ||
         ![item.from,item.css,item.px,item.previous,item.distance].every(n=>Number.isFinite(n) && n>=0) ||
         !Array.isArray(item.after) || item.after.length!==2 || !item.after.every(r=>r &&
           [r.x,r.y,r.w,r.h].every(n=>Number.isFinite(n) && n>=0) && r.w>0 && r.h>0 &&
@@ -186,24 +216,28 @@ export function gapSampleText(sample:Omit<GapSample,'index'|'before'>) {
   const px=(n:number)=>+(n.toFixed(3))+'px'
   const {axis,previous,css,distance,limit}=sample
   const detail=limit===24?'两个小控件中心相距 ':'小控件中心距相邻控件边缘 '
+  const prior=sample.priorDistance===undefined || px(sample.priorDistance)===px(distance)?'':'原为 '+px(sample.priorDistance)+'，'
   const difference=sample.px-css
   return {title:px(css)+'，实测外框间距 '+px(sample.px),
-    note:Math.abs(difference)<0.001?'':'外框间距比设置值'+(difference>0?'大 ':'小 ')+px(Math.abs(difference))+'。对齐方式、网格轨道或外边距都可能影响实际距离。',
-    detail:detail+px(distance)+'（参考下限 '+limit+'px）',
+    note:sample.padding || Math.abs(difference)<0.001?'':'外框间距比设置值'+(difference>0?'大 ':'小 ')+px(Math.abs(difference))+'。对齐方式、网格轨道或外边距都可能影响实际距离。',
+    detail:detail+px(distance)+'（'+prior+'参考下限 '+limit+'px）',
     comparison:(axis==='x'?'水平':'垂直')+'外框间距'+(previous===sample.px?'保持 ':' '+px(previous)+' → ')+px(sample.px)}
 }
 
 // 仅解释已检查的同一对控件。用余量比较中心距离和中心到边缘的距离，不能直接比较两种读数。
-export function gapSamples(before:Measurement,after:Measurement,selected:ReadonlyMap<string,number>) {
+export function gapSamples(before:Measurement,after:Measurement,selected:ReadonlyMap<string,number>,buttons?:ButtonTargets) {
   const result=new Map<number,GapSample>()
-  if (!selected.size) return result
+  if (!selected.size && !buttons?.size) return result
   const original=new Map(boxes(before).map(b=>[b.path,b]))
   const layouts=layoutsOf(after),prior=layoutsOf(before)
   for (const {a,b,gap} of nearbyPairs(boxes(after),24)) {
     if (gap.margin<0) continue
     const hint=gapHint(a,b,0,layouts)
     if (!hint) continue
-    const index=selected.get(hint.key)
+    const axis=a.x+a.w<=b.x || b.x+b.w<=a.x?'x':'y'
+    const padding=buttons?.get(a.path)?.get(axis)
+    const pair=padding && buttons?.get(b.path)?.get(axis)?.index===padding.index?padding:undefined
+    const index=pair?.index ?? selected.get(hint.key)
     if (index===undefined) continue
     const best=result.get(index)
     if (best && best.distance-best.limit<=gap.margin) continue
@@ -211,14 +245,17 @@ export function gapSamples(before:Measurement,after:Measurement,selected:Readonl
     if (!x || !y || gapHint(x,y,0,prior)?.key!==hint.key) continue
     const from=space(before,x,y),to=space(after,a,b)
     if (!from || !to || from.axis!==to.axis) continue
-    result.set(index,{index,css:hint.css,axis:to.axis,px:to.px,previous:from.px,
+    const priorDistance=comparableDistance(clearance(x,y),gap)
+    result.set(index,{index,css:pair?.css ?? hint.css,axis:to.axis,px:to.px,previous:from.px,
+      ...(pair?{padding:true as const}:{}),
+      ...(priorDistance!==undefined && priorDistance!==gap.distance?{priorDistance}:{}),
       distance:gap.distance,limit:gap.limit,before:from.boxes,after:to.boxes})
   }
   return result
 }
 
-export function targetCrowding(before:Measurement,after:Measurement,targetsByGap?:ReadonlyMap<string,number>,traces?:TargetTrace[]) {
-  return collectCrowding(after,{before,targetsByGap,traces})
+export function targetCrowding(before:Measurement,after:Measurement,targetsByGap?:ReadonlyMap<string,number>,traces?:TargetTrace[],buttons?:ButtonTargets) {
+  return collectCrowding(after,{before,targetsByGap,traces,buttons})
 }
 
 // 换尺寸没有同尺寸的父方案。只报告所选方向上的实测风险，不判断变化方向。
@@ -244,7 +281,8 @@ export function readingTargetFindings(before:Measurement,after:Measurement):Find
   return [...(crowded?.findings ?? []),...(clipped?[clipped]:[])]
 }
 
-function collectCrowding(after:Measurement,{before,targetsByGap,traces,reading,selected}:{
+function collectCrowding(after:Measurement,{before,targetsByGap,traces,reading,selected,buttons}:{
+  buttons?:ButtonTargets
   before?:Measurement;targetsByGap?:ReadonlyMap<string,number>;traces?:TargetTrace[];reading?:boolean;selected?:ReadonlySet<string>
 }) {
   const original=new Map(before?boxes(before).map(b=>[b.path,b] as const):[])
@@ -257,11 +295,14 @@ function collectCrowding(after:Measurement,{before,targetsByGap,traces,reading,s
     const old=oldA && oldB && clearance(oldA,oldB)
     const remaining=old && gap.margin>=old.margin?old:undefined
     // 普通比较只报新增或加重。主动修正了这一轴时，仍有缺口的方案不能通过试算。
-    if (remaining && !targetsByGap?.size) continue
+    // 只有本次成对调整的按钮需要消除原有风险。与第三个控件之间新增或加重的风险仍然要拦下。
+    const first=buttons?.get(a.path), second=buttons?.get(b.path)
+    const adjusted=first && second && [...first].some(([axis,pick])=>second.get(axis)?.index===pick.index)
+    if (remaining && !adjusted && !targetsByGap?.size) continue
     const estimate=layouts.size?gapHint(a,b,-gap.margin,layouts):undefined
     if (selected && (!estimate || !selected.has(estimate.key))) continue
     const index=estimate && targetsByGap?.get(estimate.key)
-    if (remaining && index===undefined) continue
+    if (remaining && !adjusted && index===undefined) continue
     if (remaining) remainingCount++
     if (estimate) gaps.set(estimate.key,Math.max(estimate.minimum,gaps.get(estimate.key) ?? 0))
     const hint=estimate && index!==undefined?{index,minimum:estimate.minimum}:undefined
@@ -282,7 +323,7 @@ function collectCrowding(after:Measurement,{before,targetsByGap,traces,reading,s
     const px=(value:number)=>Math.floor(value*precision)/precision+'px'
     const oldA=original.get(a.path),oldB=original.get(b.path)
     const previous=reading && oldA && oldB ? clearance(oldA,oldB) : remaining
-    const comparable=previous?.limit===gap.limit && Number.isFinite(previous.distance)?previous.distance:undefined
+    const comparable=comparableDistance(previous,gap)
     const prior=comparable!==undefined && px(comparable)!==px(gap.distance)?px(comparable)+' → ':''
     const detail=(remaining?'原有风险仍在。':'')+(gap.limit===24?'两个小控件中心相距 ':'小控件中心距相邻控件边缘 ')+
       prior+px(gap.distance)+'，不足 '+gap.limit+'px'

@@ -17,7 +17,7 @@ import { PNG } from 'pngjs'
 import { runAgent, type AgentId } from './agents.ts'
 import { planWidths, type Size } from './breakpoints.ts'
 import { pointerBlocks, pointerFindings, type PointerBlock } from './pointer.ts'
-import { clippedTargets, gapKey, gapSamples, measureSpaces, mergeGapHints, readingTargetFindings, repairedGapFindings, targetCrowding, type GapSample, type TargetTrace, type GapHints, type TargetPair } from './target-spacing.ts'
+import { clippedTargets, gapKey, gapSampleGroup, gapSamples, measureSpaces, mergeGapHints, readingTargetFindings, repairedGapFindings, targetCrowding, type ButtonTargets, type GapSample, type TargetTrace, type GapHints, type TargetPair } from './target-spacing.ts'
 import { collectImageNames, imageNameFindings, noteVariableImages } from './image-names.ts'
 import { brokenControlErrors, collectControls, noteVariableControls, semanticFindings, type Control } from './controls.ts'
 import { issueIndex, lastBatch, reviewOriginal } from './fit-comparison.ts'
@@ -883,7 +883,7 @@ function trialLayoutIssue(m:Measurement,mode:TrialMode):TrialIssue|undefined {
 
 async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:ReadingTarget,
   html:string|undefined,candidate:string|undefined,changes:ResolvedChange[],remember:(path:string,hash:string)=>void,stopped?:()=>boolean,
-  gapTargets?:ReadonlyMap<string,number>) {
+  gapTargets?:ReadonlyMap<string,number>,buttonTargets?:ButtonTargets) {
   const {width,height,screen,dark}=report
   const target:Case={...c,screen,viewport:{width,height,scale:c.viewport.scale},colorScheme:dark?'dark':'light'}
   const before=await sampleReading(b,target,{html,changes:parent.changes,stopped,preview:true})
@@ -914,10 +914,10 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
     for (const mode of readingModes) {
       const from=a.measurements.get(mode)!,next=z.measurements.get(mode)!
       const label=mode==='large'?'字号 200% · ':'加大间距 · '
-      const clipped=clippedTargets(from,next,gapTargets)
+      const clipped=clippedTargets(from,next,gapTargets,buttonTargets)
       if (clipped) risks.push({mode,message:label+clipped.message,boxes:clipped.locations?.flatMap(l=>l.box?[l.box]:[]).slice(0,1)})
       const tracked:TargetTrace[]=[]
-      const crowd=targetCrowding(from,next,gapTargets,tracked)
+      const crowd=targetCrowding(from,next,gapTargets,tracked,buttonTargets)
       if (!crowd) continue
       pairs.set(mode,crowd.pairs)
       traces.set(mode,tracked)
@@ -1063,7 +1063,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       }}
     }
     const read=(item:ReadingTarget,attempt:Attempt)=>replayReading(b,c,parent,item,html,attempt.candidate,attempt.changes,remember,stopped,
-      attempt.patch.gapTargets)
+      attempt.patch.gapTargets,attempt.patch.buttonTargets)
     let opposite:Awaited<ReturnType<typeof simulateTheme>>|undefined
     const otherTheme=async(attempt:Attempt)=>{
       opposite ??= await simulateTheme(b,c,from,html,parent.changes,compare)
@@ -1099,13 +1099,14 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const crowded=new Set<string>()
       const gaps:GapHints=new Map()
       const tracked=new Map<string,Partial<Record<TrialMode,TargetTrace[]>>>()
-      const samples=new Map<number,GapSample & {size:string;mode:TrialMode}>()
+      type ViewSample=GapSample & {size:string;mode:TrialMode}
+      const samples=new Map<number,ViewSample[]>()
       let hasWarnings=false
       function sampleGaps(size:string,mode:TrialMode,frame:FrameView) {
-        for (const [index,item] of gapSamples(frame.from.m,frame.next.m,selected.patch.gapTargets)) {
-          const prior=samples.get(index)
-          if (!prior || item.distance-item.limit<prior.distance-prior.limit)
-            samples.set(index,{...item,size,mode})
+        for (const [index,item] of gapSamples(frame.from.m,frame.next.m,selected.patch.gapTargets,selected.patch.buttonTargets)) {
+          const group=samples.get(index) ?? []
+          group.push({...item,size,mode})
+          samples.set(index,group)
         }
       }
       let complete=true, layoutRisk=false
@@ -1170,7 +1171,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           if (view.display) for (const mode of readingModes) byMode[mode]=view.display(mode).traces
           tracked.set(size,byMode)
           const normal={from,next,targetPairs}
-          if (!hasWarnings && complete && selected.patch.gapTargets.size) {
+          if (!hasWarnings && complete && (selected.patch.gapTargets.size || selected.patch.buttonTargets.size)) {
             sampleGaps(size,'normal',normal)
             if (view.display) for (const mode of readingModes) sampleGaps(size,mode,view.display(mode))
           }
@@ -1354,8 +1355,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       if (complete) verifyScreens(evidence)
       if (batchKey && batchKey!==snapshotBase(parent,spec,picks)) throw new Error('检查期间方案已变化，请重新检查。')
       const captures=complete && batchKey?batch.capture?.finish(batchKey,evidence,minimums):undefined
-      // 必须能回到取得该读数的原始画面。超出截图预算时不使用其他画面替代。
-      const measured=captures && !hasWarnings?[...samples.values()].filter(x=>captures.sizes.includes(x.size)):[]
+      const measured=captures && !hasWarnings?picks.flatMap(({index})=>
+        gapSampleGroup(samples.get(index) ?? [],captures.sizes) ?? []):[]
       const relatedBlocked=relatedRisk && !background && !extension && !mixed?.changes.length && !verifiedLayout
       const backgroundBlocked=complete && !layoutRisk && trial.canTryBackground() && !background && !extension
       const comparisons=complete?trial.comparisons(themed ?? [...colors.alternatives,...(background?.changes ?? [])]):[]
@@ -1467,13 +1468,13 @@ export async function repairDesign(parent: Run, spec: string, input: unknown, st
     run.baselineSha = parent.baselineSha
     finish(run,base,next,[...prune(run,base,next),...verify(c,base,next)],spec)
   }
-  const crowd=targetCrowding(from.m,next.m,patch.gapTargets)
+  const crowd=targetCrowding(from.m,next.m,patch.gapTargets,undefined,patch.buttonTargets)
   if (crowd) run.findings.push(...crowd.findings)
-  const clipped=clippedTargets(from.m,next.m,patch.gapTargets)
+  const clipped=clippedTargets(from.m,next.m,patch.gapTargets,patch.buttonTargets)
   if (clipped) run.findings.push(clipped)
   // 另存时重新测主画面。补丁的 before.png 指向基线，不能把父方案上的坐标画在那张图上。
-  if (run.status==='candidate' && !crowd && !clipped && patch.gapTargets.size) {
-    const samples=[...gapSamples(from.m,next.m,patch.gapTargets).values()].map(({index,before,...sample})=>{
+  if (run.status==='candidate' && !crowd && !clipped && (patch.gapTargets.size || patch.buttonTargets.size)) {
+    const samples=[...gapSamples(from.m,next.m,patch.gapTargets,patch.buttonTargets).values()].map(({index,before,...sample})=>{
       const {label,actual}=parent.designAudit!.rows[index]
       return {...sample,label,from:parseFloat(actual)}
     })
