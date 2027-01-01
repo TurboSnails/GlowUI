@@ -158,7 +158,7 @@ test('只对照已通过的完整方案，试算中途失败不占名额，不�
 
 test('单个已验证建议与当前选择对照，超限时保留已选截图，不发布未验证的部分结果',()=>{
   const cache=new PreviewSnapshots()
-  for (const kind of ['padding','deferred'] as const) {
+  for (const kind of ['padding','deferred','buttons'] as const) {
     const batch=cache.beginBatch()
     batch.capture('',frames,details)
     const stage=batch.beginOption(kind)
@@ -202,5 +202,32 @@ test('阅读截图按原控件对匹配两次实测，任一侧缺失、模式�
     assert.ok('spacings' in proof)
     assert.deepEqual(proof.spacings?.map(s=>s.px),mode==='large'?[[8,12.5]]:[])
   }
+  cache.clear()
+})
+
+test('少改按钮的建议只保留整轮通过的版本，失败截图和成功截图互不替换',()=>{
+  const cache=new PreviewSnapshots(),batch=cache.beginBatch()
+  const firstBox={x:2,y:5,w:54,h:3,path:'body > nav'}
+  const lastBox={x:2,y:5,w:51,h:3,selector:'#dates'}
+  batch.capture('',{...frames,large:{...frames.large,buttonBox:firstBox}},details)
+  const first=batch.beginOption('buttons')
+  first.capture('','normal',Buffer.from('partial'))
+  const failed=batch.captureTrial('','large',Buffer.from('failed'))
+  assert.ok(failed)
+  first.commit()
+  const second=batch.beginOption('buttons')
+  second.capture('','large',Buffer.from('passed'),[],lastBox)
+  second.commit()
+  const {token,options}=batch.finish('key',new Map())!
+  assert.deepEqual(options?.map(o=>[o.kind,o.size,o.mode]),[['buttons','','large']])
+  const show=(trial:number)=>cache.read(token,'key','large','',trial)!
+  assert.equal(show(failed).png,Buffer.from('failed').toString('base64'))
+  const trial=options![0].trial
+  assert.equal(show(trial).before,frames.large.png.toString('base64'))
+  assert.equal(show(trial).png,Buffer.from('passed').toString('base64'))
+  assert.deepEqual(show(trial).boxes,[{x:2,y:5,w:54,h:3},{x:2,y:5,w:51,h:3}])
+  assert.doesNotMatch(JSON.stringify(show(trial)),/path|selector|dates|nav/)
+  assert.throws(()=>cache.read(token,'key','normal','',trial),/试算/)
+  assert.throws(()=>cache.read(token,'changed','large','',trial),/已变化/)
   cache.clear()
 })

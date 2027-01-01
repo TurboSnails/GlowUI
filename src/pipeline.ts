@@ -953,14 +953,28 @@ type FrameView={from:ThemeFrame;next:ThemeFrame;targetPairs?:TargetPair[];traces
 type PreviewView={from:ThemeFrame;next:ThemeFrame & {dark:boolean};readingIssue?:()=>TrialIssue|undefined;risks?:ReadingRisk[]
   crowded?:Set<string>;gaps?:GapHints;display?:(mode:string)=>FrameView}
 
-function previewFrame(view:FrameView,selected:Set<string>) {
-  const boxes = [view.from.m,view.next.m].flatMap(m => m.nodes.filter(n => selected.has(n.selector))
-    .map(n => issueLocation(m,n,n.shownRect ?? n.rect).box).filter(box => box !== undefined))
-  return {png:view.next.png,before:view.from.png,width:view.next.m.width,height:view.next.m.height,boxes,targetPairs:view.targetPairs}
+// 对照整组与部分按钮时采用两张图各自的实测范围，不能从发生变化的像素推断按钮边界。
+function buttonBox(m:Measurement,buttons?:ButtonTargets):Rect|undefined {
+  if (!buttons?.size) return
+  let x=m.width,y=m.height,right=0,bottom=0,count=0
+  for (const {tapBox:b} of m.nodes) if (b && buttons.has(b.path)) {
+    x=Math.min(x,b.x)
+    y=Math.min(y,b.y)
+    right=Math.max(right,b.x+b.w)
+    bottom=Math.max(bottom,b.y+b.h)
+    count++
+  }
+  if (count===buttons.size) return {x:x*100/m.width,y:y*100/m.height,w:(right-x)*100/m.width,h:(bottom-y)*100/m.height}
 }
 
-function readingFrames(view:FrameView,display:(mode:string)=>FrameView,selected:Set<string>) {
-  return {normal:previewFrame(view,selected),large:previewFrame(display('large'),selected),spacing:previewFrame(display('spacing'),selected)}
+function previewFrame(view:FrameView,selected:Set<string>,buttons?:ButtonTargets) {
+  const boxes = [view.from.m,view.next.m].flatMap(m => m.nodes.filter(n => selected.has(n.selector))
+    .map(n => issueLocation(m,n,n.shownRect ?? n.rect).box).filter(box => box !== undefined))
+  return {png:view.next.png,before:view.from.png,width:view.next.m.width,height:view.next.m.height,boxes,targetPairs:view.targetPairs,buttonBox:buttonBox(view.next.m,buttons)}
+}
+
+function readingFrames(view:FrameView,display:(mode:string)=>FrameView,selected:Set<string>,buttons?:ButtonTargets) {
+  return {normal:previewFrame(view,selected,buttons),large:previewFrame(display('large'),selected,buttons),spacing:previewFrame(display('spacing'),selected,buttons)}
 }
 
 /** 与展示给用户的所有记录逐项对齐。缺图的记录也要报告，不能悄悄缩小推荐范围。 */
@@ -1042,13 +1056,22 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
     type Attempt=Awaited<ReturnType<typeof apply>>
     const selected=await apply(picks)
     const result={caseId,c,draft,rewrite,whole,base,from,...selected,main:selected.next.m}
+    // 同批静态初稿的 HTML 固定。只复用已核对的原画面，每个候选仍独立渲染，
+    // 每次读取检查记录并核对截图。限制保留数量和体积，不跨请求、项目或阅读模式。
+    const drafts=new Map<string,Shot>()
+    let bytesLeft=8*1024*1024
     // 同一份主画面补丁重放到已查过的尺寸。不能用该尺寸的验收行号重新选元素。
     const replay=async({target,image,expected,saved,recordHash}:ReturnType<typeof previewTarget>,{candidate,changes}:Attempt)=>{
       const ref=whole?undefined:await render(b,target)
       if (stopped?.()) throw new Error('已停止')
-      const before=await render(b,target,whole?{html,compare,reading:true}:{changes:parent.changes,ref,reading:true})
+      const prior=drafts.get(image)
+      const before=prior ?? await render(b,target,whole?{html,compare,reading:true}:{changes:parent.changes,ref,reading:true})
       if (stopped?.()) throw new Error('已停止')
       if (sha256(before.png)!==expected) throw new Error('当前画面与该尺寸的截图不同，请重新检查该尺寸')
+      if (batch && draft && !prior && drafts.size<4 && before.png.length<=bytesLeft) {
+        drafts.set(image,before)
+        bytesLeft-=before.png.length
+      }
       remember(image,expected)
       remember(saved,recordHash)
       const after=await render(b,target,whole?{html:candidate,compare,reading:true}:{changes,ref,reading:true})
@@ -1175,7 +1198,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
             sampleGaps(size,'normal',normal)
             if (view.display) for (const mode of readingModes) sampleGaps(size,mode,view.display(mode))
           }
-          const frames=view.display?readingFrames(normal,view.display,selectors):{normal:previewFrame(normal,selectors)}
+          const buttons=selected.patch.buttonTargets
+          const frames=view.display?readingFrames(normal,view.display,selectors,buttons):{normal:previewFrame(normal,selectors,buttons)}
           batch.capture.capture(size,frames,{...info,...feedback,canTry:false})
         }
         batch.send({size,...info,warnings,readings,mode:feedback.riskModes[0]})
@@ -1226,6 +1250,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       }
       if (complete && !layoutRisk) planColors([],trial)
       let contrastBlocked=false
+      let buttonComparison:{changes:DesignPick[]}|undefined
       const rejected:{changes:DesignPick[];size:string;mode:TrialMode;reason:string;trial?:number}[]=[]
       const testValues=async(replacements:DesignPick[],allowColor:boolean,scope?:ScopeTrial,onFailure?:(frame:FrameView)=>void)=>{
         try {
@@ -1234,7 +1259,10 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           values.push(...replacements.filter(r=>!chosen.has(r.index)))
           const attempt=await apply(designPicks(parent.designAudit,values))
           const colors=inkTrial(attempt.patch)
-          const option=scope && batch.capture?.beginOption(scope.index===undefined?'padding':'deferred')
+          // 同一轮可能有多个独立的替代值。只为首个通过全部画面的缩小范围建议保留对照。
+          const buttons=!scope && allowColor && !buttonComparison && replacements.some(p=>p.buttonSubset)
+          const option=scope?batch.capture?.beginOption(scope.index===undefined?'padding':'deferred'):
+            buttons?batch.capture?.beginOption('buttons'):undefined
           let needsColor=false
           let reported=false
           function accepts(key:string,view:View) {
@@ -1242,7 +1270,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
             if (!issue) {
               if (option) {
                 const capture=(mode:TrialMode,next:ThemeFrame)=>
-                  option.capture(key,mode,next.png,measureSpaces(next.m,tracked.get(key)?.[mode]))
+                  option.capture(key,mode,next.png,measureSpaces(next.m,tracked.get(key)?.[mode]),
+                    buttons?buttonBox(next.m,attempt.patch.buttonTargets):undefined)
                 capture('normal',view.next)
                 if (view.display) for (const mode of readingModes) capture(mode,view.display(mode).next)
               }
@@ -1268,6 +1297,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           if (!await visit(attempt,accepts)) return
           if (!needsColor) {
             option?.commit()
+            if (buttons && option) buttonComparison={changes:replacements}
             return colors
           }
           planColors(replacements,colors)
@@ -1364,7 +1394,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         const minimum=minimums.get(index)
         return minimum && parseFloat(value)>=minimum ? [{index,minimum:Math.ceil(minimum*100)/100}] : []
       })
-      batch.send({done:true,complete,captures,gapSamples:measured.length?measured:undefined,dimensions,deferred,paddingExtension,rejected:complete && rejected.length?rejected:undefined,
+      batch.send({done:true,complete,captures,buttonComparison:captures?.options?.[0]?.kind==='buttons'?buttonComparison:undefined,
+        gapSamples:measured.length?measured:undefined,dimensions,deferred,paddingExtension,rejected:complete && rejected.length?rejected:undefined,
         gapEstimates:estimates.length?estimates:undefined,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,themed,...colors})
     }
     return result

@@ -315,6 +315,14 @@ test('间距实测使用同一次成稿，离线禁用脚本可看两个标记�
     assert.doesNotMatch(report(false),/主画面间距实测/)
   }
   delete sample.priorDistance
+  sample.singleButton=true
+  assert.doesNotMatch(report(false),/主画面间距实测/)
+  sample.padding=true
+  sample.label='按钮内边距（左右）'
+  assert.match(report(false),/这对按钮中，只有一个改了内边距/)
+  delete sample.singleButton
+  delete sample.padding
+  sample.label='排列间距（列）'
   assert.doesNotMatch(stale,/data:image|<use |查看成稿中的两个控件/)
   proof.samples[0].label='<img src=x onerror="alert(1)">'
   assert.doesNotMatch(report(true),/onerror|主画面间距实测/)

@@ -5,7 +5,7 @@ import { withBrowser } from '../src/browser.ts'
 import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, paddingAfterClip, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
 import { mergeChanges, toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
-import { auditDesign, withGapAlerts, type AuditTargets } from '../src/design-audit.ts'
+import { auditDesign, withGapAlerts, type AuditTargets, type DesignAudit } from '../src/design-audit.ts'
 
 const spec = `---
 name: Shop
@@ -393,7 +393,8 @@ test('试色考虑同时缩小的字号，无法复核所有目标时不提供�
       const main=await measure(p)
       const result=previewFeedback(before,main,main,patch)
       // 缩小第一段会带动第二段上移。单看缩小后的静态画面，才只剩对比度风险。
-      assert.match(result.warnings.join(''),/布局出现其他变化/)
+      assert.match(result.warnings.join(''),/位移超过 12px，最大位移 [\d.]+px/)
+      assert.doesNotMatch(result.warnings.join(''),/取件时间|请出示凭证/)
       assert.equal(result.onlyContrast,false)
       assert.equal(previewFeedback(main,main,main,patch).onlyContrast,true)
       assert.match(result.warnings.join(''),/低于 4\.5/)
@@ -1254,4 +1255,132 @@ test('连续日期只调整拥挤的按钮，合并共享项与不同画面，�
       function only(r:typeof main) { return r.rows[index].locations.map(x=>x.path) }
     } finally {await page.close()}
   })
+})
+
+test('左对齐预约栏位移过大时优先试共享按钮，仍复查未改动的邻居，并拒绝过期或自选范围',async()=>{
+  const rules='---\nname: Week\nspacing:\n  thin: 1px\n  small: 2px\n  max: 8px\n---\n# Week'
+  const {repairedGapFindings,gapKey,gapSamples,gapSampleText}=await import('../src/target-spacing.ts')
+  const html=readFileSync(new URL('./fixtures/booking-days.html',import.meta.url),'utf8')
+    .replace('justify-content: center','justify-content: start')
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:740}})
+    try {
+      await page.setContent(html)
+      const main=await measure(page,'preview')
+      const audit=auditDesign(rules,main)
+      await page.setViewportSize({width:360,height:740})
+      const second=await measure(page,'preview')
+      const nav=second.nodes.find(n=>n.tag==='nav')!
+      const findings=repairedGapFindings(second,new Set([gapKey(nav.selector,'column-gap')]))
+      const report=withGapAlerts(audit,[{findings,key:'360x740'}],[])!
+      const index=report.rows.findIndex(r=>r.buttonSlots)
+      const pick={index,value:'2px',buttonScope:'0,1,2,4,5'}
+      const full=designPatch(rules,main,[],report,designPicks(report,[pick]))
+      const render=async(width:number,patch:typeof full,css='')=>{
+        await page.setViewportSize({width,height:740})
+        await page.setContent(html)
+        await page.addStyleTag({content:toCss(patch.changes,true)+css})
+        return measure(page,'preview')
+      }
+      const shifted=await render(320,full)
+      const risk=previewFeedback(main,shifted,shifted,full)
+      assert.equal(risk.layoutRisk,true)
+      assert.match(risk.warnings.join(),/位移.*20px/)
+      const candidate={...pick,buttonSubset:'1,4,5'}
+      assert.deepEqual(full.numbers[0][0],candidate)
+      for (const invalid of [{...candidate,buttonSubset:'0,4,5'},{...candidate,value:'1px'},{...candidate,buttonSubset:''}])
+        assert.throws(()=>designPicks(report,[invalid]),/按钮.*变化/)
+      const buttons=main.nodes.filter(n=>n.tag==='button')
+      const chosen=designPicks(report,[candidate])
+      assert.throws(()=>designPatch(rules,main,[buttons[1].selector],report,chosen),/锁定/)
+      const patch=designPatch(rules,main,[buttons[0].selector],report,chosen)
+      assert.equal(patch.summary.count,3)
+      assert.equal(patch.changes.length,6)
+      assert.deepEqual(patch.numbers,[])
+      const fixed=await render(320,patch)
+      assert.deepEqual(previewFeedback(main,fixed,fixed,patch).warnings,[])
+      assert.deepEqual(previewFeedback(second,await render(360,patch),fixed,patch).warnings,[])
+      const sample=gapSamples(main,fixed,patch.gapTargets,patch.buttonTargets).get(index)!
+      assert.equal(sample.distance,24)
+      assert.equal(sample.priorDistance,22)
+      assert.match(gapSampleText(sample).note,/只有一个改了内边距/)
+      const narrow=await render(320,patch,'nav button:nth-child(2){width:13px}')
+      assert.match(previewFeedback(main,narrow,fixed,patch).warnings.join(),/误触/)
+      const hidden=await render(320,patch,'nav button:first-child{pointer-events:none}')
+      assert.match(previewFeedback(main,hidden,fixed,patch).warnings.join(),/可点按/)
+    } finally {await page.close()}
+  })
+})
+
+test('整周连续六对日期只改三个按钮，按实测顺序覆盖每一对，横排竖排都能减小位移',async()=>{
+  const rules='---\nname: Week\nspacing:\n  thin: 1px\n  small: 2px\n  max: 8px\n---\n# Week'
+  const {targetCrowding}=await import('../src/target-spacing.ts')
+  const html=readFileSync(new URL('./fixtures/week-picker.html',import.meta.url),'utf8')
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:740}})
+    try {
+      for (const vertical of [false,true]) {
+        await page.setContent(html)
+        // 首个按钮挪到队尾，确保选择依据是实测位置而非 DOM 奇偶性。
+        if (vertical) await page.addStyleTag({content:'nav{flex-direction:column}nav button{width:20px;height:14px;line-height:14px}nav a{order:2}button:first-child{order:1}'})
+        const main=await measure(page,'preview')
+        const report=withGapAlerts(auditDesign(rules,main),[],[])!
+        const index=report.rows.findIndex(r=>r.buttonSlots)
+        const row=report.rows[index]
+        assert.equal(row.gapProbe,'1px')
+        assert.equal(row.buttonPairs?.length,6)
+        const pick={index,value:'1px',buttonScope:row.buttonSlots!.join(',')}
+        const full=designPatch(rules,main,[],report,designPicks(report,[pick]))
+        const style=await page.addStyleTag({content:toCss(full.changes,true)})
+        const shifted=await measure(page,'preview')
+        const link=(m:typeof main)=>m.nodes.find(n=>n.tag==='a')!.rect[vertical?'y':'x']
+        assert.equal(link(shifted)-link(main),14)
+        assert.match(previewFeedback(main,shifted,shifted,full).warnings.join(),/位移超过 12px/)
+        await style.evaluate(el=>{el.parentNode!.removeChild(el)})
+        const slots=vertical?[2,4,6]:[1,3,5]
+        assert.deepEqual(row.buttonAlternative,{value:'2px',slots})
+        const candidate={...pick,value:'2px',buttonSubset:slots.join(',')}
+        assert.deepEqual(full.numbers[0][0],candidate)
+        const patch=designPatch(rules,main,[],report,designPicks(report,[candidate]))
+        assert.equal(patch.summary.count,3)
+        assert.equal(patch.changes.length,6)
+        await page.addStyleTag({content:toCss(patch.changes,true)})
+        const fixed=await measure(page,'preview')
+        assert.equal(link(fixed)-link(main),12)
+        assert.deepEqual(previewFeedback(main,fixed,fixed,patch).warnings,[])
+        assert.equal(targetCrowding(main,fixed,undefined,undefined,patch.buttonTargets),undefined)
+        const centers=fixed.nodes.flatMap(n=>n.tag==='button' && n.tapBox?[vertical?n.tapBox.y+n.tapBox.h/2:n.tapBox.x+n.tapBox.w/2]:[]).sort((a,b)=>a-b)
+        assert.deepEqual(centers.slice(1).map((c,i)=>c-centers[i]),[24,24,24,24,24,24])
+      }
+    } finally {await page.close()}
+  })
+})
+
+test('整周日期在多画面有不同缺口时按最严格值覆盖，重复提醒不改变选择，环和旧记录保留整组',()=>{
+  const slots=[0,1,2,3,4,5,6]
+  const locations=slots.map(i=>({path:'nav > button:nth-of-type('+(i+1)+')'}))
+  const report:DesignAudit={match:1,review:0,unknown:0,rows:[
+    {status:'match',label:'排列间距（列）',actual:'8px',expected:'2px、8px',count:1,locations:[{path:'nav'}],gapAxis:'column-gap'},
+    {status:'match',label:'按钮内边距（左右）',actual:'0px',expected:'2px、8px',count:7,locations,buttonFor:0,buttonMain:[],choices:['2px']}
+  ]}
+  const pair=(i:number,j:number,shortfall?:number)=>({
+    rule:'pointer-crowded',level:'warn' as const,message:'误触',locations:[locations[i],locations[j]],
+    gapRisk:{path:'nav',axis:'column-gap',minimum:8+(shortfall ?? 2),shortfall}
+  })
+  const normal=slots.slice(1).map(i=>pair(i-1,i,2))
+  const choose=(more:typeof normal)=>withGapAlerts(report,[{findings:normal}],[{tests:[{mode:'large',findings:more}]}])!.rows[1]
+  assert.deepEqual(choose(normal).buttonAlternative?.slots,[1,3,5])
+  assert.equal(choose([pair(0,6,2)]).buttonAlternative,undefined)
+  assert.equal(choose([pair(0,1)]).buttonAlternative,undefined)
+  // 穷举同一条日期栏上 64 种窄屏缺口组合，每种都与 128 个可能的按钮集合核对。
+  const all=Array.from({length:128},(_,mask)=>slots.filter(i=>mask & (1<<i)))
+  for (let mask=0;mask<64;mask++) {
+    const harder=normal.flatMap((_,i)=>mask & (1<<i)?[pair(i+1,i,3)]:[])
+    const enough=(set:number[])=>normal.every((_,i)=>
+      mask & (1<<i)?set.includes(i) && set.includes(i+1):set.includes(i) || set.includes(i+1))
+    const selected=choose(harder).buttonAlternative?.slots ?? slots
+    assert.ok(enough(selected))
+    assert.equal(selected.length,Math.min(...all.filter(enough).map(s=>s.length)))
+    assert.deepEqual(choose([...harder,...normal]).buttonAlternative?.slots ?? slots,selected)
+  }
 })

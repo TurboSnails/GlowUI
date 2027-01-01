@@ -36,7 +36,8 @@ export type ColorSample = {
 }
 export type Finding = { colorSample?:ColorSample; rule: string; level: 'fail' | 'warn'; message: string; testHint?:string; locations?: IssueLocation[]; options?:OptionDiff; hitArea?:HitArea; ordinal?:number
   /** 阅读复查按同一对控件、同一种距离比较。24 对应中心距，12 对应中心到边缘。 */
-  gapRisk?: {path:string;axis:string;minimum:number}
+  gapRisk?: {path:string;axis:string;minimum:number;shortfall?:number}
+  shift?: {count:number;maximum:number;limit:number}
   targetSpacing?: {distance:number;limit:12|24;previous?:number}
 }
 export function fitVerdict(findings: Finding[], original = false) {
@@ -205,6 +206,7 @@ export function check(base: Measurement, next: Measurement, opt: CheckOptions = 
     const f: Finding = { rule, level, message }
     if (nodes.length) f.locations = nodes.map(n => issueLocation(next, n))
     out.push(f)
+    return f
   }
   const bt = texts(base), nt = texts(next)
   const sameText = bt.length === nt.length && bt.every((n, i) => norm(n.text) === norm(nt[i]!.text))
@@ -256,7 +258,8 @@ export function check(base: Measurement, next: Measurement, opt: CheckOptions = 
       const {b,n,d} = moved.sort((a, b) => b.d - a.d)[0]!
       // 文件对照里沿用 Tab 路径的结构定位。保留原始选择器供页面内部匹配使用。
       const target = n.structure ? {...n,selector:n.structure} : n
-      add('layout-shift', 'fail', `${moved.length} 个元素位移超过 ${opt.maxShift}px，最大 ${d.toFixed(0)}px：${b.text || b.structure || b.selector}`, target)
+      const finding=add('layout-shift', 'fail', `${moved.length} 个元素位移超过 ${opt.maxShift}px，最大 ${d.toFixed(0)}px：${b.text || b.structure || b.selector}`, target)
+      finding.shift={count:moved.length,maximum:d,limit:opt.maxShift}
     }
   }
   return out

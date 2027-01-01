@@ -11,7 +11,7 @@ const overall=DIRECTIONS.find(d=>d.id==='overall')!
 const direction={...overall,properties:[...overall.properties,...RADIUS_PROPERTIES],
   maxDelta:{...overall.maxDelta,...Object.fromEntries(RADIUS_PROPERTIES.map(k=>[k,overall.maxDelta['border-radius']]))}}
 
-export type DesignPick = { index: number; value: string; themes?: ThemeColors; buttonScope?:string }
+export type DesignPick = { index: number; value: string; themes?: ThemeColors; buttonScope?:string; buttonSubset?:string }
 export const pickLimit=12
 
 // 外部只能选择已有行和目标值，不能提交选择器、样式名或新样式。
@@ -27,6 +27,10 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
     if (typeof value !== 'string' || !(row.choices ?? row.expected.split('、')).includes(value)) throw new Error('请选择规范中列出的目标值')
     const buttonScope=row.buttonSlots?.join(',')
     if (item.buttonScope!==buttonScope) throw new Error('需调整的按钮已变化，请重新选择并试算')
+    const buttonSubset=item.buttonSubset
+    if (buttonSubset!==undefined && (!buttonScope || !row.buttonAlternative ||
+        row.buttonAlternative.slots.join(',')!==buttonSubset || value!==row.buttonAlternative.value))
+      throw new Error('需调整的按钮已变化，请重新选择并试算')
     seen.add(index)
     if (item.themes!==undefined) {
       const {light,dark,source}=item.themes ?? {}
@@ -36,7 +40,7 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
         throw new Error('请为浅色和深色分别选择规范文字色')
       return {index,value,themes:{light,dark,...(source?{source}:{})}}
     }
-    return buttonScope?{index,value,buttonScope}:{index,value}
+    return {index,value,...(buttonScope?{buttonScope}:{}),...(buttonSubset?{buttonSubset}:{})}
   })
 }
 
@@ -81,20 +85,28 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
       x.count===old.count && JSON.stringify(x.locations)===JSON.stringify(old.locations))
   }
   let count = 0
-  for (const {index,value,themes,buttonScope} of picks) {
+  for (const {index,value,themes,buttonScope,buttonSubset} of picks) {
     const old = report.rows[index]!
     const row = match(old)
     if (!row)
       throw new Error('偏差的位置或数量已变化，请重新出稿后再修正')
     if (!row.choices?.includes(value)) throw new Error('这项偏差不能直接修正，请选择可用的规范值')
-    count += row.count
-    const hits=targets.get(row)!
-    if (row.buttonFor!==undefined) for (const {node,properties} of hits) {
+    const alternative=old.buttonAlternative
+    const subset=buttonSubset!==undefined?new Set(alternative?.slots):undefined
+    if (subset && (!old.buttonSlots || !subset.size || alternative?.value!==value ||
+        alternative.slots.join(',')!==buttonSubset || !alternative.slots.every(i=>old.buttonSlots!.includes(i))))
+      throw new Error('需调整的按钮已变化，请重新选择并试算')
+    // 缩小补丁范围时，未改动的邻居仍要参与误触、裁切与各画面实测。
+    const hits=targets.get(row)!.filter(({node,properties},i)=>{
+      if (row.buttonFor===undefined) return true
       const path=node.tapBox!.path
       const axes=buttonTargets.get(path) ?? new Map()
-      axes.set(properties.includes('padding-left')?'x':'y',{index,css:parseFloat(value)})
+      const unchanged=subset && !subset.has(old.buttonSlots![i])
+      axes.set(properties.includes('padding-left')?'x':'y',{index,css:parseFloat(value),...(unchanged?{unchanged:true}:{})})
       buttonTargets.set(path,axes)
-    }
+      return !unchanged
+    })
+    count += subset?hits.length:row.count
     const property=hits[0].properties[0], choices=row.choices.filter(v=>old.choices?.includes(v) ?? false)
     if (themes) {
       if (themes.source!==pageTheme?.source || property!=='color' || value!==((pageTheme?.dark ?? mainDark)?themes.dark:themes.light) ||
@@ -106,8 +118,11 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
       groups.push({index,actual:row.actual,choices,selectors:hits.map(t=>t.node.selector)})
     } else if (!property.endsWith('-radius') && direction.maxDelta[property]!==undefined) {
       const distance=(v:string)=>Math.abs(parseFloat(v)-parseFloat(row.actual))
-      const others=choices.filter(v=>v!==value && distance(v)<=direction.maxDelta[property])
+      // 已试用部分按钮后，其他档位不能悄悄扩大到全组。
+      const others:DesignPick[]=subset?[]:choices.filter(v=>v!==value && distance(v)<=direction.maxDelta[property])
         .sort((a,b)=>distance(a)-distance(b)).map(value=>({index,value,...(buttonScope?{buttonScope}:{})}))
+      if (alternative && buttonScope && !subset && choices.includes(alternative.value))
+        others.unshift({index,value:alternative.value,buttonScope,buttonSubset:alternative.slots.join(',')})
       if (others.length) numbers.push(others)
       // 只有一档时没有可替换的值，但仍可试算暂缓本组。
       numberTargets.set(index,new Set(hits.map(hit=>hit.node.selector)))
@@ -618,8 +633,10 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
     const a=previous.get(n.selector)?.readingControl, b=n.readingControl
     return a && b && a.kind===b.kind && ((b.horizontal && !a.horizontal) || (b.vertical && !a.vertical))
   })) warnings.push('控件内的文字可能显示不全。')
+  const shift=findings.find(f=>f.rule==='layout-shift')?.shift
+  if (shift) warnings.push(shift.count+' 个元素位移超过 '+shift.limit+'px，最大位移 '+Math.ceil(shift.maximum*100)/100+'px。')
   const layoutRisk=warnings.length>prior
-  if (findings.some(f=>f.level==='fail' && !['overflow-x','text-clipped','text-overlap'].includes(f.rule)))
+  if (findings.some(f=>f.level==='fail' && !['overflow-x','text-clipped','text-overlap','layout-shift'].includes(f.rule)))
     warnings.push('内容、状态或布局出现其他变化，请检查整屏。')
   const onlyContrast=contrastWarnings>0 && contrastWarnings===warnings.length
   const modes=new Set(readingRisks?.map(r=>r.mode))

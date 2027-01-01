@@ -42,12 +42,14 @@ function compareSize(title, width, src, labels={expected:'设计稿',actual:'实
     if (viewer.isConnected) viewer.replaceChildren(el('p',{role:'alert'},'截图已更新或无法读取，请关闭后刷新记录。'))
   }
   const images=Object.entries(labels).map(([kind,alt])=>el('img',{src:src(kind),alt,onerror:missing}))
+  const overview=issue?.buttons && issue.boxes?.length===2 && trialCrop(issue.boxes,width,issue.height,true)
   const spots=issue?.differences && changeSpots(issue.differences.boxes,width,issue.height,issue.spacings)
-  const crop=spots?.[0]?.crop ?? (issue?.boxes?.length && trialCrop(issue.boxes,width,issue.height))
+  if (overview && spots) spots.unshift({position:'整组按钮',crop:overview,count:0})
+  const crop=spots?.[0]?.crop ?? (overview || issue?.boxes?.length && trialCrop(issue.boxes,width,issue.height))
   const pair=compareImages(images[0],images[1],{split:spots?50:crop?.split ?? 50})
   const slider=pair.querySelector('input')
   viewer.append(pair)
-  const focus=issue?trialViewer(viewer,images,pair,slider,width,issue,spots,crop):slider
+  const focus=issue?trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview):slider
   $('proofImages').replaceChildren(viewer)
   dlg.showModal()
   dlg.scrollTop=0
@@ -55,7 +57,7 @@ function compareSize(title, width, src, labels={expected:'设计稿',actual:'实
 }
 
 // 两种视图共用同一对截图和取景参数。切换时保留滑块、焦点和所选区域。
-function trialViewer(viewer,images,pair,slider,width,issue,spots,crop) {
+function trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview) {
   const dlg=$('proof'),line=pair.querySelector('.compare')
   const mode=el('button',{type:'button'}),zoom=el('button',{type:'button'})
   const controls=el('div',{className:'proof-detail'},mode,crop?zoom:null)
@@ -93,7 +95,7 @@ function trialViewer(viewer,images,pair,slider,width,issue,spots,crop) {
       const rounded=Math.round(px*100)/100
       label.textContent='实测外框'+(spacing.axis==='x'?'水平':'垂直')+'间距 '+(rounded===px?'':'约 ')+rounded+'px'
     })
-    note.textContent=!local?'当前显示整屏。':partial?'仅放大部分变化，查看整屏可核对其余位置。':
+    note.textContent=!local?'当前显示整屏。':crop===overview?'两图显示同一组按钮。':partial?'仅放大部分变化，查看整屏可核对其余位置。':
       spots?'按像素差异放大，两图显示同一区域。':'按试算位置放大，两图显示同一区域。'
     zoom.textContent=local?'查看整屏':spots?'放大变化位置':'放大问题位置'
   }
@@ -137,12 +139,12 @@ function changeSpots(boxes,width,height,spacings=[]) {
   return spots.sort((a,b)=>Number(!!b.crop.spacing)-Number(!!a.crop.spacing))
 }
 // 按问题或变化位置取景，靠边时平移窗口。用 CSS 像素留白，避免长截图把小控件缩得太小。
-function trialCrop(boxes,width,height) {
+function trialCrop(boxes,width,height,group=false) {
   const left=Math.min(...boxes.map(b=>b.x))*width/100,top=Math.min(...boxes.map(b=>b.y))*height/100
   const right=Math.max(...boxes.map(b=>b.x+b.w))*width/100,bottom=Math.max(...boxes.map(b=>b.y+b.h))*height/100
   const w=Math.min(width,Math.max(96,right-left+48,bottom-top+32))
   const h=Math.min(height,Math.max(56,bottom-top+32,w/2))
-  if (w>=width*.9 || h>w*1.5) return
+  if (group?w===width && h===height:w>=width*.9 || h>w*1.5) return
   const x=Math.max(0,Math.min(width-w,(left+right-w)/2))
   const y=Math.max(0,Math.min(height-h,(top+bottom-h)/2))
   return {x,y,w,h,split:Math.min(50,Math.max(0,Math.floor((left-x-6)*100/w)))}

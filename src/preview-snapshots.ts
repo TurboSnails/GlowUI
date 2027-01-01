@@ -10,14 +10,14 @@ import { sha256, storedPath } from './store.ts'
 
 type Mode = 'normal' | ReadingMode
 type GapLocation = {index:number;size:string;mode:Mode;pair:number}
-type Frame = { png:Buffer; before:Buffer; width:number; height:number; boxes:Rect[]; targetPairs?:TargetPair[] }
+type Frame = { png:Buffer; before:Buffer; width:number; height:number; boxes:Rect[]; targetPairs?:TargetPair[]; buttonBox?:Rect }
 type Details = Omit<ReturnType<typeof previewFeedback>,'targetPairs'|'firstWarningBoxes'> & {
   canTry:boolean; pageDark?:boolean; review:number; previous:number
 }
 type Frames = {normal:Frame} & Partial<Record<ReadingMode,Frame>>
-type Option = 'padding'|'deferred'
+type Option = 'padding'|'deferred'|'buttons'
 type Comparison = {size:string;mode:Mode;trial:number;kind:Option|'both'}
-type OptionShot={png:Buffer;spaces:MeasuredSpace[]}
+type OptionShot={png:Buffer;spaces:MeasuredSpace[];boxes:Rect[]}
 type Spacing={axis:'x'|'y';px:number[];boxes:Rect[]}
 type Trial = {spacings?:Spacing[];mode:Mode;png:Buffer;boxes:Rect[];before?:Buffer;kind?:Comparison['kind']}
 type Entry = { frames:Frames; details:Details; bytes:number; trials?:Map<number,Trial> }
@@ -105,7 +105,9 @@ export class PreviewSnapshots {
       // 所选画面全部收齐后才试算。只存未通过档的结果图，左图复用同条件的当前选择。
       captureTrial:(size:string,mode:Mode,png:Buffer,boxes:Rect[]=[])=>{
         const entry=entries.get(size)
-        if (entries!==this.entries || this.current || generation || !entry?.frames[mode] || used+png.length>limit || entry.frames[mode].png.equals(png)) return
+        // 某一画面未通过，作废此前暂存的同一候选。已提交的其他建议仍可查看。
+        generation++
+        if (entries!==this.entries || this.current || !entry?.frames[mode] || used+png.length>limit || entry.frames[mode].png.equals(png)) return
         const trial=++nextTrial
         entry.trials ??= new Map()
         entry.trials.set(trial,{mode,png,boxes:visibleBoxes(boxes)})
@@ -118,7 +120,7 @@ export class PreviewSnapshots {
         const active=()=>generation===id && entries===this.entries && !this.current && !verified.has(kind)
         let bytes=0
         return {
-          capture:(size:string,mode:Mode,png:Buffer,spaces:MeasuredSpace[]=[])=>{
+          capture:(size:string,mode:Mode,png:Buffer,spaces:MeasuredSpace[]=[],buttonBox?:Rect)=>{
             const entry=entries.get(size),frame=entry?.frames[mode]
             if (!active() || !entry || !frame || shots.get(entry)?.has(mode)) return
             // 两种建议都可能与某个尺寸的当前选择完全相同。
@@ -128,7 +130,8 @@ export class PreviewSnapshots {
               bytes+=png.length
             }
             if (!shots.has(entry)) shots.set(entry,new Map())
-            shots.get(entry)!.set(mode,{png:match ?? png,spaces})
+            const boxes=kind==='buttons' && frame.buttonBox && buttonBox?visibleBoxes([frame.buttonBox,buttonBox]):[]
+            shots.get(entry)!.set(mode,{png:match ?? png,spaces,boxes:boxes.length===2?boxes:[]})
           },
           commit:()=>{
             if (!active()) return
@@ -152,13 +155,13 @@ export class PreviewSnapshots {
           }
         }
         const options:Comparison[]=[]
-        const padding=verified.get('padding'),deferred=verified.get('deferred')
-        const kind=padding && deferred?'both':padding?'padding':'deferred'
+        const padding=verified.get('padding'),deferred=verified.get('deferred'),buttons=verified.get('buttons')
+        const kind=padding && deferred?'both':padding?'padding':deferred?'deferred':'buttons'
         if (verified.size) for (const [size,entry] of entries) {
           for (const mode of ['normal','large','spacing'] as const) {
             const left=kind==='both'?deferred!.get(entry)?.get(mode):undefined
             const before=kind==='both'?left?.png:entry.frames[mode]?.png
-            const right=(padding ?? deferred)?.get(entry)?.get(mode)
+            const right=(padding ?? deferred ?? buttons)?.get(entry)?.get(mode)
             if (!before || !right || before.equals(right.png)) continue
             // 两个方案可能各自丢失不同的控件。只能匹配同一画面原来同一对的两次测量。
             const spacings=right.spaces.flatMap(({pair,current,actual})=>{
@@ -168,7 +171,7 @@ export class PreviewSnapshots {
             })
             const trial=++nextTrial
             entry.trials ??=new Map()
-            entry.trials.set(trial,{mode,before,png:right.png,kind,boxes:[],spacings})
+            entry.trials.set(trial,{mode,before,png:right.png,kind,boxes:right.boxes,spacings})
             options.push({size,mode,kind,trial})
           }
         }
