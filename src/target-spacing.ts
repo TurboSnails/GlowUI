@@ -10,7 +10,7 @@ const left = (r:Rect) => small(r) ? Math.min(r.x,cx(r)-12) : r.x
 const right = (r:Rect) => small(r) ? Math.max(r.x+r.w,cx(r)+12) : r.x+r.w
 
 // 直径 24px 的圆与另一目标的矩形、另一小目标的圆都要核对。正好相切时通过。
-function clearance(a:Box,b:Box) {
+function clearance(a:Box,b:Box):{margin:number;distance:number;limit:12|24} {
   const distance = (r:Box,t:Box) => Math.hypot(
     Math.max(0,t.x-cx(r),cx(r)-t.x-t.w),
     Math.max(0,t.y-cy(r),cy(r)-t.y-t.h))
@@ -27,11 +27,26 @@ const bySeverity=(x:Risk,y:Risk)=>x.gap.margin-y.gap.margin ||
 const displayLimit=50
 
 // 控件被裁掉后不会再进入间距计算。不能把这种情况当成间距已修好。
-export function clippedTargets(before:Measurement,after:Measurement):Finding | undefined {
+type SelectedGaps=ReadonlyMap<string,number>|ReadonlySet<string>
+export function clippedTargets(before:Measurement,after:Measurement,selected?:SelectedGaps):Finding | undefined {
   const clipped=after.nodes.filter(n=>n.clippedTapPath)
   if (!clipped.length) return
   const visible=new Set(before.nodes.flatMap(n=>n.tapBox?[n.tapBox.path]:[]))
-  const affected=clipped.filter(n=>visible.has(n.clippedTapPath!))
+  const watched=selected?.size ? clippedOnAxis(after,selected) : undefined
+  const affected=clipped.filter(n=>visible.has(n.clippedTapPath!) || watched?.(n))
+  return clipFinding(after,affected,affected.every(n=>visible.has(n.clippedTapPath!)))
+}
+
+function clippedOnAxis(m:Measurement,selected:SelectedGaps) {
+  const containers=new Map(m.nodes.filter(n=>n.gapFlow).map(n=>[n.selector,n.gapFlow!]))
+  return ({tapClip,clippedTapPath}:Node)=>{
+    if (!tapClip || !clippedTapPath) return false
+    const flow=containers.get(tapClip.owner)
+    return flow && selected.has(gapKey(tapClip.owner,clippedGapAxis(flow,tapClip.padding)))
+  }
+}
+
+function clipFinding(after:Measurement,affected:Node[],compared:boolean):Finding | undefined {
   if (!affected.length) return
   const {rect,shownRect}=affected[0]
   let detail=''
@@ -41,13 +56,17 @@ export function clippedTargets(before:Measurement,after:Measurement):Finding | u
   }
   return {
     rule:'pointer-clipped',level:'warn',
-    message:affected.length+' 个原本可见的控件被容器裁切。'+detail+'请检查间距和容器尺寸。',
+    message:affected.length+(compared?' 个原本可见的控件':' 个控件')+'被容器裁切。'+detail+'请检查间距和容器尺寸。',
     locations:affected.slice(0,6).map(n=>({...issueLocation(after,n,n.shownRect ?? n.rect),path:n.clippedTapPath!}))
   }
 }
 
-// 同一个容器的两条轴可能分别属于不同的规范项。键只在试算期间使用。
+// 同一个容器的两条轴可能分别属于不同的规范项。另存时只保留键的摘要。
 export const gapKey=(selector:string,property:string)=>JSON.stringify([selector,property])
+export function clippedGapAxis(flow:NonNullable<Node['gapFlow']>,padding:string) {
+  const horizontal=padding==='padding-left' || padding==='padding-right'
+  return horizontal!==flow.vertical?'column-gap':'row-gap'
+}
 export type GapHints=Map<string,number>
 export function mergeGapHints(into:GapHints,from:GapHints) {
   for (const [key,value] of from) into.set(key,Math.max(value,into.get(key) ?? 0))
@@ -191,7 +210,36 @@ export function gapSamples(before:Measurement,after:Measurement,selected:Readonl
 }
 
 export function targetCrowding(before:Measurement,after:Measurement,targetsByGap?:ReadonlyMap<string,number>,traces?:TargetTrace[]) {
-  const original=new Map(boxes(before).map(b=>[b.path,b]))
+  return collectCrowding(after,{before,targetsByGap,traces})
+}
+
+// 换尺寸没有同尺寸的父方案。只报告修正轴上的实测风险，不判断变化方向。
+export function repairedGapFindings(after:Measurement,selected:ReadonlySet<string>):Finding[] {
+  if (!selected.size) return []
+  const affected=after.nodes.filter(clippedOnAxis(after,selected))
+  const clipped=clipFinding(after,affected,false)
+  const crowded=collectCrowding(after,{selected})
+  return [...(crowded?.findings ?? []),...(clipped?[clipped]:[])]
+}
+
+// 正式阅读检查比较原字号与调节后的画面。修正预览另行按相同阅读设置对照两个方案。
+export function readingTargetFindings(before:Measurement,after:Measurement):Finding[] {
+  const crowded=collectCrowding(after,{before,reading:true})
+  const clipped=clippedTargets(before,after)
+  if (clipped) {
+    const original=new Map(boxes(before).map(b=>[b.path,b]))
+    for (const place of clipped.locations ?? []) {
+      const old=original.get(place.path)
+      if (old) place.normalBox=percent(before,old)
+    }
+  }
+  return [...(crowded?.findings ?? []),...(clipped?[clipped]:[])]
+}
+
+function collectCrowding(after:Measurement,{before,targetsByGap,traces,reading,selected}:{
+  before?:Measurement;targetsByGap?:ReadonlyMap<string,number>;traces?:TargetTrace[];reading?:boolean;selected?:ReadonlySet<string>
+}) {
+  const original=new Map(before?boxes(before).map(b=>[b.path,b] as const):[])
   const layouts=layoutsOf(after)
   const gaps:GapHints=new Map()
   const risks:Risk[]=[], paths=new Set<string>()
@@ -202,7 +250,8 @@ export function targetCrowding(before:Measurement,after:Measurement,targetsByGap
     const remaining=old && gap.margin>=old.margin?old:undefined
     // 普通比较只报新增或加重。主动修正了这一轴时，仍有缺口的方案不能通过试算。
     if (remaining && !targetsByGap?.size) continue
-    const estimate=layouts.size?gapHint(a,b,-gap.margin,layouts):undefined
+    const estimate=!reading && layouts.size?gapHint(a,b,-gap.margin,layouts):undefined
+    if (selected && (!estimate || !selected.has(estimate.key))) continue
     const index=estimate && targetsByGap?.get(estimate.key)
     if (remaining && index===undefined) continue
     if (remaining) remainingCount++
@@ -219,14 +268,17 @@ export function targetCrowding(before:Measurement,after:Measurement,targetsByGap
   const findings:Finding[]=[], pairs:TargetPair[]=[]
   const limit=count>displayLimit?'仅列出最拥挤的 '+displayLimit+' 对。':''
   for (const {a,b,gap,hint,remaining} of risks.sort(bySeverity).slice(0,displayLimit)) {
-    const px=(value:number)=>Math.floor(value*100)/100+'px'
-    const prior=remaining?.limit===gap.limit && px(remaining.distance)!==px(gap.distance)?px(remaining.distance)+' → ':''
+    const precision=reading?1000:100
+    const px=(value:number)=>Math.floor(value*precision)/precision+'px'
+    const oldA=original.get(a.path),oldB=original.get(b.path)
+    const previous=reading && oldA && oldB ? clearance(oldA,oldB) : remaining
+    const comparable=previous?.limit===gap.limit && Number.isFinite(previous.distance)?previous.distance:undefined
+    const prior=comparable!==undefined && px(comparable)!==px(gap.distance)?px(comparable)+' → ':''
     const detail=(remaining?'原有风险仍在。':'')+(gap.limit===24?'两个小控件中心相距 ':'小控件中心距相邻控件边缘 ')+
       prior+px(gap.distance)+'，不足 '+gap.limit+'px'
-    const oldA=original.get(a.path),oldB=original.get(b.path)
     // 仅关联规范行号和数值，不传控件标识。原图找不齐同一对时，不用新图位置猜测原位置。
     const pair={
-      before:oldA && oldB ? [percent(before,oldA),percent(before,oldB)] : [],
+      before:before && oldA && oldB ? [percent(before,oldA),percent(before,oldB)] : [],
       after:[percent(after,a),percent(after,b)],detail,...(hint?{gap:hint}:{})
     }
     if (hint && traces) {
@@ -237,8 +289,9 @@ export function targetCrowding(before:Measurement,after:Measurement,targetsByGap
     const prefix=count===1?'':'第 '+pairs.length+' / '+count+' 对 · '
     findings.push({
       rule:'pointer-crowded',level:'warn',
+      ...(reading?{targetSpacing:{distance:gap.distance,limit:gap.limit,previous:comparable}}:{}),
       message:prefix+detail+'，可能误触。请增加控件尺寸或间距。'+(pairs.length===1?limit:''),
-      locations:[a,b].map(({path},i)=>({path,box:pair.after[i]}))
+      locations:[a,b].map(({path},i)=>({path,box:pair.after[i],...(reading && pair.before[i]?{normalBox:pair.before[i]}:{})}))
     })
   }
   const existing=remainingCount?'其中 '+remainingCount+' 对所选间距仍有原有风险。':''

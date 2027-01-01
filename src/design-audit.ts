@@ -9,7 +9,7 @@ import type { Measurement, Node } from './measure.ts'
 
 type Status = 'review' | 'unknown' | 'match'
 type Recommendation = { value: string; reason: string }
-type Row = { recommendation?: Recommendation; gapNote?:string; gapProbe?:string; choices?: string[]; status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
+type Row = { recommendation?: Recommendation; gapNote?:string; gapProbe?:string; retryGap?:true; choices?: string[]; status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
 export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string; pageTheme?:Measurement['pageTheme']; spacingBySide?:true }
 type AuditTarget = { node: Node; properties: string[] }
 export type AuditTargets = Map<Row, AuditTarget[]>
@@ -89,12 +89,12 @@ function recommend(row: Row, hits: AuditTarget[], minimum:number, maximum:number
   }
 }
 
-export function auditDesign(text: string, m: Measurement, targets?: AuditTargets, spacingBySide = true): DesignAudit {
+export function auditDesign(text: string, m: Measurement, targets?: AuditTargets, spacingBySide = true, watched?:ReadonlySet<string>): DesignAudit {
   if (!/^---[ \t]*\r?\n/.test(text.trimStart())) return empty('仅有文字说明时请人工核对。可在 DESIGN.md 开头添加 YAML 色板或排版规则。')
   try {
     const { designSystem, summary } = lint(text.trimStart())
     const hits: AuditTargets = targets ?? new Map()
-    const result = compare(designSystem, m, hits, spacingBySide)
+    const result = compare(designSystem, m, hits, spacingBySide, summary.errors?undefined:watched)
     if (m.pageTheme) result.pageTheme=m.pageTheme
     if (summary.errors) {
       result.note = '规范有格式错误，仅列出可解析的项目。请核对 DESIGN.md。'
@@ -159,7 +159,7 @@ export function designInkOptions(text:string) {
   } catch { return }
 }
 
-function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, spacingBySide: boolean): DesignAudit {
+function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, spacingBySide: boolean, watched?:ReadonlySet<string>): DesignAudit {
   const total: DesignAudit = { match: 0, review: 0, unknown: 0, rows: [] }
   const groups = new Map<string, Row>()
   const length = (x: ResolvedDimension, em?: number) => {
@@ -173,16 +173,21 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, sp
   if (spacing.length && spacingBySide) total.spacingBySide = true
   const rounded = unique([...d.rounded.values()].map(x => length(x)))
   const types = [...d.typography.values()]
-  function record(n: Node, label: string, actual: string, expected: string, status: Status) {
+  function record(n: Node, label: string, actual: string, expected: string, status: Status, retryGap=false) {
     total[status]++
-    const key = JSON.stringify([status,label,actual,expected])
+    const key = JSON.stringify([status,label,actual,expected,retryGap])
     let row = groups.get(key)
     if (!row) {
       row = { status, label, actual, expected, count: 0, locations: [] }
       groups.set(key, row)
     }
     row.count++
-    if (row.locations.length < 6) row.locations.push(issueLocation(m,n,n.shownRect ?? n.rect))
+    if (row.locations.length < 6) {
+      const location=issueLocation(m,n,n.shownRect ?? n.rect)
+      // 阅读检查用结构路径定位控件。用相同的路径核对其所属容器，即使容器有独立 ID。
+      if (retryGap && n.gapFlow) location.path=n.gapFlow.path
+      row.locations.push(location)
+    }
     return row
   }
   for (const n of m.nodes) {
@@ -195,6 +200,26 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, sp
       const status = hit ? 'match' : actual === null || values.includes(null) ? 'unknown' : 'review'
       const expected = available.slice(0,8).join('、') + (available.length > 8 ? ' 等 ' + available.length + ' 档' : '') +
         (values.includes(null) ? '（含无法换算的值）' : '')
+      // 再次调整仍计入符合项。同值的行列或其他容器不能跟着上一轮的列间距一起改。
+      if (watched?.size && hit && spacingBySide && label.startsWith('排列间距') && !values.includes(null)) {
+        const axes=properties.filter(p=>watched.has(gapKey(n.selector,p)))
+        if (axes.length) {
+          const distance=(v:string)=>parseFloat(v)-parseFloat(actual)
+          const choices=available.filter(v=>!same(v,actual) && Math.abs(distance(v))<=limits[axes[0]])
+          if (choices.length) {
+            const title=axes.length===2?'排列间距':axes[0]==='column-gap'?'排列间距（列）':'排列间距（行）'
+            const row=record(n,title,actual,expected,'match',true)
+            row.retryGap=true
+            row.choices=choices
+            // 先试更宽的一档。起点不算推荐，仍须重放所有已保存的画面。
+            row.gapProbe=choices.toSorted((a,b)=>Number(distance(a)<0)-Number(distance(b)<0) ||
+              Math.abs(distance(a))-Math.abs(distance(b)))[0]
+            if (!targets.has(row)) targets.set(row,[])
+            targets.get(row)!.push({node:n,properties:axes})
+            return
+          }
+        }
+      }
       const row = record(n,label,actual ?? reason,expected,status)
       if (status !== 'review') return
       // 完整命中只在内存里用于推荐和修正，不受截图示例数限制。
@@ -258,7 +283,8 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, sp
   }
   if (!groups.size) return empty('当前画面没有可核对的样式。请检查规范中的颜色、排版、间距或圆角定义。')
   for (const status of ['review','unknown','match'] as const) {
-    total.rows.push(...[...groups.values()].filter(x => x.status === status).sort((a,b) => b.count - a.count).slice(0,12))
+    total.rows.push(...[...groups.values()].filter(x => x.status === status)
+      .sort((a,b) => Number(!!b.retryGap)-Number(!!a.retryGap) || b.count - a.count).slice(0,12))
   }
   return total
 }

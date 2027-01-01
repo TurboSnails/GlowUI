@@ -17,7 +17,7 @@ import { PNG } from 'pngjs'
 import { runAgent, type AgentId } from './agents.ts'
 import { planWidths, type Size } from './breakpoints.ts'
 import { pointerBlocks, pointerFindings, type PointerBlock } from './pointer.ts'
-import { clippedTargets, gapSamples, measureSpaces, mergeGapHints, targetCrowding, type GapSample, type TargetTrace, type GapHints, type TargetPair } from './target-spacing.ts'
+import { clippedTargets, gapKey, gapSamples, measureSpaces, mergeGapHints, readingTargetFindings, repairedGapFindings, targetCrowding, type GapSample, type TargetTrace, type GapHints, type TargetPair } from './target-spacing.ts'
 import { collectImageNames, imageNameFindings, noteVariableImages } from './image-names.ts'
 import { brokenControlErrors, collectControls, noteVariableControls, semanticFindings, type Control } from './controls.ts'
 import { issueIndex, lastBatch, reviewOriginal } from './fit-comparison.ts'
@@ -237,7 +237,7 @@ export function findDirection(c: Case, id: string): Direction {
 function recordDesign(run: Run, spec: string, m: Measurement) {
   writeFileSync(storedPath(join(runDir(run.case,run.id),'DESIGN.md')),spec)
   run.designSha = sha256(spec)
-  run.designAudit = auditDesign(spec,m)
+  run.designAudit = auditDesign(spec,m,undefined,true,watchedGaps(run,m))
 }
 
 function designForFit(c: Case, run?: Run, legacyDesign?: () => string) {
@@ -913,7 +913,7 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
     for (const mode of readingModes) {
       const from=a.measurements.get(mode)!,next=z.measurements.get(mode)!
       const label=mode==='large'?'字号 200% · ':'加大间距 · '
-      const clipped=clippedTargets(from,next)
+      const clipped=clippedTargets(from,next,gapTargets)
       if (clipped) risks.push({mode,message:label+clipped.message,boxes:clipped.locations?.flatMap(l=>l.box?[l.box]:[]).slice(0,1)})
       const tracked:TargetTrace[]=[]
       const crowd=targetCrowding(from,next,gapTargets,tracked)
@@ -1021,8 +1021,9 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
     const from = draft ? base : rewrite ? await render(b,c,{html,reading:true,locked:c.locked,compare})
       : await render(b,c,{changes:parent.changes,reading:true,locked:c.locked,ref:base})
     if (sha256(from.png) !== expected) throw new Error('当前画面与方案截图不同，请重新出稿后再修正')
+    const watched=watchedGaps(parent,from.m)
     const apply=async(picks:ReturnType<typeof designPicks>)=>{
-      const patch = designPatch(spec,from.m,from.lockedSelectors,parent.designAudit!,picks,c.colorScheme==='dark')
+      const patch = designPatch(spec,from.m,from.lockedSelectors,parent.designAudit!,picks,c.colorScheme==='dark',watched)
       if (stopped?.()) throw new Error('已停止')
       const changes = whole ? [] : mergeChanges(parent.changes,patch.changes)
       const candidate = whole ? await repairedHtml(b,html!,patch.changes) : undefined
@@ -1443,6 +1444,7 @@ export async function repairDesign(parent: Run, spec: string, input: unknown, st
   run.parent = parent.id
   run.designSha = parent.designSha
   run.designRepair = patch.summary
+  if (patch.gapTargets.size) run.gapWatch=Array.from(patch.gapTargets.keys(),sha256)
   if (parent.screen) run.screen = parent.screen
   if (whole) writeFileSync(join(runDir(caseId,run.id),'candidate.html'),candidate!)
   if (draft) {
@@ -1466,7 +1468,7 @@ export async function repairDesign(parent: Run, spec: string, input: unknown, st
   }
   const crowd=targetCrowding(from.m,next.m,patch.gapTargets)
   if (crowd) run.findings.push(...crowd.findings)
-  const clipped=clippedTargets(from.m,next.m)
+  const clipped=clippedTargets(from.m,next.m,patch.gapTargets)
   if (clipped) run.findings.push(clipped)
   // 另存时重新测主画面。补丁的 before.png 指向基线，不能把父方案上的坐标画在那张图上。
   if (run.status==='candidate' && !crowd && !clipped && patch.gapTargets.size) {
@@ -1729,7 +1731,8 @@ async function sampleReading(b:Browser,c:Case,
       if (live) await calm(page)
     }
     const checkTheme=themeBase ? await switchPageTheme(page,themeBase,await measure(page,reading),live) : undefined
-    const base = await measure(page, reading), basePointer = await pointerBlocks(page)
+    // 仅实际要配对的画面需要点击范围。恢复字号时的稳定性检查仍只测文字。
+    const {m:base} = await measureAt(page,undefined,{reading,spacing:true}), basePointer = await pointerBlocks(page)
     measurements.set('normal',base)
     screenshots.set('normal', await page.screenshot({ animations: 'disabled' }))
     checkTheme?.(base)
@@ -1742,9 +1745,10 @@ async function sampleReading(b:Browser,c:Case,
       const reset = await adjustText(page, mode)
       try {
         if (live) await calm(page)
-        const { m: next } = await measureAt(page, base, { reading })
+        const { m: next } = await measureAt(page, base, { reading, spacing:true })
         const blocked = pointerFindings(await pointerBlocks(page),basePointer)
-        tests.push({ mode, findings: [...readingFindings(base, next, mode), ...condense(blocked)] })
+        const targets=preview?[]:readingTargetFindings(base,next)
+        tests.push({ mode, findings: [...readingFindings(base, next, mode), ...condense([...blocked,...targets])] })
         measurements.set(mode,next)
         screenshots.set(mode, await page.screenshot({ animations: 'disabled' }))
         checkTheme?.(next)
@@ -1849,9 +1853,27 @@ export function fit(caseId: string, runId: string | undefined, sizes: Size[], co
   return runFit(caseId, sizes, {runId, colorScheme, progress, note, legacyDesign})
 }
 
+function watchedGaps(run:Run,m:Measurement) {
+  if (!Array.isArray(run.gapWatch) || !run.gapWatch.length) return
+  const watched=new Set(run.gapWatch),selected=new Set<string>()
+  for (const node of m.nodes) if (node.gapFlow) {
+    for (const axis of ['column-gap','row-gap']) {
+      const key=gapKey(node.selector,axis)
+      if (watched.has(sha256(key))) selected.add(key)
+    }
+  }
+  return selected
+}
+
+function fitGapFindings(run:Run,m:Measurement) {
+  const selected=watchedGaps(run,m)
+  return selected ? repairedGapFindings(m,selected) : []
+}
+
 async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progress, note, baseline, legacyDesign, supplement}: FitOptions) {
   const { run, c: c0, html } = fitSource(caseId, runId)
   const spec = designForFit(c0,run,legacyDesign)
+  const spacing=!!spec || !!run?.gapWatch?.length
   const root = fitDir(caseId, runId), scan = storedPath(join(root, 'scan.json'))
   const manifest = !run && storedPath(join(root, 'batch.json'))
   const scheme = colorScheme ?? c0.colorScheme
@@ -1864,8 +1886,9 @@ async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progre
   const results: SizeShot[] = await withCaseBrowser(c0, (b) => batches(targets, async ({ size, dir, target }) => {
     const c = supplement ? {...target,screen:supplement.screen} : run ? await follow(b, target, run) : target
     if (html && run?.kind === 'design') {
-      const next = await renderDesign(b, c, html, false, !!spec)
-      return { size, screen: c.screen, findings: next.findings, dir, after: next.png, designAudit: fitAudit(run,spec,next.m) }
+      const next = await renderDesign(b, c, html, false, spacing)
+      const findings=[...next.findings,...condense(fitGapFindings(run,next.m))]
+      return { size, screen: c.screen, findings, dir, after: next.png, designAudit: fitAudit(run,spec,next.m) }
     }
     try {
       const compare = html ? 'rewrite' : undefined
@@ -1876,11 +1899,12 @@ async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progre
         if (!existsSync(file) || !readFileSync(file).equals(base.png))
           throw new Error('这一尺寸的原页面与另一版出稿时不同，请重新检查两版')
       }
-      const next = await render(b, c, html ? { html, audit: true, spacing:!!spec, compare } : { changes: run.changes, audit: true, spacing:!!spec, ref: base })
+      const next = await render(b, c, html ? { html, audit: true, spacing, compare } : { changes: run.changes, audit: true, spacing, ref: base })
       const checks = html
         ? rewriteFindings(c,base,next,findDirection(c,run.direction!).properties.concat(run.designRepair?.properties ?? []))
         : verify(c,base,next)
       const { dead } = splitEffective(next.m, run.changes,{dark:next.dark})
+      checks.push(...fitGapFindings(run,next.m))
       // 原页面在这个尺寸下就已经不正常，改动合不合格都说明不了什么。
       const wide = misfit(base.m) ? [{ rule: 'too-wide', level: 'warn' as const, message: `原页面在这个尺寸下就不是完整布局，核对结论不可靠。${c.source.kind === 'html' ? '快照和导入的页面不会重新运行脚本，由脚本决定的布局不会跟着变；请按这个尺寸另建案例' : '请先看 before.png'}` }] : []
       const findings = condense([...wide, ...checks, ...(dead.length ? [{ rule: 'patch-ineffective', level: 'warn' as const, message: `${dead.length} 条改动在这个尺寸下没有生效或元素不存在` }] : [])])

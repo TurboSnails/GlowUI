@@ -34,7 +34,10 @@ export type ColorSample = {
   text:string; background:string; ratio:number; minimum:number; suggestion?:{text:string;ratio:number}
   shared?:{uses:ColorUse[]; total:number; common?:string; incompatible:boolean}
 }
-export type Finding = { colorSample?:ColorSample; rule: string; level: 'fail' | 'warn'; message: string; testHint?:string; locations?: IssueLocation[]; options?:OptionDiff; hitArea?:HitArea; ordinal?:number }
+export type Finding = { colorSample?:ColorSample; rule: string; level: 'fail' | 'warn'; message: string; testHint?:string; locations?: IssueLocation[]; options?:OptionDiff; hitArea?:HitArea; ordinal?:number
+  /** 阅读复查按同一对控件、同一种距离比较。24 对应中心距，12 对应中心到边缘。 */
+  targetSpacing?: {distance:number;limit:12|24;previous?:number}
+}
 export function fitVerdict(findings: Finding[], original = false) {
   if (findings.some(f => f.rule === 'too-wide' || f.rule === 'unstable_page')) return '无法判断'
   if (findings.some(f => f.level === 'fail')) return '不通过'

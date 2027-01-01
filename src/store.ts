@@ -65,6 +65,8 @@ export type Run = {
   /** 保存出稿时的核对结果，后续修改规范不能改变历史结论。 */
   designAudit?: DesignAudit
   designRepair?: { groups: number; count: number; previous: number; properties?: string[]; gapProof?:GapProof }
+  /** 本次修正的排列容器与轴的摘要。换尺寸复查时只比对，不保存或执行额外的选择器。 */
+  gapWatch?: string[]
   /** 发送的设计规范摘要。null 表示未附规范，旧记录没有这个字段。 */
   designSha?: string | null
   baselineSha?: string

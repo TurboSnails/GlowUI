@@ -976,3 +976,43 @@ test('刚好相切的小控件不推荐缩小间距，保留手选，空间充�
     } finally {await page.close()}
   })
 })
+
+test('已符合的间距只能重选上次调整过的轴，同值的其他方向、容器和锁定项保持原样',async()=>{
+  const {gapKey}=await import('../src/target-spacing.ts')
+  const rules='---\nname: Day\nspacing:\n  small: 7px\n  normal: 8px\n  roomy: 12px\n  huge: 99px\n---\n# Day'
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:390,height:844}})
+    try {
+      await page.setContent('<style>nav{display:flex;gap:8px}button{border:none;width:16px;height:16px;padding:0}</style><nav id="date"><button></button><button></button></nav><nav id="time"><button></button><button></button></nav>')
+      const m=await measure(page,'preview'), watch=new Set([gapKey('#date','column-gap')])
+      const original=auditDesign(rules,m), report=auditDesign(rules,m,undefined,true,watch)
+      assert.equal(original.review,0)
+      assert.equal(report.match,original.match)
+      assert.equal(report.review,0)
+      assert.ok(!original.rows.some(r=>r.retryGap))
+      const index=report.rows.findIndex(r=>r.retryGap)
+      assert.ok(index>=0,JSON.stringify(report))
+      const row=report.rows[index]
+      assert.equal(row.status,'match')
+      assert.equal(row.label,'排列间距（列）')
+      assert.equal(row.count,1)
+      assert.equal(row.locations[0].path,'body > nav:nth-of-type(1)')
+      assert.deepEqual(row.choices,['7px','12px'])
+      assert.equal(row.gapProbe,'12px')
+      assert.equal(row.recommendation,undefined)
+      const picks=designPicks(report,[{index,value:'12px'}])
+      const patch=designPatch(rules,m,[],report,picks,false,watch)
+      assert.deepEqual(patch.changes.map(c=>[c.selectors,c.property,c.from,c.value]),[[['#date'],'column-gap','8px','12px']])
+      assert.throws(()=>designPicks(report,[{index,value:'8px'}]),/规范/)
+      assert.throws(()=>designPicks(report,[{index,value:'99px'}]),/规范/)
+      assert.throws(()=>designPicks(original,[{index:0,value:'12px'}]),/待核对/)
+      assert.throws(()=>designPatch(rules,m,[],report,picks),/位置/)
+      assert.throws(()=>designPatch(rules,m,['#date'],report,picks,false,watch),/锁定/)
+      assert.throws(()=>designPatch(rules,m,[],report,picks,false,new Set([gapKey('#time','column-gap')])),/位置/)
+      await page.addStyleTag({content:toCss(patch.changes,true)})
+      const after=await measure(page,'preview')
+      assert.deepEqual(after.nodes.filter(n=>n.tag==='nav').map(n=>[n.style['row-gap'],n.style['column-gap']]),[['8px','12px'],['8px','8px']])
+      assert.equal(auditDesign(rules,after).review,0)
+    } finally {await page.close()}
+  })
+})

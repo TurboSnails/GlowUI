@@ -328,7 +328,7 @@ function projectReading(r, f, revision) {
   const start = () => post('reading', {...params, size:sizes.get(select.value), scheme:colors.value()})
   return el('section', {},
     el('label', {className:'read-size'}, '阅读检查尺寸', select),colors.options,colors.hint,
-    readingBox(r.reading,start,params,disabled,enlarge,r.history,pick,{select:revision.select,ink:revision.ink}))
+    readingBox(r.reading,start,params,disabled,enlarge,r.history,pick,{select:revision.select,ink:revision.ink,retryGap:items=>retryGapButton(r,items)}))
 }
 function revisionBox(r, f, again) {
   if (!r.choices || (!r.fit?.length && !r.reading)) return {box:null}
@@ -445,6 +445,7 @@ function fitBox(btn, r) {
       return el('details', {'data-size':s.size}, el('summary', {}, label, '　', (s.designAudit ? '页面检查' : '') + status(s), fitDesignSummary(s.designAudit)),
         fitDesignPanel(r,s.size,s.designAudit,s.shot ? () => pic.src : null),
         s.findings.map((f) => el('p', { className: 'finding ' + f.level }, el('b', {}, f.level === 'fail' ? '问题' : '留意'), f.message, locateIssue(f, s.shot ? () => pic.src : null))),
+        retryGapButton(r,s.findings),
         s.shot && [pic, enlarge(pic)], !s.shot && el('p', { className: 'note' }, '没能拍到截图，请重新检查'))
     }),
     r.fit?.some((s) => status(s) === '有问题') && el('div', { className: 'row' }, btn('去掉有问题的改动，存成新方案', () => post('fitFix', body))))

@@ -95,6 +95,22 @@
 // 页面轮询、切换方案时保留用户展开的分组。每个运行的验收依据只取生成时的快照。
 const openedAudits = new Map()
 const auditPicks = new Map()
+const gapRetries = new WeakMap()
+function retryGapButton(run,findings) {
+  const retry=gapRetries.get(run)
+  if (!retry) return null
+  // 阅读检查覆盖整个页面。其他区域的提醒不能触发对上次间距的试算。
+  const related=findings.some(f=>{
+    const places=f.locations
+    if (!places?.length) return false
+    const inside=p=>retry.paths.some(path=>p.path.startsWith(path+' > '))
+    if (f.rule==='pointer-clipped') return places.some(inside)
+    return f.rule==='pointer-crowded' && places.length===2 &&
+      retry.paths.some(path=>places.every(p=>p.path.startsWith(path+' > ')))
+  })
+  if (!related) return null
+  return el('button',{type:'button',onclick:retry.open},retry.multiple?'查看可调整的间距':'试算上次调整的间距')
+}
 // 同一标签页最多跑一次预览。快速切换时，跳过排队中已过时的选择。
 let auditPreviewTask = Promise.resolve()
 async function readDesignResults(body,signal,receive,action='previewAll') {
@@ -898,7 +914,12 @@ function designPreview(picture, source, run, menus, apply) {
     }
     timer = setTimeout(()=>{ auditPreviewTask = auditPreviewTask.then(load) },snapshot || batch.snapshot(size ?? '')?0:250)
   }
-  return {region,update}
+  return {region,update,probe:()=>{
+    if (!probes.length || region.hidden) return
+    batch.start.focus()
+    batch.start.scrollIntoView({block:'center'})
+    batch.run()
+  }}
 }
 
 function fitDesignSummary(report) {
@@ -938,7 +959,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
   }
   const scope = size ? ' ' + size.replace('x','×').replace('-dark',' 深色') + ' 的截图' : '当前屏'
   if (count) panel.append(note('按出稿时的规范 ' + (run.designSha || '').slice(0,8) + ' 核对' + scope + '。' +
-    (size ? '仅供核对。只有主画面上的偏差可以勾选修正。' : '')))
+    (size ? '仅供核对。请在主画面勾选要调整的项目。' : '')))
   if (report.note) panel.append(note(report.note))
   if (!count) return panel
   panel.append(note('有角色标注时按对应定义核对，其余按全局取值或同字号规则核对。字体只查 CSS 首选项。每个元素的同类同值计一次。'))
@@ -955,9 +976,12 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
     part.append(text)
     return part
   }
+  const retries=repair && !stale ? report.rows.filter(row=>row.status==='match' && row.retryGap && row.gapProbe) : []
   for (const [status,title] of [['review','待核对'],['unknown','无法判断'],['match','符合']]) {
-    if (!report[status]) continue
-    const group = section(status, el('summary', {}, title + ' ' + report[status] + ' 项'), status === 'review')
+    const extra=status==='review'?retries:[]
+    if (!report[status] && !extra.length) continue
+    const heading=(report[status]?title+' '+report[status]+' 项':'')+(extra.length?(report[status]?' · ':'')+'再次调整间距':'')
+    const group = section(status, el('summary', {}, heading), status === 'review')
     group.dataset.status = status
     const canPick = status === 'review' && repair && !stale
     if (status === 'review' && stale) group.append(note('规范已更新。请在使用当前规范的方案上修正。'))
@@ -985,7 +1009,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
         const row=report.rows[p.index]
         return p.value || (row.gapProbe && row.choices?.includes(row.gapProbe))
       })
-      hint.textContent = canProbe?'可先试算间距，也可手选目标值':missing ? '请为已选偏差选择目标值' : n ? '已选 ' + n + ' 处，另存新方案，不用 AI' : '勾选要修正的偏差，另存新方案，不用 AI'
+      hint.textContent = canProbe?'可先试算间距，也可手选目标值':missing ? '请为已选项选择目标值' : n ? '已选 ' + n + ' 处，另存新方案，不用 AI' : extra.length?'勾选要调整的项目，另存新方案，不用 AI':'勾选要修正的偏差，另存新方案，不用 AI'
       action.disabled = blocked || missing || !n
       preview?.update(action.disabled && !canProbe ? null : picks())
     }
@@ -1003,8 +1027,10 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
       }
     }
     let shown = 0, selectable = 0
-    for (const row of report.rows.filter(x => x.status === status)) {
-      shown += row.count
+    for (const row of [...report.rows.filter(x => x.status === status),...extra]) {
+      const retry=canPick && row.retryGap
+      if (!retry) shown += row.count
+      if (row===extra[0]) group.append(note('上次调整的间距已符合规范。若控件仍容易误触或被裁切，可用其他规范值复查已保存的画面。'))
       const message = row.label + '，实测 ' + row.actual + '，规范 ' + row.expected
       const label = row.label + (row.count > 1 ? ' · ' + row.count + ' 处' : '') +
         (row.count > row.locations.length ? '（示例 ' + row.locations.length + ' 处）' : '')
@@ -1028,7 +1054,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
         const choices = row.choices ?? row.expected.split('、').filter(s => /^(?:#[0-9a-f]{6}|[\d.]+px|[1-9]00)$/i.test(s))
         if (choices.length) {
           selectable++
-          const box = el('input',{type:'checkbox',checked:selected.has(index),disabled:blocked,'aria-label':'修正' + message})
+          const box = el('input',{type:'checkbox',checked:selected.has(index),disabled:blocked,'aria-label':(retry?'再调':'修正') + message})
           const field = el('label',{className:'target'},box)
           title.replaceWith(field)
           field.append(title)
@@ -1057,10 +1083,10 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
             menu.value=menuValue(pick)
             updateTip()
           }
-          choose(selected.get(index) ?? {index,value:choices.length===1?choices[0]:recommended})
+          choose(selected.get(index) ?? {index,value:choices.length===1 && !retry?choices[0]:recommended})
           const target = el('label',{className:'target-value',hidden:!box.checked},'修正为',menu)
           fields.set(index,{box,target,choose})
-          if (choices.length > 1) sample.append(target)
+          if (choices.length > 1 || retry) sample.append(target)
           box.onchange = menu.onchange = () => {
             target.hidden = !box.checked
             updateTip()
@@ -1073,6 +1099,27 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
       group.append(sample)
     }
     if (selectable) {
+      if (extra.length && preview && !blocked) gapRetries.set(run,{
+        paths:extra.flatMap(row=>row.locations.map(p=>p.path)),multiple:extra.length>1,open:()=>{
+        const index=report.rows.indexOf(extra[0])
+        const {box,target,choose}=fields.get(index)
+        if (!box.isConnected || box.disabled) return
+        panel.open=group.open=true
+        // 有手选值时只定位，避免一次跳转就覆盖用户的选择或中断正在进行的试算。
+        if (selected.size || extra.length>1) {
+          const control=box.checked?menus.get(index):box
+          control.focus()
+          control.scrollIntoView({block:'center'})
+          return
+        }
+        const pick={index,value:''}
+        choose(pick)
+        box.checked=true
+        target.hidden=false
+        selected.set(index,pick)
+        update()
+        preview.probe()
+      }})
       update()
       group.append(el('div',{className:'fix-actions'},action,hint))
       if (preview) group.append(preview.region)

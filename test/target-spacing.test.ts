@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { withBrowser } from '../src/browser.ts'
-import { measure, type Measurement } from '../src/measure.ts'
+import { measure, measurePage, type Measurement } from '../src/measure.ts'
 import { clippedTargets, crowdedTargets, gapKey, gapSamples, measureSpaces, mergeGapHints, targetCrowding, type TargetTrace } from '../src/target-spacing.ts'
 
 test('竖排控件交换位置后仍按原控件配对，原图缺一项时不猜位置',async()=>{
@@ -311,5 +311,35 @@ test('两端对齐的 Flex 和 Grid 保留实际空白，横竖排、反向、�
           }
       } finally {await page.close()}
     }
+  })
+})
+
+test('阅读模式只报新增或加重的误触，原本两个大按钮不虚构中心距，裁切时保留完整原位置',async()=>{
+  const {readingTargetFindings}=await import('../src/target-spacing.ts')
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:360,height:680}})
+    try {
+      await page.setContent('<style>nav{display:flex;overflow:clip;gap:4px}button{flex:none;padding:0;border:0;width:var(--s);height:var(--s)}</style><nav id="payment"><button id="minus"></button><button></button></nav>')
+      async function sample(size:number,width=120) {
+        await page.locator('nav').evaluate((el,[s,w])=>el.setAttribute('style','--s:'+s+'px;width:'+w+'px'),[size,width])
+        return (await measurePage(page,true,false,undefined,true)).m
+      }
+      const big=await sample(26),small=await sample(18),tiny=await sample(16)
+      const [warning]=readingTargetFindings(big,small)
+      assert.doesNotMatch(warning.message,/Infinity|NaN|→/)
+      assert.match(warning.message,/中心相距 22px/)
+      assert.equal(warning.targetSpacing?.previous,undefined)
+      assert.ok(warning.locations?.every(l=>l.box && l.normalBox))
+      assert.doesNotMatch(JSON.stringify(warning),/payment|minus/)
+      assert.deepEqual(readingTargetFindings(tiny,small),[])
+      assert.deepEqual(readingTargetFindings(small,small),[])
+      assert.deepEqual(readingTargetFindings(small,tiny)[0].targetSpacing,{distance:20,limit:24,previous:22})
+      const [clipped]=readingTargetFindings(big,await sample(26,49))
+      assert.equal(clipped.rule,'pointer-clipped')
+      const p=clipped.locations![0]
+      assert.ok(p.normalBox && p.box && p.normalBox.w>p.box.w)
+      await page.locator('button').last().evaluate(el=>el.setAttribute('disabled',''))
+      assert.deepEqual(readingTargetFindings(big,await sample(16)),[])
+    } finally {await page.close()}
   })
 })

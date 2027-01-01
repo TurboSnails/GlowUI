@@ -207,7 +207,7 @@ function readingPalette(sample) {
     el('span',{className:'ink'},name,el('code',{},color)))
   return el('span',{className:'read-palette'},swatch('当前',sample.text),swatch('试色',next.text))
 }
-function readingResult(report,query,zoomButton,preferred,onMode,origin,{compare,select,compareThemes,ink}) {
+function readingResult(report,query,zoomButton,preferred,onMode,origin,{compare,select,compareThemes,ink,retryGap}) {
   const box=el('div',{})
   const tests = report.tests, count = tests.filter(t => t.findings.length).length
   const suffix = report.width + '×' + report.height + (report.dark ? ' 深色' : origin || compareThemes ? ' 浅色' : '') + (report.screen > 1 ? ' 第 ' + report.screen + ' 屏' : '')
@@ -243,6 +243,7 @@ function readingResult(report,query,zoomButton,preferred,onMode,origin,{compare,
     panel.replaceChildren(el('div', {}, el('div', {className:'read-pair'}, el('p', {className:'note'}, caption), zoomButton ? zoomButton(pic) : null),
       proof, compareThemes?.(report,mode,titles[mode]),
       ...(mode==='normal'?checks.map(c=>appliedInk(c,shot,design?.images.includes('normal'))):[]), ...items,
+      retryGap?.(test.findings),
       mode==='normal' && !report.contrast ? null : design && !diff ? el('p',{className:'note'},'无法可靠对照，请核对两边的截图。')
         : diff?.absent.length ? el('p',{className:'note'},'设计稿曾提示'+diff.absent.join('、')+'，实际页本次未检出。')
         : !items.length ? el('p', {className:'finding pass'}, mode==='normal'?'未检出对比度提醒，仍请核对截图。':design?'两次检查均未发现提示，请对照截图确认。':'未发现新增问题，请对照截图确认。') : null),

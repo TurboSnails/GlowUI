@@ -1541,6 +1541,7 @@ function readingPanel(data, run) {
     const source=picked && size===key(picked) ? {screen:picked.screen,dark:picked.dark} : {}
     await check({...params,size,...source,scheme:colors.value()})
   }
+  const owner=run?r:null
   const box=readingBox(data,start,params,false,null,history,report=>{
     picked=report
     select.value=key(report)
@@ -1548,7 +1549,7 @@ function readingPanel(data, run) {
     custom.hidden=true
     width.value=report.width
     height.value=report.height
-  })
+  },{retryGap:items=>retryGapButton(owner,items)})
   box.prepend(options)
   if (data) {
     box.querySelector('.read-head .note').textContent='每个尺寸、配色和屏次保留最后一次成功的结果，不用 AI。'
@@ -1695,6 +1696,7 @@ function results() {
     el('summary', {}, fitLabel(x) + '　' + (x.designAudit ? '页面检查' : '') + verdict(x), fitDesignSummary(x.designAudit)),
     fitDesignPanel(r,x.key,x.designAudit,x.shots ? () => shotUrl('after',x.key) : null),
     ...issues(x, x.shots ? () => shotUrl('after', x.key) : null, () => x.shots ? () => shotUrl('before',x.key) : null),
+    retryGapButton(r,x.findings),
     !x.shots ? null : r.kind === 'design' ? real(shot('after', x.key), parseInt(x.key, 10)) : pair(x.key))))
 }
 function workspace(data) {

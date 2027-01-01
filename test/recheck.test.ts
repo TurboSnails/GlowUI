@@ -303,3 +303,31 @@ test('阅读修正预览区分加重、原有和新增问题，不带出页面�
   next.tests[1].findings=[]
   assert.deepEqual(readingPreviewRisks(report,next),[])
 })
+
+test('阅读复查按同一对控件比较距离，仅同一参考下限可判断加重，修改要求不转发页面文案',()=>{
+  const {run,report}=sample()
+  const risk=(distance:number,limit:12|24=24):Finding=>({
+    rule:'pointer-crowded',level:'warn',message:'private-text',
+    locations:[{path:'nav > button:nth-of-type(1)'},{path:'nav > button:nth-of-type(2)'}],
+    targetSpacing:{distance,limit}
+  })
+  report.tests[0].findings=[risk(22)]
+  const actual=structuredClone(report)
+  const after=risk(21.875)
+  after.locations!.reverse()
+  actual.tests[0].findings=[after]
+  const change=()=>compareReading(report,actual).tests[0].comparison!
+  assert.deepEqual(change().matches,[{state:'worse',before:'22px'}])
+  assert.deepEqual(compareReading(actual,report).tests[0].comparison!.matches,[{state:'less',before:'21.875px'}])
+  actual.tests[0].findings=[risk(11,12)]
+  assert.deepEqual(change().matches,[{state:'uncertain'}])
+  actual.tests[0].findings=[]
+  assert.deepEqual(change().absent,['相邻控件可能误触'])
+  run.fit![0].findings=[risk(22)]
+  const keys=[...revisionChoices(run,report).keys()]
+  assert.equal(keys.length,1)
+  const plan=recheckPlan(run,report,keys),notes=revisionNotes(plan)
+  assert.match(notes,/字号 200%.*相邻控件可能误触.*中心相距 22px.*24px/)
+  assert.doesNotMatch(notes,/private-text/)
+  assert.equal(recheckResult({...run,recheck:plan},report)?.results[0].status,'原位置仍有提示')
+})

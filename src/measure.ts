@@ -768,7 +768,7 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
       const readingControl=reading && seen ? readControl(el,s) : undefined
       const tap=targets && seen && !shownRect && tapBox(el,r,s)
       let clippedTap=false,tapClip:Node['tapClip']
-      if (reading==='preview' && (!seen || shownRect) && el.matches(tapSelector)) {
+      if (targets && (!seen || shownRect) && el.matches(tapSelector)) {
         const cut=(element:Element,padding:string,amount:number)=>{
           if (amount<=0.5) return
           const owner=measuredSelectors.get(element)

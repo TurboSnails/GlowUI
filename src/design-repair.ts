@@ -2,7 +2,7 @@ import { auditDesign, eligibleInk, inkBackground, nearbyColors, recommendInk, ty
 import { hex } from './designmd.ts'
 import { check, contrast, minimumContrast, onScreen } from './check.ts'
 import { colorMath } from './color-math.ts'
-import { clippedTargets, gapKey, mergeGapHints, targetCrowding, type GapHints, type TargetTrace } from './target-spacing.ts'
+import { clippedGapAxis, clippedTargets, gapKey, mergeGapHints, targetCrowding, type GapHints, type TargetTrace } from './target-spacing.ts'
 import type { Measurement, Node } from './measure.ts'
 import { currentValue, DIRECTIONS, RADIUS_PROPERTIES, resolveChanges, type Change, type ResolvedChange, type ThemeColors } from './patch.ts'
 
@@ -21,7 +21,7 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
   return input.map(item => {
     const index = item?.index, value = item?.value
     const row = Number.isSafeInteger(index) && report.rows[index]
-    if (!row || row.status !== 'review' || seen.has(index)) throw new Error('请选择不同的待核对项')
+    if (!row || (row.status !== 'review' && !(row.status==='match' && row.retryGap)) || seen.has(index)) throw new Error('请选择不同的待核对项')
     // 旧报告未保存选项。正式打补丁前还会按当前实测值核对完整的规则。
     if (typeof value !== 'string' || !(row.choices ?? row.expected.split('、')).includes(value)) throw new Error('请选择规范中列出的目标值')
     seen.add(index)
@@ -37,10 +37,10 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
   })
 }
 
-export function designPatch(spec: string, m: Measurement, locked: string[], report: DesignAudit, picks: DesignPick[],mainDark=false) {
+export function designPatch(spec: string, m: Measurement, locked: string[], report: DesignAudit, picks: DesignPick[],mainDark=false,watched?:ReadonlySet<string>) {
   const targets: AuditTargets = new Map()
   // 旧稿的勾选项可能同时包含上下与左右，按原来的分组核对位置和命中数。
-  const measured = auditDesign(spec, m, targets, report.spacingBySide === true)
+  const measured = auditDesign(spec, m, targets, report.spacingBySide === true,watched)
   const pageTheme=report.pageTheme
   if (pageTheme && (pageTheme.source!==m.pageTheme?.source || pageTheme.dark!==m.pageTheme.dark))
     throw new Error('页面主题已变化，请重新出稿后再修正')
@@ -55,7 +55,8 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
   const paddingTargets=new Map<string,number>()
   const gapOwners=new Set<string>()
   const match=(old:DesignAudit['rows'][number])=>{
-    const row=measured.rows.find(x=>x.status==='review' && x.label===old.label && x.actual===old.actual && x.expected===old.expected)
+    const row=measured.rows.find(x=>x.status===old.status && (x.status==='review' || x.retryGap && old.retryGap) &&
+      x.label===old.label && x.actual===old.actual && x.expected===old.expected)
     return row && row.count===old.count && JSON.stringify(row.locations)===JSON.stringify(old.locations) ? row : undefined
   }
   let count = 0
@@ -267,8 +268,7 @@ export function paddingAfterClip(before:Measurement,after:Measurement,patch:Retu
     if (!tapClip || !clippedTapPath || !visible.has(clippedTapPath)) continue
     const {owner,padding,amount}=tapClip, node=containers.get(owner)
     if (!node?.gapFlow) continue
-    const horizontal=padding==='padding-left' || padding==='padding-right'
-    const axis=horizontal!==node.gapFlow.vertical?'column-gap':'row-gap'
+    const axis=clippedGapAxis(node.gapFlow,padding)
     if (patch.gapTargets.get(gapKey(owner,axis))!==gap.index || node.style[axis]!==gap.value) continue
     const key=gapKey(owner,padding)
     const extra=includeRelated?patch.relatedPadding.get(key):undefined
@@ -570,7 +570,7 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
   const findings=check(from,next)
   const layout=new Set(findings.map(f=>f.rule))
   const prior=warnings.length
-  const clipped=clippedTargets(from,next)
+  const clipped=clippedTargets(from,next,patch.gapTargets)
   if (clipped) warnings.push((readingRisks?'原字号 · ':'')+clipped.message)
   const crowd=targetCrowding(from,next,patch.gapTargets,traces)
   // 对照图只解释首条警告，不能把后续的控件位置配给较早的对比度等问题。

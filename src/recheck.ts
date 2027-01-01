@@ -25,6 +25,7 @@ const settings = ({width,height,screen,dark}: Setting) => ({width,height,screen,
 export const plannedReadings = (plan: Recheck) => plan.reading ? [...(plan.otherReadings ?? []), plan.reading] : []
 
 const rules: Record<string, string> = {
+  'pointer-crowded':'相邻控件可能误触','pointer-clipped':'控件被容器裁切',
   'pointer-blocked': '点击被拦截', 'pointer-none': '控件未接收点击（pointer-events: none）', 'pointer-small-area': '可点击区域偏小', 'overflow-x': '横向溢出', 'text-clipped': '文字裁切', 'text-overlap': '文字重叠', 'text-missing': '文字消失',
   'text-wrap': '新增折行', 'lines-overlap': '行距过小', 'text-size': '文字放大不足', 'layout-shift': '元素位移过大',
   'select-truncated':'下拉框选项显示不全','placeholder-truncated':'提示文字显示不全',
@@ -43,6 +44,13 @@ function pixels(f: Finding) {
   if (f.rule === 'overflow-x') return f.message.match(/^横向溢出 (\d+(?:\.\d+)?px)/)?.[1]
   if (f.rule === 'text-clipped') return f.message.match(/裁切 (\d+(?:\.\d+)?px)(?:（同类问题共 \d+ 处）)?(?:：|$)/)?.[1]
 }
+
+function spacingOf(f:Finding) {
+  const s=f.targetSpacing
+  if (f.rule==='pointer-crowded' && s && (s.limit===12 || s.limit===24) &&
+      Number.isFinite(s.distance) && s.distance>=0 && s.distance<s.limit) return s
+}
+const distanceLabel=(n:number)=>Math.floor(n*1000)/1000+'px'
 
 type Match = { state: 'actual' | 'same' | 'uncertain' | 'worse' | 'less'; before?: string }
 type Compared = { comparison?: { matches: Match[]; absent: string[] } }
@@ -96,6 +104,11 @@ export function compareReading(design: ReadingReport, actual: ReadingReport, pla
       const same = (b: Finding) => b.rule === f.rule && JSON.stringify(paths(b)) === JSON.stringify(locations)
       const exact = similar.filter(same)
       if (!locations.length || exact.length !== 1 || now.filter(same).length !== 1) return { state: 'uncertain' }
+      if (f.rule==='pointer-crowded') {
+        const a=spacingOf(exact[0]!),b=spacingOf(f)
+        if (!a || !b || a.limit!==b.limit || locations.length!==2) return {state:'uncertain'}
+        if (a.distance!==b.distance) return {state:b.distance<a.distance?'worse':'less',before:distanceLabel(a.distance)}
+      }
       const old=exact[0]!.colorSample, current=f.colorSample
       if (old && current && old.minimum===current.minimum && old.ratio!==current.ratio)
         return {state:current.ratio<old.ratio?'worse':'less',before:old.ratio+':1'}
@@ -178,7 +191,11 @@ export function revisionChoices(run: Run, report?: ReadingReport, history: Readi
   for (const [scope, {findings,label,checkedAt}] of conditions(run, report, history)) {
     for (const f of findings) {
       if (!Object.hasOwn(rules, f.rule)) continue
-      const amount = f.hitArea ? `控件 ${f.hitArea.target.width}×${f.hitArea.target.height}，命中区域约 ${f.hitArea.hit.width}×${f.hitArea.hit.height}`
+      // 普通换尺寸依赖本轮修正的容器，另一次出稿不一定能重放。阅读模式总会重新测量。
+      if ((f.rule==='pointer-crowded' || f.rule==='pointer-clipped') && !scope.includes(':')) continue
+      const gap=spacingOf(f)
+      const amount = gap ? (gap.limit===24?'中心相距 ':'中心距相邻控件边缘 ')+distanceLabel(gap.distance)+'，参考下限 '+gap.limit+'px'
+        : f.hitArea ? `控件 ${f.hitArea.target.width}×${f.hitArea.target.height}，命中区域约 ${f.hitArea.hit.width}×${f.hitArea.hit.height}`
         : f.colorSample ? `${f.colorSample.ratio}:1，目标至少 ${f.colorSample.minimum}:1` : pixels(f)
       const item = { scope, label, rule: f.rule, paths: paths(f), amount, colorHint: contrastHint(f.colorSample), level: f.level, message: f.message }
       const key = sha256(JSON.stringify([run.case, run.id, checkedAt, item]))

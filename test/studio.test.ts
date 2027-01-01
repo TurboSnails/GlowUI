@@ -1835,7 +1835,9 @@ test('项目补丁按竖排控件大小预填行距，保留背景修改，未�
       <style>body{margin:0}#buy{color:white;background:#182838;padding:8px}
       nav{display:flex;gap:6.5px 6.75px;margin:12px}
       nav:first-of-type{flex-direction:column}
-      nav button{width:16px;height:15px;padding:0;border:0;background:#145758}</style>
+      nav button{width:16px;height:15px;padding:0;border:0;background:#145758}
+      @media(width:320px){nav:first-of-type button{height:10px}}
+      @media(width:340px){nav:first-of-type{height:38px;overflow:hidden}nav button{flex:none}}</style>
       <h1>选楼层</h1><button id="buy">下一步</button>
       <nav><button aria-label="上楼"></button><button aria-label="下楼"></button></nav>
       <nav><button aria-label="上一页"></button><button aria-label="下一页"></button></nav>`)
@@ -1860,5 +1862,74 @@ test('项目补丁按竖排控件大小预填行距，保留背景修改，未�
   assert.ok(fixed.changes.some(c=>c.property==='row-gap' && c.value==='12px'))
   assert.ok(!fixed.changes.some(c=>c.property==='column-gap'))
   assert.ok(fixed.changes.some(c=>c.property==='background-color' && c.value==='#2648ab'))
+  const {fit}=await import('../src/pipeline.ts')
+  const checks=await fit(run.case,fixed.id,[320,340,390].map(width=>({width,height:740})))
+  const risks=checks.map(x=>x.findings.filter(f=>['pointer-crowded','pointer-clipped'].includes(f.rule)))
+  assert.deepEqual(risks.map(row=>row.map(f=>f.rule)),[['pointer-crowded'],['pointer-clipped'],[]])
+  assert.match(risks[0][0].message,/中心相距 22px/)
+  assert.match(risks[1][0].message,/控件高 15px，可见 11px/)
+  assert.doesNotMatch(risks[1][0].message,/原本|新增/)
+  assert.ok(risks[1][0].locations?.[0].box)
   assert.equal(readFileSync(log,'utf8'),before)
+})
+
+test('项目页从手机误触提醒继续调整已合规列距，重放后仍保留背景补丁和原宽度',{timeout:100000},async t=>{
+  const site=createServer((_,res)=>{
+    res.setHeader('content-type','text/html; charset=utf-8')
+    res.end(`<!doctype html><html lang="zh"><title>选择日期</title>
+      <style>body{margin:0}#buy{color:white;background:#182838;padding:8px}
+      h1{margin:0}nav{display:flex;column-gap:6.5px}
+      nav button{width:16px;height:16px;padding:0;border:0;background:#145758}
+      @media(max-width:400px){nav button{width:14px}}</style>
+      <h1>选择日期</h1><button id="buy">下一步</button>
+      <nav><button aria-label="前一天"></button><button aria-label="后一天"></button></nav>`)
+  })
+  await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
+  const design='---\nname: Date\nspacing:\n  base: 8px\n  wide: 12px\n  hero: 28px\n---\n# Date'
+  writeFileSync(P.designFile(p),design)
+  const {tune,repairDesign,fit}=await import('../src/pipeline.ts')
+  const run=await tune(p.pages[0].case,{agent:'claude',direction:'overall',design})
+  const index=run.designAudit!.rows.findIndex(r=>r.actual==='6.5px')
+  const fixed=await repairDesign(run,design,[{index,value:'8px'}])
+  assert.equal(fixed.designAudit!.review,0,JSON.stringify(fixed.designAudit!.rows.filter(r=>r.status==='review')))
+  const [phone]=await fit(run.case,fixed.id,[{width:390,height:844}])
+  assert.ok(phone.findings.some(f=>f.rule==='pointer-crowded'))
+  fixed.fit=[{size:phone.size,findings:phone.findings,shot:true,designAudit:phone.designAudit}]
+  saveRun(fixed)
+  const before=readFileSync(log,'utf8')
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:1000,height:840}})
+    page.setDefaultTimeout(22000)
+    const errors:string[]=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    try {
+      await page.goto(s.url)
+      const phone=page.locator('details[data-size="390x844"]')
+      await phone.locator(':scope > summary').click()
+      await phone.getByRole('button',{name:'试算上次调整的间距'}).press('Enter')
+      const panel=page.locator('.design-audit').first()
+      const use=panel.getByRole('button',{name:'试用排列间距（列） 12px'})
+      await use.waitFor()
+      const menu=panel.getByRole('combobox',{name:'排列间距（列）的目标值'})
+      assert.equal(await menu.inputValue(),'')
+      assert.ok(await panel.getByRole('button',{name:'修正并复查'}).isDisabled())
+      await use.press('Enter')
+      await panel.getByText(/已检查 2 个画面，未发现预览风险/).waitFor()
+      await panel.getByRole('button',{name:'修正并复查'}).click()
+      await panel.locator('.saved-gaps').getByText(/列） 8px → 12px/).waitFor()
+      const data=await state(s.url)
+      const next=data.pages[0].runs.find((r:any)=>r.id===data.done.fixed)
+      assert.equal(next.designAudit.review,0)
+      assert.deepEqual(next.fit.map((x:any)=>x.size),['390x844'])
+      assert.ok(!next.fit[0].findings.some((f:any)=>f.rule==='pointer-crowded'))
+      assert.ok(next.changes.some((c:any)=>c.property==='background-color' && c.value==='#2648ab'))
+      assert.deepEqual(next.changes.filter((c:any)=>c.property==='column-gap').map((c:any)=>[c.from,c.value]),[['6.5px','12px']])
+      assert.deepEqual(errors,[])
+      assert.equal(readFileSync(log,'utf8'),before)
+    } finally {await page.close()}
+  })
 })
