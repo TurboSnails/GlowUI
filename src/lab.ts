@@ -15,6 +15,7 @@ import { changelog, exportRun } from './export.ts'
 import { saveReport } from './report.ts'
 import { saveScript } from './freeze.ts'
 import { BOOST, DIRECTIONS, toCss } from './patch.ts'
+import { PreviewSnapshots } from './preview-snapshots.ts'
 import { accept, design, fillVariantChecks, fit, fitFix, merge, planFit, readingBatch, rebuild, previewAll, previewDesign, repairDesign, repeatFit, snapshot, tune } from './pipeline.ts'
 import { readingDir, readingFiles, readingEvidence, readingHistory, type ReadingReport } from './reading.ts'
 import { loadReview, serve as review } from './review.ts'
@@ -279,10 +280,12 @@ function files() {
 }
 
 export async function lab(port: number, home?: string): Promise<{ url: string; busy(): string | null; seen(): number; close(): Promise<void> }> {
+  const snapshots=new PreviewSnapshots()
   const owner = {}, db = files(), reviews = new Map<string, Awaited<ReturnType<typeof review>>>()
   let busy: string | null = null, job: Promise<void> = Promise.resolve(), closed = false
   const work = <T>(label: string, fn: () => Promise<T>) => {
     if (closed || busy) return fail('正在处理，请稍等')
+    snapshots.clear()
     busy = label
     const task = ownAgents(owner, fn).catch((e) => fail(message(e.message))).finally(() => { busy = null })
     // 关闭时只需要等任务结束，避免一直引用上次返回的完整截图。
@@ -491,12 +494,12 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         const {r,spec}=repairSource(b)
         return {parent:r,spec,sizes:fits(r.case,r)}
       }
-      return new JsonStream(previewAll(source,b.picks,b.sizes,()=>closed || !!busy,message))
+      return new JsonStream(previewAll(source,b.picks,b.sizes,()=>closed || !!busy,message,b.capture===true?snapshots:undefined))
     },
     previewDesign: async (b: any) => {
       if (closed || busy) return fail('正在处理，请稍等')
       const {r,spec} = repairSource(b)
-      try { return await previewDesign(r,spec,b.picks,()=>closed || !!busy,b.size,b.mode) }
+      try { return await previewDesign(r,spec,b.picks,()=>closed || !!busy,b.size,b.mode,snapshots,b.snapshot) }
       catch (e) { return fail(message((e as Error).message)) }
     },
     repairDesign: (b: any) => work('正在修正设计偏差', async () => {
@@ -757,6 +760,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
   return {
     url: server.url, busy: () => busy, seen: server.seen,
     async close() {
+      snapshots.clear()
       closed = true; server.close(); stop()
       await job
       for (const r of reviews.values()) r.close()

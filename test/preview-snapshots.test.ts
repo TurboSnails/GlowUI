@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { PreviewSnapshots } from '../src/preview-snapshots.ts'
+
+const details={canTry:false,previous:2,review:1,riskModes:['large'],warnings:[],alternatives:[],readings:[],layoutRisk:true,onlyContrast:false,canTryColor:false}
+const frame={width:320,height:740,boxes:[],png:Buffer.from('after'),before:Buffer.from('before')}
+const frames={normal:frame,large:{...frame,png:Buffer.from('large')},spacing:frame}
+
+test('阅读预览按实例隔离，只留最新一组，切换不会延长 90 秒期限',t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const cache=new PreviewSnapshots()
+  const first=cache.save('a',frames,details)!
+  assert.equal(new PreviewSnapshots().read(first,'a','normal'),undefined)
+  assert.throws(()=>cache.read(first,'b','normal'),/已变化/)
+  t.mock.timers.tick(80_000)
+  const second=cache.save('a',frames,details)!
+  assert.notEqual(first,second)
+  assert.equal(cache.read(first,'a','normal'),undefined)
+  t.mock.timers.tick(89_999)
+  assert.equal(cache.read(second,'a','large')?.png,frames.large.png.toString('base64'))
+  t.mock.timers.tick(1)
+  assert.equal(cache.read(second,'a','spacing'),undefined)
+})
+
+test('阅读截图合计超过 16 MiB 时不留存，清理后不再返回旧图',()=>{
+  const cache=new PreviewSnapshots()
+  const token=cache.save('a',frames,details)!
+  cache.clear()
+  assert.equal(cache.read(token,'a','normal'),undefined)
+  const heavy={...frames,normal:{...frame,png:Buffer.alloc(16*1024*1024)}}
+  assert.equal(cache.save('b',heavy,details),undefined)
+})
+
+test('批量预览优先留风险画面，超限的单组不影响其他截图，过期后提示重新测量',t=>{
+  t.mock.timers.enable({apis:['setTimeout']})
+  const cache=new PreviewSnapshots()
+  const batch=cache.beginBatch()
+  const image={normal:{...frame,png:Buffer.alloc(6*1024*1024)}}
+  const warning={...details,warnings:['新增文字裁切']}
+  batch.capture('safe',image,details)
+  batch.capture('risk',image,warning)
+  batch.capture('ignored',{normal:{...frame,png:Buffer.alloc(17*1024*1024)}},warning)
+  batch.capture('dark',image,warning)
+  batch.capture('small',frames,details)
+  const {token,sizes}=batch.finish('current',new Map())!
+  assert.deepEqual(sizes,['risk','dark','small'])
+  assert.throws(()=>cache.read(token,'current','normal','safe'),/请选择/)
+  assert.throws(()=>cache.read(token,'current','large','risk'),/阅读模式/)
+  assert.throws(()=>cache.read(token,'changed','spacing','small'),/变化/)
+  assert.equal(cache.read(token,'current','spacing','small')?.fromBatch,true)
+  t.mock.timers.tick(90_000)
+  assert.throws(()=>cache.read(token,'current','normal','small'),/过期/)
+})
+
+test('停止或新一轮检查后，迟到的旧结果不能发布或清掉当前批次',()=>{
+  const cache=new PreviewSnapshots()
+  const stopped=cache.beginBatch()
+  stopped.capture('a',frames,details)
+  stopped.discard()
+  stopped.capture('b',frames,details)
+  assert.equal(stopped.finish('a',new Map()),undefined)
+  const old=cache.beginBatch()
+  old.capture('a',frames,details)
+  const next=cache.beginBatch()
+  next.capture('b',frames,details)
+  assert.equal(old.finish('a',new Map()),undefined)
+  old.discard()
+  const {token,sizes}=next.finish('b',new Map())!
+  next.discard()
+  assert.deepEqual(sizes,['b'])
+  assert.equal(cache.read(token,'b','normal','b')?.snapshot,token)
+  cache.clear()
+  assert.throws(()=>cache.read(token,'b','normal','b'),/过期/)
+})

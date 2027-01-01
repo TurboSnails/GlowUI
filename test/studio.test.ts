@@ -1483,17 +1483,17 @@ test('项目两项联动保留原方案的背景补丁和稳定 ID，组合试�
   assert.equal(readFileSync(log,'utf8'),before)
 })
 
-test('项目加选文字颜色按字重改变后的门槛复核，保留原补丁且不修改原方案',{timeout:70000},async t=>{
+test('项目加选文字颜色按新字重复核单色和分主题配色，保留原补丁且不修改原方案',{timeout:120000},async t=>{
   const site=createServer((_,res)=>{
     res.setHeader('content-type','text/html; charset=utf-8')
-    res.end('<!doctype html><html lang="zh"><title>取件</title><style>p{font:700 22px/36px sans-serif;color:#888;background:white}button{background:#222;color:white}</style><h1>取件</h1><p id="queue">取号凭证</p><button>查看详情</button>')
+    res.end('<!doctype html><html lang="zh"><title>取件</title><style>p{font:700 22px/36px sans-serif;color:#888;background:white}button{background:#222;color:white}@media(prefers-color-scheme:dark){p{background:#121212}}</style><h1>取件</h1><p id="queue">取号凭证</p><button>查看详情</button>')
   })
   await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
   t.after(()=>site.close())
   const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
-  const spec='---\nname: Queue\ncolors:\n  paper: "#FFFFFF"\n  ink: "#767676"\n  dim: "#878787"\ntypography:\n  normal:\n    fontSize: 22px\n    fontWeight: 400\n---\n# Queue'
+  const spec='---\nname: Queue\ncolors:\n  paper: "#FFFFFF"\n  night: "#121212"\n  ink: "#767676"\n  dim: "#878787"\ntypography:\n  normal:\n    fontSize: 22px\n    fontWeight: 400\n---\n# Queue'
   writeFileSync(P.designFile(p),spec)
-  const {tune}=await import('../src/pipeline.ts')
+  const {tune,reading}=await import('../src/pipeline.ts')
   const source=await tune(p.pages[0].case,{agent:'claude',direction:'overall',design:spec})
   assert.equal(source.status,'candidate')
   const s=await studio(p.id,0)
@@ -1511,7 +1511,17 @@ test('项目加选文字颜色按字重改变后的门槛复核，保留原补�
   const result=JSON.parse(text.trim().split('\n').at(-1)!)
   assert.deepEqual(result.extension,{added:[ink.index],changes:[ink],evidence:[{index:ink.index,minimum:4.5,before:'3.54:1',after:'4.54:1'}]})
   assert.equal((await state(s.url)).pages[0].runs.length,1)
-  const confirmed={...base,picks:[weight,ink]}
+  const dark=await reading(source.case,source.id,{size:{width:390,height:844},dark:true})
+  const sizes=['reading/390x844-dark-p1/'+dark.checkedAt]
+  const paired=await post(s.url,'previewAll',{...base,picks:[weight],sizes})
+  const stream=await paired.text()
+  assert.equal(paired.status,200,stream)
+  const split=JSON.parse(stream.trim().split('\n').at(-1)!)
+  const themes={light:'#767676',dark:'#878787'}
+  assert.deepEqual(split.extension?.changes,[{...ink,themes}])
+  assert.deepEqual(split.extension.added,[ink.index])
+  assert.deepEqual(split.extension.evidence.map((x:any)=>[x.dark,x.minimum]),[[false,4.5],[true,4.5]])
+  const confirmed={...base,picks:[weight,...split.extension.changes]}
   const preview=await post(s.url,'previewDesign',confirmed)
   assert.equal(preview.status,200)
   const {png,warnings}=await preview.json() as any
@@ -1521,6 +1531,9 @@ test('项目加选文字颜色按字重改变后的门槛复核，保留原补�
   assert.equal(data.error,null)
   const fixed=data.pages[0].runs.find((r:any)=>r.id===data.done.fixed)
   assert.ok(fixed.changes.some((x:any)=>x.property==='background-color' && x.value==='#2648ab'))
+  const {loadRun}=await import('../src/store.ts')
+  const saved=loadRun(source.case,fixed.id)
+  assert.deepEqual(saved.changes.find(x=>x.property==='color' && x.themes)?.themes,themes)
   assert.equal(png,readFileSync(join(runDir(source.case,fixed.id),'after.png'),'base64'))
   assert.deepEqual(readFileSync(join(runDir(source.case,source.id),'after.png')),original)
   assert.equal(readFileSync(log,'utf8'),before)
@@ -1641,4 +1654,67 @@ test('项目页面优先跟随根元素的 Bootstrap 主题，脚本撤回切换
       }
     } finally {await page.close()}
   })
+})
+
+test('项目阅读预览在一次测量内切换模式不再加载网站，主动重测能识别网站变化',{timeout:90000},async t=>{
+  let visits=0, title='门店取货'
+  const site=createServer((req,res)=>{
+    if (req.url==='/a') visits++
+    res.setHeader('content-type','text/html; charset=utf-8')
+    res.end('<!doctype html><html lang="zh"><title>订单</title><style>p{color:#727272;background:white;font:16px/24px sans-serif}button{background:#222;color:white}</style><h1>'+title+'</h1><p>凭证号码</p><button>查看详情</button>')
+  })
+  await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
+  const spec='---\nname: Order\ncolors:\n  paper: "#FFFFFF"\n  gray: "#737373"\n  medium: "#757575"\n---\n# Order'
+  writeFileSync(P.designFile(p),spec)
+  const {tune,reading}=await import('../src/pipeline.ts')
+  const source=await tune(p.pages[0].case,{agent:'claude',direction:'overall',design:spec})
+  assert.equal(source.status,'candidate')
+  const saved=await reading(source.case,source.id,{size:{width:390,height:844},dark:false})
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  const index=source.designAudit!.rows.findIndex(r=>r.label==='文字颜色' && r.actual==='#727272')
+  const base={page:0,run:source.id,picks:[{index,value:'#737373'}],size:'reading/390x844-light-p1/'+saved.checkedAt}
+  const preview=(options:object)=>post(s.url,'previewDesign',{...base,...options})
+  const start=visits
+  const first=await preview({snapshot:true,mode:'normal'})
+  assert.equal(first.status,200)
+  const {snapshot}=await first.json() as any
+  assert.equal(typeof snapshot,'string')
+  assert.ok(visits>start)
+  const measured=visits
+  for(const mode of ['large','spacing','normal']) {
+    const reply=await preview({snapshot,mode})
+    const frame=await reply.json() as any
+    assert.equal(frame.reused,true)
+    assert.equal(frame.before,readFileSync(join(runDir(source.case,source.id),'reading',mode+'.png'),'base64'))
+    assert.equal(visits,measured)
+  }
+  assert.equal((await preview({snapshot,mode:'large',picks:[{index,value:'#757575'}]})).status,400)
+  const response=await post(s.url,'previewAll',{...base,sizes:[base.size],capture:true})
+  const text=await response.text()
+  assert.doesNotMatch(text,/base64|selector|门店取货|凭证号码|\.png/)
+  const {captures}=JSON.parse(text.trim().split('\n').at(-1)!)
+  assert.deepEqual(captures?.sizes,['',base.size])
+  const afterCheck=visits
+  title='门店已停业'
+  for(const options of [{size:undefined},{mode:'large'},{mode:'spacing'}]) {
+    const saved=await preview({...options,snapshot:captures.token})
+    const shot=await saved.json() as any
+    assert.equal(shot.fromBatch,true)
+    assert.equal(shot.snapshot,captures.token)
+    assert.ok(shot.png && shot.before)
+    assert.equal(visits,afterCheck)
+  }
+  assert.equal((await preview({snapshot:captures.token,mode:'large',size:undefined})).status,400)
+  assert.equal((await preview({snapshot:captures.token,picks:[{index,value:'#757575'}]})).status,400)
+  const file=join(runDir(source.case,source.id),'reading','spacing.png'), original=readFileSync(file)
+  try {
+    writeFileSync(file,'已替换')
+    assert.equal((await preview({snapshot:captures.token,size:undefined})).status,400)
+    assert.equal(visits,afterCheck)
+  } finally {writeFileSync(file,original)}
+  assert.equal((await preview({snapshot:true,mode:'normal'})).status,400)
+  assert.ok(visits>afterCheck)
 })

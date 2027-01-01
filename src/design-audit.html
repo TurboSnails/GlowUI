@@ -13,8 +13,8 @@
 .design-audit .values .recommended{color:var(--accent);font-weight:600}
 .design-audit .values i{display:inline-block;width:13px;height:13px;vertical-align:-2px;border:1px solid var(--line);border-radius:3px;margin:0 4px 0 0}
 .design-audit details{margin-top:4px}
-.design-audit .target{display:flex;align-items:center;gap:7px;min-height:32px;cursor:pointer}
-.design-audit .target input{flex:none;accent-color:var(--accent);width:17px;height:17px;margin:0}
+.design-audit .target,.design-audit .risk-filter:not([hidden]){display:flex;align-items:center;gap:7px;min-height:32px;cursor:pointer}
+.design-audit :is(.target,.risk-filter) input{flex:none;accent-color:var(--accent);width:17px;height:17px;margin:0}
 .design-audit .sample:has(input:checked){background:var(--hover)}
 .design-audit .target-value{display:flex;flex-wrap:wrap;gap:6px;align-items:center;grid-column:1/-1}
 .design-audit .target-value select{font:inherit;min-height:36px;max-width:100%;padding:4px 8px}
@@ -26,6 +26,10 @@
 .design-audit .preview-head button{font-size:13px;padding:4px 10px;color:var(--accent)}
 .design-audit .preview-size:not([hidden]){display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:14px;margin-bottom:6px}
 .design-audit .preview-size select{max-width:100%;font:inherit;min-height:36px;padding:4px 8px}
+.design-audit .reading-switch:not([hidden]){display:flex;flex-wrap:wrap;gap:6px 10px;align-items:center;margin-bottom:6px}
+.design-audit .reading-switch .preview-size{margin:0}
+.design-audit .reading-switch button{padding:4px 8px;font-size:13px;min-height:36px}
+@container (max-width:300px){.design-audit .preview-size select{font-size:13px;padding-inline:4px}}
 .design-audit .preview-risk{border-left:3px solid var(--accent);padding-left:10px;margin:8px 0 12px;font-size:14px}
 .design-audit .preview-risk p{margin:4px 0}
 .design-audit .preview-risk button{min-height:36px;margin:4px 8px 0 0}
@@ -36,7 +40,9 @@
 .design-audit .preview-all ul{margin:8px 0;padding:0;list-style:none}
 .design-audit .preview-all li{border-bottom:1px solid var(--line);padding:8px 0;display:flex;gap:4px 12px;align-items:center;flex-wrap:wrap}
 .design-audit .preview-all li>div{flex:1 1 220px;min-width:0}
-@container (min-width:480px){.design-audit .preview-all li>button{width:178px}}
+.design-audit .preview-all .issues-only li:not(.attention){display:none}
+.design-audit .preview-all li>button{word-break:keep-all}
+@container (min-width:480px){.design-audit .preview-all li>button{width:clamp(178px,35cqi,230px)}}
 .design-audit .preview-all .risk{color:var(--accent);font-weight:600}
 .design-audit .preview-all .scope{margin:3px 0}
 .design-audit .color-proof{border-top:1px solid var(--line);margin:10px 0;max-width:720px}
@@ -46,7 +52,10 @@
 .design-audit .color-proof th:first-child{width:29%;text-align:left}
 .design-audit .color-proof small{display:block;font-size:12px;font-weight:400}
 .design-audit .color-proof th button{border:0;background:none;color:var(--text);text-decoration:underline;text-underline-offset:3px;padding:2px 0;text-align:left;word-break:keep-all;overflow-wrap:anywhere}
-.design-audit .color-proof .swatch{display:inline-block;vertical-align:-1px;height:11px;width:11px;border:1px solid var(--line);border-radius:2px;margin-right:3px}
+.design-audit .swatch{display:inline-block;vertical-align:-1px;height:11px;width:11px;border:1px solid var(--line);border-radius:2px;margin-right:3px}
+.design-audit .theme-ratio{display:flex;flex-wrap:wrap;align-items:center;gap:2px 12px;max-width:510px;border-top:1px solid var(--line);font-size:13px;padding:6px 0}
+.design-audit .theme-ratio strong{min-width:126px}
+.design-audit .theme-ratio span{flex:1 1 180px}
 @container (max-width:400px){.design-audit .color-proof table{font-size:12px}.design-audit .color-proof th,.design-audit .color-proof td{padding:7px 1px}}
 .design-audit .has-batch .pair-choice{display:none}
 .design-audit .preview-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:6px}
@@ -130,15 +139,22 @@ function designBatch(region,records,source,show,offer,rows) {
   const start=el('button',{type:'button'},title)
   const status=el('div',{role:'status',className:'scope',tabIndex:-1})
   const list=el('ul',{}), advice=el('div',{})
+  const only=el('input',{type:'checkbox'})
+  const filter=el('label',{className:'risk-filter',hidden:true},only,'只看需留意的结果')
   const panel=el('div',{className:'preview-all',hidden:!records.length},start,
     theme?el('div',{className:'scope'},'主画面为'+(theme.dark?'深色':'浅色')+'。'+(total===2?'':'每组都')+'模拟切换'+(theme.source==='class'?'主题类名':' '+theme.source)+'，系统偏好保持不变。'):null,
-    theme && total===2?null:el('div',{className:'scope'},!records.length?'仅检查主画面。先试单项，需要时再试两项组合。':reading?'包含主画面、已查过的布局和阅读设置。每组阅读设置检查原字号、字号 200% 和加大间距。':'包含主画面和已查过的布局尺寸、配色。'),status,list,advice)
-  let active, picks
+    theme && total===2?null:el('div',{className:'scope'},!records.length?'仅检查主画面。先试单项，需要时再试两项组合。':reading?'包含主画面、已查过的布局和阅读设置。每组阅读设置检查原字号、字号 200% 和加大间距。':'包含主画面和已查过的布局尺寸、配色。'),status,filter,list,advice)
+  let active, picks, captures
   function reset(next) {
     active?.abort()
     active=null
+    captures=undefined
     picks=next
     region.classList.remove('has-batch')
+    filter.hidden=true
+    only.checked=false
+    only.onchange=null
+    list.classList.remove('issues-only')
     list.replaceChildren()
     advice.replaceChildren()
     status.textContent=''
@@ -172,7 +188,7 @@ function designBatch(region,records,source,show,offer,rows) {
         return
       }
       if (row.testingPair || row.testingMix) {
-        const names=(row.testingPair || row.testingMix).map(x=>rows[x.index].label+' '+x.value)
+        const names=(row.testingPair || row.testingMix).map(x=>rows[x.index].label+' '+pickText(x))
         status.textContent=(row.testingMix?'正在复核排版和文字色 ':'正在试算组合 ')+row.step+' / '+row.limit+' · '+names.join(' + ')
         return
       }
@@ -184,15 +200,32 @@ function designBatch(region,records,source,show,offer,rows) {
       if (row.done) {
         if (seen.size!==total) throw new Error('返回的画面不完整，请重新检查。')
         finished=true
-        if (!row.complete || failed) {
-          status.textContent='有 '+failed+unit+'无法复核，暂不推荐替代值。'
-          return
+        const count=risks+failed
+        const incomplete=!row.complete || failed>0
+        const checked='已检查 '+total+unit+'，'
+        const summary=incomplete?'有 '+failed+unit+'无法复核，暂不推荐替代值。':
+          checked+(risks?risks+(reading?' 组需留意':' 个需留意'):'未发现预览风险')
+        const filtered=incomplete?summary+' 当前显示 '+count+unit:checked+'仅显示 '+count+unit+'需留意的结果'
+        status.textContent=summary
+        filter.hidden=!count || count===total
+        only.onchange=()=>{
+          list.classList.toggle('issues-only',only.checked)
+          status.textContent=only.checked?filtered:summary
         }
-        status.textContent='已检查 '+total+unit+'，'+(risks?risks+(reading?' 组需留意':' 个需留意'):'未发现预览风险')
+        if (incomplete) return
+        captures=row.captures
         function showContrast(plan) {
-          for (const {index,minimum,before,after} of plan.evidence) {
-            const color=plan.changes.find(x=>x.index===index).value
-            advice.append(el('p',{className:'scope'},'换用 '+color+' 后，最低对比度从 '+before+' 提高到 '+after+'，达到 '+minimum+':1。'))
+          for (const {index,minimum,before,after,dark} of plan.evidence) {
+            const pick=plan.changes.find(x=>x.index===index)
+            if (pick.themes) {
+              const color=dark?pick.themes.dark:pick.themes.light
+              const ratio=before===after?'保持 '+after:before+' → '+after
+              const swatch=el('i',{className:'swatch','aria-hidden':'true'})
+              swatch.style.backgroundColor=color
+              advice.append(el('div',{className:'theme-ratio'},
+                el('strong',{},swatch,(dark?'深色用 ':'浅色用 ')+color),
+                el('span',{},'最低对比度 '+ratio),el('small',{},'要求 '+minimum+':1')))
+            } else advice.append(el('p',{className:'scope'},'换用 '+pick.value+' 后，最低对比度从 '+before+' 提高到 '+after+'，达到 '+minimum+':1。'))
           }
         }
         if (row.background) {
@@ -209,7 +242,9 @@ function designBatch(region,records,source,show,offer,rows) {
           const counts=!tried?'':'单项试算 '+tried+' 次'+(pairsTried?'，组合试算 '+pairsTried+' 次':'')+
             (row.mixed?'，联动试色 '+row.mixed.tried+' 次':'')+'。'
           const layout=mix?.changes.filter(x=>!x.value.startsWith('#')).map(x=>rows[x.index].label+' '+x.value).join('、')
-          const summary=row.extension && row.background?'保留所选背景，加选以下文字颜色。所查画面均未发现预览风险。':
+          const summary=mix?.changes.some(x=>x.themes)?
+            (layout?'改为'+layout+' 后，':'')+'没有通用的近似文字色。文字色跟随'+(theme?'页面主题':'系统配色')+'切换后，所查画面均未发现预览风险。':
+            row.extension && row.background?'保留所选背景，加选以下文字颜色。所查画面均未发现预览风险。':
             row.extension?(layout?'改为'+layout+' 后':'当前选择下')+'，文字对比度不足。加选以下文字颜色后，所查画面均未发现预览风险。':
             mix?'只改为'+layout+' 时，文字对比度不足。一起换用以下规范色后，所查画面均未发现预览风险。':
             pair?'以下两项一起调整后，所查画面均未发现预览风险。其他选择保持不变。':
@@ -238,7 +273,10 @@ function designBatch(region,records,source,show,offer,rows) {
             if (choice) advice.append(choice)
           }
         }
-        if (!row.themed) for (const item of row.unresolved) advice.append(el('p',{className:'scope'},'原色 '+rows[item.index].actual+'，'+item.reason))
+        if (!row.themed) for (const item of row.unresolved) {
+          if ((row.extension ?? row.mixed)?.changes.some(x=>x.index===item.index && x.themes)) continue
+          advice.append(el('p',{className:'scope'},'原色 '+rows[item.index].actual+'，'+item.reason))
+        }
         for (const comparison of row.comparisons ?? []) advice.append(colorProof(comparison,rows,records,show))
         return
       }
@@ -255,14 +293,15 @@ function designBatch(region,records,source,show,offer,rows) {
         detail.append(el('div',{},page+(record?.reading?'原字号 · ':'')+'预计待核对 '+row.previous+' → '+row.review))
         if (row.readings.length) detail.append(el('div',{className:'scope'},row.readings.join(' ')))
       }
-      if (row.error || row.warnings.length) detail.append(el('div',{className:'risk'},row.error || row.warnings.join(' ')))
-      list.append(el('li',{},el('button',{type:'button',disabled:!!row.error,onclick:()=>show(row.size,row.mode)},row.size?'查看 '+name:'查看主画面'),detail))
+      const warning=row.error || row.warnings.join(' ')
+      if (warning) detail.append(el('div',{className:'risk'},warning))
+      list.append(el('li',{className:warning?'attention':''},el('button',{type:'button',disabled:!!row.error,onclick:()=>show(row.size,row.mode)},row.size?'查看 '+name:'查看主画面'),detail))
       status.textContent='已检查 '+seen.size+' / '+total+unit
     }
     auditPreviewTask=auditPreviewTask.then(async()=>{
       if (!current()) return
       try {
-        await readDesignResults({...source(),picks,sizes:records.map(x=>x.key)},controller.signal,receive)
+        await readDesignResults({...source(),picks,sizes:records.map(x=>x.key),capture:true},controller.signal,receive)
         if (!finished) throw new Error('检查中断，请重新检查。')
       } catch(e) {
         if (current()) {
@@ -281,7 +320,8 @@ function designBatch(region,records,source,show,offer,rows) {
     start.textContent='重新'+title
     status.textContent='已停止，保留当前结果。'
   }
-  return {panel,reset,run}
+  return {panel,reset,run,snapshot:size=>captures?.sizes.includes(size)?captures.token:undefined,
+    hasCaptures:()=>!!captures}
 }
 
 const pickText=({themes,value})=>themes?'浅色 '+themes.light+' / 深色 '+themes.dark:value
@@ -304,24 +344,33 @@ function designPreview(picture, source, run, menus, apply) {
   const fits=records.filter(x=>x.theme || x.reading || (x.shots && !x.findings.some(f=>f.rule==='too-wide' || f.rule==='unstable_page')))
   const modes=el('select',{'aria-label':'修正预览阅读模式'},
     el('option',{value:'normal'},'原字号'),el('option',{value:'large'},'字号 200%'),el('option',{value:'spacing'},'加大间距'))
-  const modeLabel=el('label',{className:'preview-size',hidden:true},'阅读模式',modes)
+  const measureAgain=el('button',{type:'button',hidden:true},'重新测量')
+  const modeLabel=el('div',{className:'reading-switch',hidden:true},
+    el('label',{className:'preview-size'},'阅读模式',modes),measureAgain)
   const sizes=el('select',{'aria-label':'修正预览画面'},el('option',{value:''},'主画面'+(theme?(theme.dark?' · 页面深色':' · 页面浅色'):'')),
     fits.map(x=>el('option',{value:x.key},previewSizeName(x))))
-  const batch=designBatch(region,records,source,(key,mode)=>{
+  function showPreview(key,mode,reuse=false) {
     sizes.value=key
     modes.value=mode ?? 'normal'
-    sizes.onchange()
+    update(selection,reuse)
     status.focus()
     status.scrollIntoView({block:'center'})
-  },offer,run.designAudit.rows)
+  }
+  const batch=designBatch(region,records,source,showPreview,offer,run.designAudit.rows)
   const undoText=el('span',{}), undo=el('button',{type:'button'},'撤销试用')
   const undoRow=el('div',{className:'trial-undo',hidden:true},undoText,undo)
   region.append(batch.panel,undoRow)
   if (fits.length) region.append(el('label',{className:'preview-size'},'预览画面',sizes))
   if (settings.length) region.append(modeLabel)
-  region.append(el('div',{className:'preview-head'},status,expand),content)
-  let timer, revision = 0, selection
-  modes.onchange=sizes.onchange=()=>update(selection)
+  const head=el('div',{className:'preview-head'},status,expand)
+  region.append(head,content)
+  let timer, revision = 0, selection, snapshot
+  modes.onchange=()=>update(selection,true)
+  sizes.onchange=()=>update(selection)
+  measureAgain.onclick=()=>{
+    batch.reset(selection)
+    showPreview(sizes.value,modes.value)
+  }
   function offer(item,again,added=[]) {
     const changes=Array.isArray(item)?item:[item]
     const available=()=>changes.every(({index,value,themes})=>{
@@ -333,10 +382,10 @@ function designPreview(picture, source, run, menus, apply) {
     })
     if (!available()) return null
     const {index,value}=changes[0], row=run.designAudit.rows[index]
-    const label=changes.some(x=>x.themes)?'分主题试用 · '+changes.map(x=>'原色 '+run.designAudit.rows[x.index].actual+' → '+pickText(x)).join('，'):
+    const label=!added.length && changes.some(x=>x.themes) && changes.every(x=>x.value.startsWith('#'))?'分主题试用 · '+changes.map(x=>'原色 '+run.designAudit.rows[x.index].actual+' → '+pickText(x)).join('，'):
       added.length || changes.length>1?(added.length?'加选并试用 · ':'一起试用 · ')+changes.map(x=>{
       const row=run.designAudit.rows[x.index]
-      return row.label+' '+(added.includes(x.index)?row.actual:menus.get(x.index).value)+' → '+x.value
+      return row.label+' '+(added.includes(x.index)?row.actual:menus.get(x.index).selectedOptions[0].textContent)+' → '+pickText(x)
     }).join('，'):
       row.label.endsWith('背景色')?'试用'+row.label+' '+menus.get(index).value+' → '+value:
       value.startsWith('#')?'试用 '+value+'（原色 '+row.actual+'）':'试用'+row.label+' '+value+'（当前选择 '+menus.get(index).value+'，原值 '+row.actual+'）'
@@ -354,7 +403,7 @@ function designPreview(picture, source, run, menus, apply) {
       else status.focus({preventScroll:true})
     }},label)
   }
-  function display({png,before,width,height,boxes,review,canTry,pageDark,previous=run.designAudit.review,warnings=[],alternatives=[],readings=[]}) {
+  function display({png,before,width,height,boxes,review,canTry,pageDark,previous=run.designAudit.review,warnings=[],alternatives=[],readings=[],riskModes=[],reused,fromBatch}) {
     const src = {before:before?'data:image/png;base64,'+before:picture(), after:'data:image/png;base64,'+png}
     const labels = {before:'修正前',after:'修正预览'}
     const crop = boxes.length ? changeCrop(boxes,width/height) : {x:0,y:0,w:100,h:100}
@@ -367,14 +416,23 @@ function designPreview(picture, source, run, menus, apply) {
       pair.append(el('div',{},el('b',{},labels[key]),frame))
     }
     expand.hidden = false
+    const record=fits.find(x=>x.key===sizes.value)
+    if (record?.original && pageDark!==undefined) sizes.selectedOptions[0].textContent=previewSizeName(record,pageDark)
     const suffix=(sizes.value?' · '+sizes.selectedOptions[0].textContent:'')+(modeLabel.hidden?'':' · '+modes.selectedOptions[0].textContent)
     expand.onclick = () => compareSize('修正前后对照'+suffix,width,key=>src[key],labels)
     const themeLabel=pageDark===undefined?'':(sizes.value.startsWith('theme')?'模拟':'')+'页面'+(pageDark?'深色':'浅色')+' · '
-    status.textContent = themeLabel+(modeLabel.hidden?'':'原字号 · ')+'预计待核对 ' + previous + ' → ' + review + '，尚未另存'
+    const estimate='预计待核对 ' + previous + ' → ' + review + '，尚未另存'
+    const origin=fromBatch?' · 本次检查截图':reused?' · 同次测量':''
+    status.textContent=themeLabel+(modeLabel.hidden?estimate:modes.selectedOptions[0].textContent)+origin
+    if (!modeLabel.hidden) status.append(el('div',{},'按原字号验收，'+estimate))
     content.replaceChildren(pair)
     if (readings.length) status.append(el('div',{},readings.join(' ')))
     if (warnings.length) {
       const risk=el('div',{className:'preview-risk'},el('p',{role:'alert'},warnings.join(' ')))
+      for (const option of modes.options) {
+        if (!option.selected && riskModes.includes(option.value))
+          risk.append(el('button',{type:'button',onclick:()=>showPreview(sizes.value,option.value,true)},'查看'+option.textContent))
+      }
       if (canTry && !region.classList.contains('has-batch')) {
         if (!records.length) batch.panel.hidden=false
         else risk.append(el('button',{type:'button',className:'pair-choice',onclick:batch.run},'在全部画面试算其他规范值'))
@@ -384,7 +442,9 @@ function designPreview(picture, source, run, menus, apply) {
       content.prepend(risk)
     }
   }
-  function update(picks) {
+  function update(picks,reuse=false) {
+    if (!reuse || picks!==selection) snapshot=undefined
+    measureAgain.hidden=true
     if (picks!==selection) {
       batch.reset(picks)
       undoRow.hidden=true
@@ -405,18 +465,27 @@ function designPreview(picture, source, run, menus, apply) {
     const current = () => id === revision && region.isConnected
     const load = async () => {
       if (!current()) return
+      // 点击时可能仍在逐张检查。排队结束后再取截图，未保留的画面单独渲染，不能挤掉整批结果。
+      const ticket=batch.snapshot(size ?? '') ?? (mode && !batch.hasCaptures()?snapshot ?? true:undefined)
       try {
-        const response = await fetch('/api/previewDesign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...source(),picks,size,mode})})
+        const response = await fetch('/api/previewDesign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...source(),picks,size,mode,snapshot:ticket})})
         const data = await response.json()
         if (!response.ok) throw new Error(data.error)
-        if (current()) display(data)
+        if (!current()) return
+        snapshot=data.fromBatch?undefined:data.snapshot
+        measureAgain.hidden=!data.snapshot
+        if (data.snapshot) (mode?modeLabel:head).append(measureAgain)
+        display(data)
       } catch (e) {
         if (!current()) return
+        const remeasure=mode || typeof ticket==='string'
+        if (remeasure) batch.reset(picks)
+        snapshot=undefined
         status.textContent = '无法预览，' + (e instanceof TypeError ? '请检查与 GlowUI 的连接' : e.message)
-        content.replaceChildren(el('button',{type:'button',onclick:()=>update(picks)},'重新预览'))
+        content.replaceChildren(el('button',{type:'button',onclick:()=>showPreview(sizes.value,mode)},remeasure?'重新测量':'重新预览'))
       }
     }
-    timer = setTimeout(()=>{ auditPreviewTask = auditPreviewTask.then(load) },250)
+    timer = setTimeout(()=>{ auditPreviewTask = auditPreviewTask.then(load) },snapshot || batch.snapshot(size ?? '')?0:250)
   }
   return {region,update}
 }

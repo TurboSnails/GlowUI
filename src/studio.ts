@@ -22,6 +22,7 @@ import type { Finding } from './check.ts'
 import { plannedReadings, readingLabel, recheckPlan, recheckResult, revisionChoices, revisionNotes, type PendingChecks, type Recheck } from './recheck.ts'
 import { loadReading, readingDir, readingEvidence, readingHistory, readingImage, readingKey, type ReadingReport } from './reading.ts'
 import { combinationPlan, selectedReadings, sourceKey } from './combination.ts'
+import { PreviewSnapshots } from './preview-snapshots.ts'
 import { fillVariantChecks, fit, fitFix, restoreStyles, planFit, reading, readingBatch, previewAll, previewDesign, repairDesign, merge as mergeStyles } from './pipeline.ts'
 import { loadCase, runDir, storedPath, saveRun, sha256, type Run } from './store.ts'
 
@@ -106,6 +107,7 @@ async function openLogin(p: Project, url: string): Promise<{ done: () => Promise
 export type Studio = { url: string; busy: () => string | null; /** 最近一次有网页来访的时间。 */ seen: () => number; close: () => Promise<void> }
 /** home 是全部项目的首页地址，从那里打开时可以回去。 */
 export async function studio(id: string, port: number, home?: string): Promise<Studio> {
+  const snapshots=new PreviewSnapshots()
   const p = loadProject(id), page = inspectionPage('studio')
   let halted = false, busy: string | null = null, error: string | null = null, site: Running | null = null, login: { done: () => Promise<void> } | null = null, job: Promise<void> = Promise.resolve()
 
@@ -117,6 +119,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
   /** 一次只做一件事。失败时留在原地，把原因告诉用户。 */
   const work = (label: string, fn: () => Promise<void | Result>, usesAI = true) => {
     if (busy) throw new Error(`${busy}，请稍等`)
+    snapshots.clear()
     failed = undefined; error = null; halted = false; say(label)
     // 等结果时人常常走开，Mac 空闲睡眠会让任务停在半路。只在干活期间阻止，屏幕照常熄灭。
     const awake = process.platform === 'darwin' ? spawn('caffeinate', ['-i', '-w', String(process.pid)], { stdio: 'ignore' }).on('error', () => {}) : null
@@ -401,7 +404,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         const sizes=(parent.fit ?? []).map(x=>({key:x.size,screen:x.screen,shots:!!x.shot && !!checkedSize(x.size)}))
         return {parent,spec:designText(p),sizes}
       }
-      const run=previewAll(source,b.picks,b.sizes,()=>closing || !!busy,m=>message(m,p.agent))
+      const run=previewAll(source,b.picks,b.sizes,()=>closing || !!busy,m=>message(m,p.agent),b.capture===true?snapshots:undefined)
       if (!site && !p.url) {site=await openSite();pointTo(p,site.url)}
       return new JsonStream(run)
     },
@@ -415,7 +418,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         site = await openSite()
         pointTo(p,site.url)
       }
-      return previewDesign(r,designText(p),b.picks,()=>closing || !!busy,b.size,b.mode)
+      return previewDesign(r,designText(p),b.picks,()=>closing || !!busy,b.size,b.mode,snapshots,b.snapshot)
     },
     repairDesign(b) {
       const r = getRun(at(b.page), b.run)
@@ -653,6 +656,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
   return {
     url: server.url, busy: () => busy, seen: server.seen,
     close: async () => {
+      snapshots.clear()
       closing = halted = true
       stopAgents(p)
       if (busy) await Promise.race([job, new Promise((r) => setTimeout(r, 20_000).unref())])

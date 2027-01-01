@@ -181,11 +181,12 @@ function applied(node:Node,change:ResolvedChange,dark?:boolean) {
 
 // 只累计成对的颜色和对比度门槛，逐张释放截图和页面数据。必须先收齐全部约束再比较色差。
 export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPick[]=[]) {
-  const track=(ink:typeof patch.inks[number])=>({ink,risk:false,uncertain:false,constraints:new Map<string,InkBackground>()})
+  const track=(ink:typeof patch.inks[number])=>({ink,risk:false,uncertain:false,constraints:new Map<string,InkBackground & {dark:boolean}>()})
   const groups=[...patch.inks,...patch.relatedInks].map(track)
   const surfaces=patch.fills.map(track)
   const owners=new Map(surfaces.flatMap(g=>g.ink.selectors.map(s=>[s,g] as const)))
-  const minima=new Map<string,{index:number;minimum:number;ratio:number}>()
+  const minima=new Map<string,{index:number;minimum:number;ratio:number;dark?:boolean}>()
+  let mainDark:boolean|undefined
   // 只有用户当前选择需要逐张解释。临时试算不保留画面、位置或逐张颜色记录。
   const picked=new Map(selected.map(x=>[x.index,x]))
   type Sample={size:string;dark:boolean;minimum:number;ratio:number;colors:Set<string>}
@@ -194,8 +195,10 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
     const {color,minimum}=other
     const ratio=contrast(node), index=group.ink.index, key=index+'/'+minimum
     if (!color || ratio===null) {group.uncertain=true;return}
-    group.constraints.set(color+'/'+minimum,other)
+    group.constraints.set(color+'/'+minimum+'/'+dark,{...other,dark})
     if (ratio<(minima.get(key)?.ratio ?? Infinity)) minima.set(key,{index,minimum,ratio})
+    const byTheme=key+'/'+dark
+    if (ratio<(minima.get(byTheme)?.ratio ?? Infinity)) minima.set(byTheme,{index,minimum,ratio,dark})
     if (!picked.has(index)) return
     if (!samples.has(index)) samples.set(index,new Map())
     const frames=samples.get(index)!, id=size+'/'+minimum
@@ -205,6 +208,7 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
     frames.set(id,sample)
   }
   function include(nodes:Map<string,Node>, risks:Set<string>, different:Set<string>,size='',dark=false) {
+    if (!size) mainDark=dark
     for (const group of groups) for (const selector of group.ink.selectors) {
       const node=nodes.get(selector)
       if (!node?.text || different.has(selector)) {group.uncertain=true;continue}
@@ -224,23 +228,24 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
     }
   }
   // 同一主题的所有尺寸和阅读记录共用一档。即使通用色并列，也不能把它误报为主题冲突。
-  function themeChanges(alternatives:DesignPick[]) {
+  function themeChanges(alternatives:DesignPick[],includeRelated=false) {
+    if (mainDark===undefined) return []
+    const themed=new Set(patch.changes.filter(c=>c.themes).flatMap(c=>c.selectors))
     const changes=[...alternatives]
     for (const {ink,risk,uncertain,constraints} of groups) {
-      if (!risk || !patch.inks.includes(ink)) continue
-      const index=ink.index, frames=samples.get(index)
-      if (uncertain || !frames || picked.get(index)?.themes) return []
+      if (!risk || (!includeRelated && !patch.inks.includes(ink))) continue
+      const index=ink.index
+      if (uncertain || picked.get(index)?.themes || ink.selectors.some(s=>themed.has(s))) return []
       if (alternatives.some(x=>x.index===index)) continue
-      if (eligibleInk(ink.actual,ink.choices,[...constraints.values()]).length) return []
-      const rows=[...frames.values()]
+      // 排版试算和未勾选的文字组没有逐张配色表，使用这档字号、字重下实测的背景和门槛。
+      const rows=[...constraints.values()]
+      if (eligibleInk(ink.actual,ink.choices,rows).length) return []
       function forScheme(dark:boolean) {
-        const backgrounds=rows.filter(row=>row.dark===dark).flatMap(row=>[...row.colors].map(color=>({color,minimum:row.minimum})))
-        return recommendInk(ink.actual,ink.choices,backgrounds)
+        return recommendInk(ink.actual,ink.choices,rows.filter(row=>row.dark===dark))
       }
       const light=forScheme(false), dark=forScheme(true)
-      const main=rows.find(row=>row.size==='')
-      if (!light || !dark || !main) return []
-      changes.push({index,value:main.dark?dark:light,themes:{light,dark,...(patch.pageTheme?{source:patch.pageTheme.source}:{})}})
+      if (!light || !dark) return []
+      changes.push({index,value:mainDark?dark:light,themes:{light,dark,...(patch.pageTheme?{source:patch.pageTheme.source}:{})}})
     }
     return changes.some(x=>x.themes)?changes:[]
   }
@@ -302,13 +307,15 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
     return {alternatives,unresolved}
   }
   // 两次渲染按同一文字组、同一门槛比较最低实测值，避免拿大字和正文互比。
-  function evidence(after:typeof minima,background=false) {
+  function evidence(after:typeof minima,background=false,changes:DesignPick[]=[]) {
     const {label}=colorMath()
     const affected=new Set((background?surfaces:groups).filter(g=>g.risk).map(g=>g.ink.index))
-    return [...minima].flatMap(([key,{index,minimum,ratio}])=>{
+    const themed=new Set(changes.filter(c=>c.themes).map(c=>c.index))
+    return [...minima].flatMap(([key,{index,minimum,ratio,dark}])=>{
+      if (themed.has(index)!==(dark!==undefined)) return []
       const next=after.get(key)
-      return affected.has(index) && ratio<minimum && next && next.ratio>=minimum ?
-        [{index,minimum,before:label(ratio),after:label(next.ratio)}] : []
+      return affected.has(index) && (dark!==undefined || ratio<minimum) && next && next.ratio>=minimum ?
+        [{index,minimum,...(dark===undefined?{}:{dark}),before:label(ratio),after:label(next.ratio)}] : []
     })
   }
   const canTryBackground=()=>surfaces.some(g=>g.risk && g.ink.choices.length>1)

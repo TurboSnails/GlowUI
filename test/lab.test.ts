@@ -34,7 +34,8 @@ process.stdin.on('data', d => input += d).on('end', () => {
     : text.includes('取号三项试色') ? '<!doctype html><html lang="zh"><title>取号</title><style>button{display:flex;box-sizing:border-box;width:160px;padding:13px;background:white;border:0}span{font:24.25px/1.5 monospace;white-space:nowrap;overflow:hidden;color:#888}</style><body><button><span>1234567890</span></button></body></html>'
     : text.includes('取件背景试算') ? '<!doctype html><html lang="zh"><title>取件</title><style>button{display:flex;gap:10px;padding:12px;background:#fcfcfc;border:0;font:16px/24px sans-serif}span{color:#747474}b{color:white;background:#222}@media(max-width:350px){span{color:#777}}</style><body><button id="receipt-action"><span id="receipt-label">取件详情</span><b>3</b></button></body></html>'
     : text.includes('取号加选文字色') ? '<!doctype html><html lang="zh"><title>取号</title><style>p{font:24.25px/1.5 monospace;white-space:nowrap;overflow:hidden;width:147px;color:#888;background:white}@media(max-width:350px){p{width:288px;background:#f8f8f8}}@media(prefers-color-scheme:dark){p{background:black}}div{position:absolute;top:180px;font:22px/1.5 sans-serif;color:#888;background:#f8f8f8}aside{position:absolute;top:260px;font:22px/1.5 sans-serif;color:#777}</style><body><p>1234567890</p><div>请凭号码取件</div><aside>其他提示</aside></body></html>'
-    : text.includes('字号试色联动') ? '<!doctype html><html lang="zh"><title>取号</title><style>p{font:24.25px/1.5 monospace;white-space:nowrap;overflow:hidden;width:147px;color:#888;background:white}@media(max-width:350px){p{width:288px;background:#f8f8f8}}@media(prefers-color-scheme:dark){p{background:black}}</style><body><p>1234567890</p></body></html>'
+    : text.includes('取号页面主题') ? '<!doctype html><html lang="zh" data-theme="dark"><title>取号</title><style>p{font:24.25px/1.5 monospace;white-space:nowrap;overflow:hidden;width:147px;color:#888;background:#f8f8f8}html[data-theme=dark] p{background:black}</style><body><p>1234567890</p></body></html>'
+    : text.includes('字号试色联动') ? '<!doctype html><html lang="zh"><title>取号</title><style>p{font:24.25px/1.5 monospace;white-space:nowrap;overflow:hidden;width:147px;color:#888;background:white}@media(max-width:350px){p{width:288px;background:#f8f8f8}}@media(prefers-color-scheme:dark){p{background:black}}@media(width:360px){p{background:#f8f8f8}}</style><body><p>1234567890</p></body></html>'
     : text.includes('弱对比度试算') ? '<!doctype html><html lang="zh"><title>取号</title><style>p{font:24.25px/1.5 monospace;white-space:nowrap;overflow:hidden;width:147px;color:#888;background:white}</style><body><p>1234567890</p></body></html>'
     : text.includes('取货码阅读样例') ? '<!doctype html><html lang="zh"><title>取货</title><style>body{margin:16px;background:white;color:black}p{font:14px/1.5 monospace;white-space:nowrap;overflow:hidden}@media(max-width:350px){p{width:180px}}@media(width:360px){p{width:108px}}@media(prefers-color-scheme:dark){body{background:black;color:white}}</style><body><h1>取货码</h1><p data-design-typography="body">1234567890</p></body></html>'
     : text.includes('主题标记测试') ? '<!doctype html><html lang="zh" class="light"><title>自提</title><style>p{color:#727272;font:16px/24px sans-serif}'+(text.includes('缺图测试')?'.dark body{background:#121212 url(missing-night.png)}':'')+'</style><body><p>请在 18 点前取货</p></body></html>'
@@ -3480,6 +3481,28 @@ test('跨尺寸修正预览在黑底识别主画面推荐色的风险，试用�
   })
 })
 
+// 保持记录时间不变，只替换已返回的截图，后续汇总仍须作废。
+async function assertChangedImageStopsAdvice(body:object,size:string,file:string) {
+  const original=readFileSync(file)
+  const changed=await send('previewAll',body)
+  const stream=changed.body!.pipeThrough(new TextDecoderStream()).getReader()
+  let received='',replaced=false
+  try {
+    for (;;) {
+      const {done,value}=await stream.read()
+      if (done) break
+      received+=value
+      if (!replaced && received.includes('"size":'+JSON.stringify(size)) && !received.includes('"done":true')) {
+        writeFileSync(file,'已替换')
+        replaced=true
+      }
+    }
+    assert.ok(replaced)
+    assert.match(received,/截图已变化/)
+    assert.doesNotMatch(received,/"done":true|"alternatives"/)
+  } finally {writeFileSync(file,original)}
+}
+
 test('全尺寸预览逐张返回结果，排除只适合两张图的候选，缺图或没有共同合格色时不推荐', {timeout:90000},async()=>{
   const design='---\nname: Pickup\ncolors:\n  paper: "#FFFFFF"\n  night: "#000000"\n  dim: "#040404"\n  gray: "#737373"\n  medium: "#757575"\n  muted: "#767676"\n---\n# Pickup'
   const {id}=await post('create',{...brief,title:'全尺寸取货',size:'820x1180',design})
@@ -3488,7 +3511,7 @@ test('全尺寸预览逐张返回结果，排除只适合两张图的候选，�
   const index=rows.findIndex(x=>x.label==='文字颜色'), picks=[{index,value:'#737373'}]
   const sizes=['320x740-dark','390x844-dark']
   await post('fit',{id,run,sizes:['320x740','390x844'],dark:true})
-  const body={id,run,picks,sizes}
+  const body={id,run,picks,sizes,capture:true}
   const pair=await post('previewDesign',{id,run,picks,size:sizes[0]})
   assert.deepEqual(pair.alternatives,[{index,value:'#757575'}])
   const all=async()=>{
@@ -3500,6 +3523,16 @@ test('全尺寸预览逐张返回结果，排除只适合两张图的候选，�
   }
   const results=await all()
   assert.deepEqual(results.slice(0,-1).map(x=>x.size),['',...sizes])
+  const captures=results.at(-1).captures
+  assert.deepEqual(captures.sizes,['',...sizes])
+  const replay=await post('previewDesign',{id,run,picks,size:sizes[0],snapshot:captures.token})
+  assert.equal(replay.fromBatch,true)
+  assert.equal(replay.png,pair.png)
+  assert.equal(replay.before,pair.before)
+  assert.deepEqual(replay.boxes,pair.boxes)
+  assert.deepEqual(replay.warnings,results[1].warnings)
+  assert.deepEqual(replay.alternatives,[])
+  assert.equal((await send('previewDesign',{id,run,picks,size:'321x740',snapshot:captures.token})).status,400)
   assert.match(results[2].warnings.join(''),/4\.32/)
   assert.deepEqual(results.at(-1).alternatives,[{index,value:'#767676'}])
   assert.equal(results.at(-1).themed,undefined)
@@ -3518,6 +3551,7 @@ test('全尺寸预览逐张返回结果，排除只适合两张图的候选，�
   writeFileSync(file,'旧图')
   const partial=await all()
   assert.match(partial[1].error,/截图不同/)
+  assert.equal(partial.at(-1).captures,undefined)
   assert.ok(partial[2].warnings.length)
   assert.equal(partial.at(-1).complete,false)
   assert.deepEqual(partial.at(-1).alternatives,[])
@@ -3541,6 +3575,8 @@ test('全尺寸预览逐张返回结果，排除只适合两张图的候选，�
     assert.match(rest,/检查记录已变化/)
     assert.doesNotMatch(rest,/"done":true/)
   } finally { writeFileSync(record,json) }
+  await assertChangedImageStopsAdvice(body,sizes[0],file)
+  await assertChangedImageStopsAdvice(body,'',join(runDir(id,run),'after.png'))
   const {withBrowser}=await import('../src/browser.ts')
   await withBrowser(async browser=>{
     const page=await browser.newPage({viewport:{width:320,height:800}})
@@ -3554,6 +3590,10 @@ test('全尺寸预览逐张返回结果，排除只适合两张图的候选，�
       await panel.getByRole('button',{name:/检查全部 3 个画面/}).click()
       const results=panel.locator('.preview-all')
       await results.getByText('已检查 3 个画面，2 个需留意').waitFor()
+      const only=results.getByRole('checkbox',{name:'只看需留意的结果'})
+      assert.equal(await only.count(),1)
+      await only.press('Space')
+      assert.equal(await results.getByRole('listitem').count(),2)
       const proof=results.locator('.color-proof')
       await proof.locator('summary').press('Enter')
       assert.match(await proof.innerText(),/#757575.*390×844 深色/)
@@ -3563,6 +3603,8 @@ test('全尺寸预览逐张返回结果，排除只适合两张图的候选，�
       assert.ok(await panel.evaluate(p=>p.scrollWidth<=p.clientWidth+1))
       await table.getByRole('button',{name:/查看当前预览.*390×844 深色/}).press('Enter')
       await panel.locator('.preview-head').getByText(/预计待核对 1 → 0/).waitFor()
+      assert.match(await panel.locator('.preview-head').innerText(),/本次检查截图/)
+      assert.equal(await panel.getByRole('button',{name:'重新测量'}).count(),1)
       assert.equal(await panel.getByRole('combobox',{name:'修正预览画面'}).inputValue(),sizes[1])
       assert.equal(await panel.getByRole('combobox',{name:'文字颜色的目标值'}).inputValue(),'#737373')
       await results.getByRole('button',{name:'查看 320×740 深色'}).click()
@@ -3571,12 +3613,24 @@ test('全尺寸预览逐张返回结果，排除只适合两张图的候选，�
       assert.ok(await panel.evaluate(p=>p.scrollWidth<=p.clientWidth+1))
       await results.getByRole('button',{name:/试用 #767676/}).press('Enter')
       await results.getByText('已检查 3 个画面，未发现预览风险').waitFor()
+      assert.equal(await only.count(),0)
+      assert.equal(await results.getByRole('listitem').count(),3)
       assert.equal(await proof.count(),0)
       assert.match(await results.innerText(),/4\.51:1/)
       const menu=panel.getByRole('combobox',{name:'文字颜色的目标值'})
       assert.equal(await menu.inputValue(),'#767676')
       await menu.selectOption('#737373')
       assert.equal(await results.getByText(/未发现预览风险/).count(),0)
+      // 重放刚才的缺图响应，筛选不能漏掉无法复核的记录，也不能沿用旧建议。
+      await page.route('**/api/previewAll',route=>route.fulfill({body:partial.map(x=>JSON.stringify(x)+'\n').join('')}))
+      await results.getByRole('button',{name:/检查全部/}).click()
+      await results.getByText(/1 个画面无法复核/).waitFor()
+      assert.equal(await only.isChecked(),false)
+      await only.check()
+      assert.equal(await results.getByRole('listitem').count(),2)
+      assert.equal(await results.getByRole('button',{name:'查看 320×740 深色'}).isDisabled(),true)
+      assert.equal(await results.getByRole('button',{name:'查看 390×844 深色'}).isEnabled(),true)
+      assert.equal(await results.getByRole('button',{name:/试用/}).count(),0)
       assert.equal((await state(id)).selected.runs.length,1)
     } finally {await page.close()}
   })
@@ -3767,9 +3821,31 @@ test('页面主题覆盖窄屏与历史阅读，只有另一主题的大字裁�
   assert.equal((await send('previewAll',{...body,sizes:sizes.slice(0,-1)})).status,400)
   for(const size of ['theme/','theme/theme','theme/../390x844','theme/321x740','theme/'+old+'0'])
     assert.equal((await send('previewDesign',{...body,size})).status,400)
-  const big=await post('previewDesign',{...body,size:'theme/'+old,mode:'large'})
+  const big=await post('previewDesign',{...body,size:'theme/'+old,mode:'large',snapshot:true})
+  assert.equal(typeof big.snapshot,'string')
+  const reuse={...body,size:'theme/'+old,snapshot:big.snapshot}
+  assert.equal((await send('previewDesign',{...reuse,mode:'invalid'})).status,400)
+  assert.equal((await send('previewDesign',{...reuse,mode:null})).status,400)
+  assert.equal((await send('previewDesign',{...reuse,mode:'normal',size:old})).status,400)
+  assert.equal((await send('previewDesign',{...reuse,mode:'spacing',picks:[]})).status,400)
+  const cached=await post('previewDesign',{...reuse,mode:'spacing'})
+  assert.equal(cached.reused,true)
+  assert.equal(cached.snapshot,big.snapshot)
+  const dir=runDir(id,run)
+  for (const path of ['after.png','candidate.html',...['normal','large','spacing'].map(mode=>'reading/history/'+history[0].key+'/'+mode+'.png')]) {
+    const file=join(dir,path), data=readFileSync(file)
+    try {
+      writeFileSync(file,'stale')
+      const failed=await send('previewDesign',{...reuse,mode:'spacing'})
+      assert.equal(failed.status,400,path)
+      assert.doesNotMatch(await failed.text(),/base64|\.png|1234567890|selector/)
+    } finally {writeFileSync(file,data)}
+  }
   const normal=await post('previewDesign',{...body,size:'theme/'+old,mode:'normal'})
   const spaced=await post('previewDesign',{...body,size:'theme/'+old,mode:'spacing'})
+  assert.equal(spaced.snapshot,undefined)
+  for(const field of ['png','before','boxes','pageDark','riskModes','warnings','review','previous'])
+    assert.deepEqual(cached[field],spaced[field],field)
   assert.equal(big.pageDark,true)
   assert.notEqual(big.png,normal.png)
   assert.notEqual(big.png,spaced.png)
@@ -3786,16 +3862,53 @@ test('页面主题覆盖窄屏与历史阅读，只有另一主题的大字裁�
       await panel.getByRole('button',{name:/检查全部 8 组/}).click()
       const summary=panel.locator('.preview-all')
       await summary.getByText('已检查 8 组，1 组需留意').waitFor()
+      const only=summary.getByRole('checkbox',{name:'只看需留意的结果'})
+      assert.equal(await summary.getByRole('listitem').count(),8)
+      await only.press('Space')
+      assert.equal(await summary.getByRole('listitem').count(),1)
+      assert.match(await summary.getByRole('status').innerText(),/显示 1 组/)
       await summary.getByRole('button',{name:/查看.*阅读 320×740.*模拟/}).press('Enter')
       const image=panel.getByAltText('修正预览截图')
       await image.waitFor()
       assert.equal(await panel.getByRole('combobox',{name:'修正预览画面'}).inputValue(),'theme/'+old)
       const modes=panel.getByRole('combobox',{name:'修正预览阅读模式'})
       assert.equal(await modes.inputValue(),'large')
+      assert.match(await panel.locator('.preview-head').innerText(),/模拟页面深色 · 字号 200% · 本次检查截图/)
+      assert.match(await panel.getByRole('combobox',{name:'修正预览画面'}).locator('option:checked').innerText(),/模拟页面深色/)
       assert.equal(await image.getAttribute('src'),'data:image/png;base64,'+big.png)
       await modes.selectOption('spacing')
       await image.waitFor()
+      assert.match(await panel.locator('.preview-head').innerText(),/本次检查截图/)
       assert.equal(await image.getAttribute('src'),'data:image/png;base64,'+spaced.png)
+      assert.equal(await only.isChecked(),true)
+      assert.match(await panel.locator('.preview-head').innerText(),/模拟页面深色 · 加大间距/)
+      const jump=panel.getByRole('button',{name:'查看字号 200%'})
+      await jump.press('Enter')
+      await image.waitFor()
+      assert.equal(await modes.inputValue(),'large')
+      assert.equal(await image.getAttribute('src'),'data:image/png;base64,'+big.png)
+      assert.equal(await jump.count(),0)
+      assert.match(await panel.locator('.preview-head').innerText(),/本次检查截图/)
+      await only.press('Space')
+      assert.equal(await summary.getByRole('listitem').count(),8)
+      await panel.getByRole('button',{name:'重新测量'}).press('Enter')
+      await image.waitFor()
+      assert.doesNotMatch(await panel.locator('.preview-head').innerText(),/同次测量|本次检查截图/)
+      assert.equal(await image.getAttribute('src'),'data:image/png;base64,'+big.png)
+      assert.equal(await summary.getByRole('listitem').count(),0)
+      const file=join(dir,'reading','history',history[0].key,'spacing.png')
+      const saved=readFileSync(file)
+      try {
+        writeFileSync(file,'过期')
+        await modes.selectOption('normal')
+        await panel.getByText(/无法预览，.*已变化/).waitFor()
+        assert.equal(await image.count(),0)
+        assert.equal(await panel.getByRole('button',{name:'整屏对照'}).count(),0)
+      } finally {writeFileSync(file,saved)}
+      await panel.getByRole('button',{name:'重新测量'}).press('Enter')
+      await image.waitFor()
+      assert.equal(await image.getAttribute('src'),'data:image/png;base64,'+normal.png)
+      assert.equal(await modes.inputValue(),'normal')
       assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
     } finally {await page.close()}
   })
@@ -3894,6 +4007,7 @@ test('阅读修正预览复现历史大字裁切，切换间距并与另存结�
       assert.ok(await panel.evaluate(p=>p.scrollWidth<=p.clientWidth+1))
     } finally {await page.close()}
   })
+  await assertChangedImageStopsAdvice({...repair,sizes},sizes[0],join(runDir(id,run),'reading','large.png'))
   const file=join(dir,'spacing.png'), png=readFileSync(file)
   try {
     writeFileSync(file,'过期')
@@ -3946,6 +4060,7 @@ test('阅读修正预览能同时区分已有的大字裁切加重和间距新�
   const preview=await post('previewDesign',{id,run,picks:[{index,value:'16px'}],size:'reading/360x800-light-p1/'+reading.checkedAt,mode:'spacing'})
   assert.match(preview.warnings.join(''),/字号 200% · 文字裁切有所加重/)
   assert.match(preview.warnings.join(''),/加大间距 · 新增文字裁切/)
+  assert.deepEqual(preview.riskModes,['large','spacing'])
   assert.equal(preview.before,readFileSync(join(runDir(id,run),'reading','spacing.png'),'base64'))
 })
 
@@ -4221,7 +4336,7 @@ test('加选文字颜色须主动同意，键盘撤销恢复勾选和手选色�
   })
 })
 
-test('试色联动只调整勾选项，按新字号汇总背景，跨主题无共同色时不推荐',{timeout:70000},async()=>{
+test('试色联动按新字号汇总背景，跨主题无通用色时分别试用，同一主题冲突时撤回',{timeout:120000},async()=>{
   const {id,run,picks,changes,ink}=await inkLayoutTrial()
   const count=calls().length
   const fontOnly=await numberTrial({id,run,picks:picks.slice(0,1),sizes:[]})
@@ -4238,16 +4353,110 @@ test('试色联动只调整勾选项，按新字号汇总背景，跨主题无�
   assert.deepEqual(all.at(-1).alternatives,[])
   assert.deepEqual(all.at(-1).mixed,{tried:1,changes,evidence:[{index:ink,minimum:4.5,before:'3.38:1',after:'4.52:1'}]})
   await post('fit',{id,run,sizes:['390x844'],dark:true})
-  const conflict=await numberTrial({id,run,picks,sizes:[key,'390x844-dark']})
+  const sizes=[key,'390x844-dark']
+  const combo=[changes[0],{...changes[1],themes:{light:'#727272',dark:'#878787'}}]
+  const split=(await numberTrial({id,run,picks,sizes})).at(-1)
+  assert.equal(split.complete,true)
+  assert.deepEqual(split.mixed?.changes,combo)
+  assert.deepEqual(split.mixed.evidence,[
+    {index:ink,minimum:4.5,dark:false,before:'3.38:1',after:'4.52:1'},
+    {index:ink,minimum:4.5,dark:true,before:'5.84:1',after:'5.84:1'}
+  ])
+  assert.equal(split.themed,undefined)
+  assert.deepEqual(split.alternatives,[])
+  const add=(await numberTrial({id,run,picks:[changes[0]],sizes})).at(-1)
+  assert.deepEqual(add.extension?.added,[ink])
+  assert.deepEqual(add.extension.changes,[combo[1]])
+  assert.deepEqual(add.extension.evidence,[
+    {index:ink,minimum:4.5,dark:false,before:'3.33:1',after:'4.52:1'},
+    {index:ink,minimum:4.5,dark:true,before:'5.92:1',after:'5.84:1'}
+  ])
+  // 再加一张同属深色模式的浅灰底窄屏，不能让两张深色画面各用一档。
+  await post('fit',{id,run,sizes:['360x800'],dark:true})
+  sizes.push('360x800-dark')
+  const conflict=await numberTrial({id,run,picks,sizes})
   assert.equal(conflict.at(-1).complete,true)
   assert.equal(conflict.at(-1).mixed,undefined)
   assert.equal(conflict.at(-1).contrastBlocked,true)
   assert.deepEqual(conflict.at(-1).dimensions,{tried:1,choices:[]})
-  const blocked=await numberTrial({id,run,picks:[changes[0]],sizes:[key,'390x844-dark']})
+  const blocked=await numberTrial({id,run,picks:[changes[0]],sizes})
   assert.equal(blocked.at(-1).complete,true)
   assert.equal(blocked.at(-1).extension,undefined)
   assert.equal(blocked.at(-1).relatedBlocked,true)
   assert.equal(calls().length,count)
+})
+
+test('页面深色取号时先征得加选同意，撤销恢复手选色，联合试用后另存的主题和字号都正确',{timeout:100000},async()=>{
+  const {id,run}=await inkLayoutTrial('取号页面主题')
+  const count=calls().length
+  assert.deepEqual(loadRun(id,run).designAudit!.pageTheme,{source:'data-theme',dark:true})
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:850},colorScheme:'light'})
+    page.setDefaultTimeout(30000)
+    try {
+      await page.goto(s.url)
+      await page.locator('#records [data-id="'+id+'"]').click()
+      const panel=page.locator('#findings .design-audit').first()
+      await panel.locator(':scope > summary').click()
+      const ink=panel.getByRole('checkbox',{name:/修正文字颜色/})
+      const color=panel.getByRole('combobox',{name:'文字颜色的目标值'})
+      const font=panel.getByRole('combobox',{name:'字号的目标值'})
+      await ink.check()
+      await color.selectOption('#767676')
+      await ink.uncheck()
+      await panel.getByRole('checkbox',{name:/修正字号/}).check()
+      const batch=panel.locator('.preview-all')
+      const check=batch.getByRole('button',{name:/检查全部 2 个画面/})
+      await check.press('Enter')
+      const add=batch.getByRole('button',{name:/加选并试用.*字号 25px → 22px.*文字颜色 #888888 → 浅色 #727272.*深色 #878787/})
+      await add.waitFor()
+      const message=await batch.innerText()
+      assert.match(message,/尚未勾选.*同时修改整组 1 处/)
+      assert.match(message,/跟随页面主题/)
+      const ratios=batch.locator('.theme-ratio')
+      assert.match(await ratios.filter({hasText:'浅色用'}).textContent() ?? '',/浅色用 #727272.*3\.33:1 → 4\.52:1/)
+      assert.match(await ratios.filter({hasText:'深色用'}).textContent() ?? '',/深色用 #878787.*5\.92:1 → 5\.84:1/)
+      assert.equal(await ink.isChecked(),false)
+      assert.equal(await font.inputValue(),'25px')
+      assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      await add.press('Enter')
+      const clear=batch.getByText('已检查 2 个画面，未发现预览风险')
+      await clear.waitFor()
+      assert.equal(await ink.isChecked(),true)
+      assert.equal(await color.inputValue(),'themes')
+      assert.equal(await font.inputValue(),'22px')
+      await panel.getByRole('button',{name:'撤销试用'}).press('Enter')
+      assert.equal(await ink.isChecked(),false)
+      assert.equal(await font.inputValue(),'25px')
+      await ink.check()
+      assert.equal(await color.inputValue(),'#767676')
+      await color.selectOption('#878787')
+      await check.press('Enter')
+      await batch.getByRole('button',{name:/一起试用.*字号 25px → 22px.*文字颜色 #878787 → 浅色 #727272.*深色 #878787/}).press('Enter')
+      await clear.waitFor()
+      assert.equal((await state(id)).selected.runs.length,1)
+      const preview=panel.getByAltText('修正预览截图')
+      await preview.waitFor()
+      const main=await preview.getAttribute('src')
+      await batch.getByRole('button',{name:'查看 模拟页面浅色'}).click()
+      await preview.waitFor()
+      assert.match(await panel.locator('.preview-head').innerText(),/4\.52:1/)
+      await panel.getByRole('button',{name:'修正并复查'}).click()
+      await panel.locator('.fix-result').waitFor()
+      const fixed=(await state(id)).selected.runs.find((r:any)=>r.parent===run)
+      const dir=runDir(id,fixed.id)
+      assert.equal(main,'data:image/png;base64,'+readFileSync(join(dir,'after.png'),'base64'))
+      await page.setContent(readFileSync(join(dir,'candidate.html'),'utf8'))
+      assert.equal(await page.locator('html').getAttribute('data-theme'),'dark')
+      for (const theme of ['light','dark']) {
+        await page.evaluate(value=>document.documentElement.setAttribute('data-theme',value),theme)
+        assert.deepEqual(await page.locator('p').evaluate(p=>[getComputedStyle(p).fontSize,getComputedStyle(p).color,p.scrollWidth<=p.clientWidth]),
+          ['22px',theme==='dark'?'rgb(135, 135, 135)':'rgb(114, 114, 114)',true])
+      }
+      assert.equal(calls().length,count)
+    } finally {await page.close()}
+  })
 })
 
 test('试色联动先试排版，只有同时换字号、内边距和文字色才能通过时一起返回',async()=>{
