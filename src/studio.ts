@@ -2,6 +2,7 @@
 import { variantBasis, variantPlan } from './variants.ts'
 import { projectStyles } from './consistency.ts'
 import { optionExamples } from './select-options.ts'
+import { displayRunChange, themeChange } from './theme-proof.ts'
 import { positions } from './positions.ts'
 import { execFile, spawn } from 'node:child_process'
 import { chmodSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
@@ -23,7 +24,7 @@ import { plannedReadings, readingLabel, recheckPlan, recheckResult, revisionChoi
 import { loadReading, readingDir, readingEvidence, readingHistory, readingImage, readingKey, type ReadingReport } from './reading.ts'
 import { combinationPlan, selectedReadings, sourceKey } from './combination.ts'
 import { PreviewSnapshots } from './preview-snapshots.ts'
-import { fillVariantChecks, fit, fitFix, restoreStyles, planFit, reading, readingBatch, previewAll, previewDesign, repairDesign, merge as mergeStyles } from './pipeline.ts'
+import { compareCombinationInk, fillVariantChecks, fit, fitFix, restoreStyles, planFit, reading, readingBatch, previewAll, previewDesign, repairDesign, merge as mergeStyles } from './pipeline.ts'
 import { loadCase, runDir, storedPath, saveRun, sha256, type Run } from './store.ts'
 
 const index = (i: unknown, length: number) => {
@@ -318,7 +319,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
               const pos = runs.findIndex(y => y.id === source.run)
               return { name: pos < 0 ? '早期方案' : runName(pos), count: source.indexes.length }
             }),
-            from: r.combination ? -1 : runs.findIndex((y) => y.id === origin(all, r)), status: r.status, ...inspections(r), fit: r.fit, fitNote: r.fitNote, findings: r.findings.map((f) => ({ ...f, message: message(f.message, p.agent) })), changes: r.changes.map(({ label, region, property, from, value, reason }) => ({ label, region, property, from, value, reason })) })),
+            from: r.combination ? -1 : runs.findIndex((y) => y.id === origin(all, r)), status: r.status, ...inspections(r), fit: r.fit, fitNote: r.fitNote, findings: r.findings.map((f) => ({ ...f, message: message(f.message, p.agent) })), changes: r.changes.map((c,i) => ({ region:c.region, ...displayRunChange(r,i) })) })),
         }
       }),
       applied: p.applied ? {
@@ -397,6 +398,26 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     combination(b) {
       return combination(at(b.page), b.picks).preview
     },
+    async compareInk(b) {
+      if (busy) throw new Error('正在处理，请稍等')
+      const source=()=>combination(at(b.page),b.picks)
+      const {trial,readings}=source()
+      if (!trial) throw new Error('请只保留一对文字色冲突后再比较')
+      if (!site && !p.url) {site=await openSite();pointTo(p,site.url)}
+      return new JsonStream(async(send,disconnected)=>{
+        const stopped=()=>closing || !!busy || disconnected()
+        try {
+          const result=await compareCombinationInk(at(b.page).case,trial,[...readings.values()],checkedSize,send,stopped)
+          source() // 再次核对选择和检查记录，过期的结果不能推荐。
+          send(result)
+        } catch(e) {
+          if (stopped()) return
+          const reason=(e as Error).message
+          send({error:reason.startsWith('原页面已变化') || reason.startsWith('方案或检查记录已变化') ? reason :
+            '无法稳定复核全部画面，请核对页面、检查记录和主题开关。'})
+        }
+      })
+    },
     async previewAll(b) {
       if (busy) throw new Error('正在处理，请稍等')
       const source=()=>{
@@ -435,7 +456,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       const x = at(b.page)
       const selected = () => {
         const { picks, preview, readings } = combination(x, b.picks)
-        if (preview.conflict) throw new Error('同一处选了不同的值，请先解决冲突')
+        if (preview.conflict) throw new Error((preview.conflict.reason ?? '同一处选了不同的值')+'，请先解决冲突')
         savedSizes(preview.sizes)
         return { picks, plan: {sizes:preview.sizes, targets:[], ...selectedReadings(readings,b)} }
       }
@@ -599,12 +620,12 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       const q = url.searchParams, kind = q.get('kind')
       if (url.pathname === '/api/state') { json(res, 200, await view()); return true }
       if (url.pathname === '/api/patch') { json(res, 200, { text: await patchText(p) }); return true }
-      if (url.pathname === '/api/positions') {
+      if (url.pathname === '/api/positions' || url.pathname === '/api/themeChange') {
         const x = at(q.get('page')), r = visibleRuns(pageRuns(x),x.approved).find(y => y.case === x.case && y.id === q.get('run'))
         if (!r) throw new Error('找不到这个方案，请重新选择')
         const size = q.get('size')
         if (size !== null && (!checkedSize(size) || !r.fit?.some(s => s.size === size && s.shot))) throw new Error('没有这个尺寸的截图')
-        json(res, 200, positions(r, q.get('change'), size))
+        json(res, 200, url.pathname === '/api/themeChange' ? themeChange(r,q) : positions(r, q.get('change'), size))
         return true
       }
       if (url.pathname === '/api/elements') { json(res, 200, elements(getRun(at(q.get('page')), q.get('run')))); return true }

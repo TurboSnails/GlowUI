@@ -258,11 +258,29 @@ export function check(base: Measurement, next: Measurement, opt: CheckOptions = 
   return out
 }
 
+// 当前画面是否显示了这档目标值，与这一档相对原版是否有变化是两个问题。
+export function matchesTheme(m:Measurement,node:Node,c:ResolvedChange,dark:boolean) {
+  const pair=c.themes
+  if (!pair || c.property!=='color') return false
+  if (pair.source) {
+    if (m.pageTheme?.source!==pair.source) return false
+    dark=m.pageTheme.dark
+  }
+  const target=dark?pair.dark:pair.light
+  if (!/^#[\da-f]{6}$/i.test(target)) return false
+  return node.style.color==='rgb('+colorMath().rgb(target).join(', ')+')'
+}
+
 /** 区分真正生效的改动。没生效说明被页面样式盖住，或元素在这次加载里不存在；这些不该出现在交付清单里。 */
-export function splitEffective(next: Measurement, changes: ResolvedChange[]): { live: ResolvedChange[]; dead: ResolvedChange[] } {
+export function splitEffective(next: Measurement, changes: ResolvedChange[], theme?:{dark:boolean;changedColors?:ReadonlySet<string>}): { live: ResolvedChange[]; dead: ResolvedChange[] } {
   const by = new Map(next.nodes.map((n) => [n.selector, n])), live: ResolvedChange[] = [], dead: ResolvedChange[] = []
   for (const c of changes) {
-    const works = (s: string) => { const n = by.get(s); return n !== undefined && currentValue(n.style, c.property) !== c.from }
+    const works = (s: string) => {
+      const n=by.get(s)
+      if (!n) return false
+      if (!c.themes || !theme) return currentValue(n.style,c.property)!==c.from
+      return matchesTheme(next,n,c,theme.dark) && (!theme.changedColors || theme.changedColors.has(s))
+    }
     const on = c.selectors.filter(works)
     if (on.length) live.push(on.length === c.selectors.length ? c : { ...c, selectors: on })
     if (on.length < c.selectors.length) dead.push({ ...c, selectors: c.selectors.filter((s) => !works(s)) })

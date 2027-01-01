@@ -6,6 +6,7 @@ import { auditDesign, type DesignAudit } from './design-audit.ts'
 import { designPatch, designPicks, inkTrial, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick } from './design-repair.ts'
 import type { VariantGap } from './variants.ts'
 import { saveStyles } from './consistency.ts'
+import { provenSelectors, saveThemeProof, themeName, type ThemeProof } from './theme-proof.ts'
 import { changeBoxes } from './positions.ts'
 import { compareKeyboard, walkKeyboard } from './keyboard.ts'
 import { motionFindings, type MotionSample } from './motion.ts'
@@ -20,14 +21,16 @@ import { collectImageNames, imageNameFindings, noteVariableImages } from './imag
 import { brokenControlErrors, collectControls, noteVariableControls, semanticFindings, type Control } from './controls.ts'
 import { issueIndex, lastBatch, reviewOriginal } from './fit-comparison.ts'
 import { coveredBy, hideOn, holdClock, openStatic, markRestless, openUrl, runClock, withBrowser, navLinks } from './browser.ts'
-import { check, condense, cutOff, DEFAULT_CHECK, designOverlaps, findingText, guard, offDirection, onScreen, issueLocation, overflowFinding, splitEffective, trimmable, unexplained, type Finding, misfit, mismatches, offRight } from './check.ts'
+import { check, condense, cutOff, DEFAULT_CHECK, designOverlaps, findingText, guard, offDirection, onScreen, issueLocation, overflowFinding, matchesTheme, splitEffective, trimmable, unexplained, type Finding, misfit, mismatches, offRight } from './check.ts'
 import { designPrompt, parseHtml, rebuildPrompt, tunePrompt, type Mode } from './generate.ts'
 import { viaOpenUI } from './openui.ts'
 import { linkFindings, noteVariableLinks } from './link-comparison.ts'
 import { fieldFindings } from './form-comparison.ts'
 import { noteVariableSubmissions } from './form-submission.ts'
 import { markScroller, measure, measurePage, screens, scrollPage, type ComparedPage, type Measurement, type ReadingMeasurement } from './measure.ts'
-import { DIRECTIONS, groupNodes, mergeChanges, parseChanges, parseUnmet, resolveChanges, toCss, currentValue, type Direction, type ResolvedChange } from './patch.ts'
+import { compareInks, type InkTrial } from './combination-contrast.ts'
+import { combinationConflict } from './combination.ts'
+import { changeTarget, DIRECTIONS, groupNodes, mergeChanges, parseChanges, parseUnmet, resolveChanges, toCss, currentValue, type Direction, type ResolvedChange } from './patch.ts'
 import { readingPreviewRisks, watchedColors, type Recheck } from './recheck.ts'
 import { readingContrast } from './reading-contrast.ts'
 import { adjustText, loadReading, readingHistory, readingEvidence, readingKey, readingDir, readingFiles, readingFindings, readingModes, readingSchemes, saveReading, type ReadingReport } from './reading.ts'
@@ -39,7 +42,7 @@ export function agentVersion(a: AgentId): string {
 }
 
 type Comparison = 'project'|'rewrite'
-type Shot = ComparedPage & { dark:boolean; pointer: PointerBlock[]; controls?: Control[]; png: Buffer; blocked: string[]; lockedSelectors: string[]; audit: AuditItem[]; focus: Finding[]; doubts: Finding[]; plain: Measurement | null; /** 最后停在哪个地址，可能被页面自己跳转过。 */ at: string }
+type Shot = ComparedPage & { proofs?:ThemeProof[]; dark:boolean; pointer: PointerBlock[]; controls?: Control[]; png: Buffer; blocked: string[]; lockedSelectors: string[]; audit: AuditItem[]; focus: Finding[]; doubts: Finding[]; plain: Measurement | null; /** 最后停在哪个地址，可能被页面自己跳转过。 */ at: string }
 
 /** 页面自己在变，差异无法归因给补丁。 */
 class Unstable extends Error {
@@ -261,6 +264,13 @@ function finish(run: Run, base: Shot, next: Shot, findings: Finding[], design?: 
   writeJson(join(dir, 'elements.json'), m.nodes.filter((n) => onScreen(m, n)).map(({ selector, text, tag, rect: r }) =>
     ({ selector, text, tag, x: r.x * sx, y: (r.y - m.top) * sy, w: r.w * sx, h: r.h * sy })))
   if (run.changes.length) {
+    for (const proof of next.proofs ?? []) {
+      const saved=saveThemeProof(run,proof)
+      if (!saved) continue
+      const label=themeName(proof)
+      findings.push({rule:'theme-only',level:'warn',message:`${saved.indexes.length} 条文字色改动在主画面保持原色，已在${label}实测变化。`})
+      for (const f of proof.findings) findings.push({rule:f.rule,level:f.level,message:label+'：'+findingText(f)})
+    }
     writeJson(join(dir, 'positions.json'), changeBoxes(run, base.m, next.m))
     if (/^https?:/.test(next.at)) saveStyles(run,next.m,next.png,next.dark)
   }
@@ -270,9 +280,9 @@ function finish(run: Run, base: Shot, next: Shot, findings: Finding[], design?: 
   run.blockedRequests = next.blocked
   run.findings = findings = condense(findings)
   if (next.blocked.length > base.blocked.length) run.findings.push({ rule: 'external-request', level: 'fail', message: `候选请求了外部资源：${next.blocked.slice(0, 3).join('、')}` })
-  if (d?.identical) run.findings.push({ rule: 'no-change', level: 'fail', message: '候选与原版像素完全相同' })
+  if (d?.identical && !run.themeProof?.length) run.findings.push({ rule: 'no-change', level: 'fail', message: '候选与原版像素完全相同' })
   // 实测 42 个可评审方案：肉眼看不出的两个是 0.009 和 0.055，其余最低 0.124。
-  else if (d && run.kind !== 'rebuild' && d.mean < 0.1) run.findings.push({ rule: 'subtle', level: 'warn', message: '改动很小，肉眼几乎看不出。想要更明显可用 --notes 说明' })
+  else if (d && !d.identical && run.kind !== 'rebuild' && d.mean < 0.1) run.findings.push({ rule: 'subtle', level: 'warn', message: '改动很小，肉眼几乎看不出。想要更明显可用 --notes 说明' })
   run.status = run.findings.some((f) => f.level === 'fail') ? 'rejected' : 'candidate'
   return run
 }
@@ -308,11 +318,27 @@ async function trim(b: Browser, c: Case, base: Shot, run: Run, locked: Set<strin
   return [{ rule: 'trimmed', level: 'warn', message: `为避免位移、遮挡或对比度不足，自动撤回了 ${removed.length} 条改动：${removed.map((x) => `${x.label} 的 ${x.property}`).join('、')}` }]
 }
 
+// 组合来源可能在另一档配色下保存，原值以本次实测为准。
+function changedInMain(base:Shot,next:Shot) {
+  const original=new Map(base.m.nodes.map(n=>[n.selector,n.style.color]))
+  return new Set(next.m.nodes.filter(n=>original.has(n.selector) && original.get(n.selector)!==n.style.color).map(n=>n.selector))
+}
+
+function activeChanges(base:Shot,next:Shot,changes:ResolvedChange[]) {
+  if (!changes.some(x=>x.themes)) return splitEffective(next.m,changes)
+  const changedColors=changedInMain(base,next)
+  for (const proof of next.proofs ?? []) for (const s of proof.selectors) changedColors.add(s)
+  return splitEffective(next.m,changes,{dark:next.dark,changedColors})
+}
+
+async function pruneChecked(b:Browser,c:Case,base:Shot,run:Run,next:Shot) {
+  await confirmThemeChanges(b,c,base,next,run.changes)
+  return prune(run,base,next)
+}
+
 /** 剔除没生效的改动并留下记录；一条都没生效才算失败。 */
-function prune(run: Run, next: Shot): Finding[] {
-  const { live, dead } = splitEffective(next.m, run.changes)
-  const weak = new Set(next.plain ? splitEffective(next.plain, live).dead.map((d) => `${d.selectors[0]}|${d.property}`) : [])
-  for (const c of live) if (weak.has(`${c.selectors[0]}|${c.property}`)) c.strong = true
+function prune(run: Run, base:Shot, next: Shot): Finding[] {
+  const { live, dead } = activeChanges(base,next,run.changes)
   if (!dead.length) return []
   run.changes = live
   run.rejectedChanges = [...(run.rejectedChanges ?? []), ...dead.map((d) => ({ ref: d.ref, property: d.property, value: d.value, why: '没有生效' }))]
@@ -418,7 +444,7 @@ export async function tune(caseId: string, o: TuneOptions): Promise<Run> {
         let next = await render(b, c, { changes: run.changes, audit: true, ref: base })
         const trimmed = verify(c, base, next).some(trimmable) ? await trim(b, c, base, run, new Set((parent?.changes ?? []).map((x) => `${x.selectors[0]}|${x.property}`))) : []
         if (trimmed.length) next = await render(b, c, { changes: run.changes, audit: true, ref: base })
-        finish(run, base, next, [...trimmed, ...prune(run, next), ...verify(c, base, next), ...below], design)
+        finish(run, base, next, [...trimmed, ...await pruneChecked(b,c,base,run,next), ...verify(c, base, next), ...below], design)
       }
     } catch (e) { if (e instanceof Unstable) throw e; return failed(run, 'parse_failed', (e as Error).message) }
     saveRun(run)
@@ -503,6 +529,149 @@ async function simulateTheme(b:Browser,c:Case,main:Shot,html:string|undefined,ch
     return {m,png,dark:main.dark}
   } finally {await page.context().close()}
 }
+// 同一页面依次打上两份交付 CSS，每次移除后都核对原图。只在内存中保留当前尺寸的测量。
+export async function compareCombinationInk(caseId:string,trial:InkTrial,readings:{width:number;height:number;screen:number;dark:boolean}[],
+  checkedSize:(key:string)=>Size|undefined,send:(row:unknown)=>void,stopped:()=>boolean) {
+  const original=loadCase(caseId)
+  const frames=new Map<string,Case>()
+  const system=[trial.a.ink,trial.b.ink].some(c=>!c.themes?.source)
+  const add=(size:Size,screen:number,dark:boolean)=>{
+    const {width,height}=size
+    for (const mode of system?[dark,!dark]:[dark]) {
+      const key=[width,height,screen,mode].join('/')
+      frames.set(key,{...original,viewport:{width,height,scale:original.viewport.scale},screen,colorScheme:mode?'dark':'light'})
+    }
+  }
+  const dark=original.colorScheme==='dark'
+  for (const run of trial.selected) add(original.viewport,run.screen ?? original.screen ?? 1,dark)
+  for (const run of trial.selected) for (const f of run.fit ?? []) {
+    const size=checkedSize(f.size)
+    if (!size) throw new Error('检查尺寸已失效，请重新检查')
+    add(size,f.screen ?? run.screen ?? original.screen ?? 1,f.size.endsWith('-dark'))
+  }
+  for (const r of readings) add(r,r.screen,r.dark)
+  const ensure=()=>{if (stopped()) throw new Error('已停止')}
+  let complete=true,passA=true,passB=true,count=0
+  const needsPage=[trial.a.ink,trial.b.ink].some(c=>c.themes?.source)
+  await withBrowser(async browser=>{
+    let main:Measurement|undefined
+    for (const c of frames.values()) {
+      ensure()
+      const {width,height}=c.viewport, screen=c.screen!, dark=c.colorScheme==='dark'
+      const info={width,height,screen,dark}
+      send({testing:info})
+      const {page}=await open(browser,c)
+      try {
+        const read=async()=> (await measureAt(page,undefined,{reading:'preview'})).m
+        const shot=()=>page.screenshot({animations:'disabled'})
+        const start={m:await read(),png:await shot()}
+        main ??= start.m
+        if (width===original.viewport.width && height===original.viewport.height && dark===(original.colorScheme==='dark')) {
+          const hash=sha256(start.png)
+          if (trial.selected.some(r=>(r.screen ?? original.screen ?? 1)===screen && r.baselineSha && r.baselineSha!==hash))
+            throw new Error('原页面已变化，请在当前页面重新出稿后比较。')
+        }
+        const compare=async(base:ThemeFrame,verify?:(m:Measurement)=>void)=>{
+          const apply=async(changes:ResolvedChange[])=>{
+            ensure()
+            const style=await page.addStyleTag({content:toCss(changes)})
+            await calm(page)
+            const m=await read()
+            verify?.(m)
+            await style.evaluate(el=>(el as Element).remove())
+            await calm(page)
+            if (!base.png.equals(await shot())) throw new Error('还原后画面不同，请在页面稳定后重试。')
+            return m
+          }
+          const a=await apply(trial.a.changes),b=await apply(trial.b.changes)
+          verify?.(await read())
+          const row=compareInks(trial,base.m,a,b,dark,main!)
+          if (!row.a || !row.b) complete=false
+          else { passA &&= row.a.pass; passB &&= row.b.pass }
+          count++
+          send({...info,pageDark:base.m.pageTheme?.dark,...row})
+        }
+        await compare(start)
+        if (start.m.pageTheme) {
+          ensure()
+          const verify=await switchPageTheme(page,start,await read(),c.source.kind==='url')
+          const other={m:await read(),png:await shot()}
+          verify(other.m)
+          requireThemeChange(!start.png.equals(other.png))
+          await compare(other,verify)
+        } else if (needsPage) complete=false
+      } finally {await page.context().close()}
+    }
+  })
+  ensure()
+  if (!count) throw new Error('没有可比较的画面')
+  return {done:true,count,complete,passA:complete && passA,passB:complete && passB,
+    recommend:complete && passA!==passB ? (passA?'a':'b'):undefined}
+}
+
+// 主画面本来就是目标色时，只有另一主题实测发生变化的元素才能留在清单中。
+async function confirmThemeChanges(b:Browser,c:Case,base:Shot,next:Shot,changes:ResolvedChange[]) {
+  if (next.plain) {
+    const weak=splitEffective(next.plain,changes,{dark:next.dark}).dead
+    const missed=new Set(weak.flatMap(d=>d.selectors.map(s=>d.property+'|'+s)))
+    for (const x of changes) if (x.selectors.some(s=>missed.has(x.property+'|'+s))) x.strong=true
+  }
+  if (!changes.some(x=>x.themes)) return
+  const changed=changedInMain(base,next)
+  const nodes=new Map(next.m.nodes.map(n=>[n.selector,n]))
+  for (const mode of ['system','page'] as const) {
+    const items=changes.filter(x=>x.themes && !!x.themes.source===(mode==='page')).map(x=>({...x,selectors:x.selectors.filter(s=>{
+      const n=nodes.get(s)
+      return n && !changed.has(s) && matchesTheme(next.m,n,x,next.dark)
+    })})).filter(x=>x.selectors.length)
+    if (!items.length) continue
+    const target=mode==='page'?c:{...c,colorScheme:next.dark?'light' as const:'dark' as const}
+    const {page}=await open(b,target)
+    try {
+      const read=()=>measure(page)
+      const shot=()=>page.screenshot({animations:'disabled'})
+      const verify=mode==='page'?await switchPageTheme(page,base,await read(),c.source.kind==='url'):undefined
+      const before={m:await read(),png:await shot()}
+      verify?.(before.m)
+      const dark=mode==='page'?before.m.pageTheme!.dark:target.colorScheme==='dark'
+      const pending=new Set(items.flatMap(x=>x.selectors))
+      const rest=changes.flatMap(x=>{
+        if (!x.themes) return [x]
+        const selectors=x.selectors.filter(s=>!pending.has(s))
+        return selectors.length?[{...x,selectors}]:[]
+      })
+      const style=await page.addStyleTag({content:'/*glowui*/'})
+      const apply=async(list:ResolvedChange[])=>{
+        await style.evaluate((el,css)=>{el.textContent=css},toCss(list))
+        await calm(page)
+        const frame={m:await read(),png:await shot()}
+        verify?.(frame.m)
+        return frame
+      }
+      const without=rest.length?await apply(rest):before
+      let after=await apply(changes)
+      // 另一主题可能单独有更高优先级的规则。最终证据必须由实际交付的样式生成。
+      const weak=splitEffective(after.m,items,{dark}).dead
+      if (weak.length) {
+        const missed=new Set(weak.flatMap(x=>x.selectors))
+        for (const x of changes) if (x.themes && x.selectors.some(s=>missed.has(s))) x.strong=true
+        after=await apply(changes)
+      }
+      await style.evaluate(el=>(el as Element).remove())
+      await calm(page)
+      verify?.(await read())
+      if (!before.png.equals(await shot())) throw new Error('核对另一主题时页面发生变化，请重新检查')
+      const selectors=provenSelectors(next.m,before,without,after,items,dark)
+      if (selectors.size) {
+        next.proofs??=[]
+        const findings=check(before.m,after.m,{...DEFAULT_CHECK,...c.check})
+        if (base.lockedSelectors.length) findings.push(...guard(before.m,after.m,n=>base.lockedSelectors.includes(n.selector),'locked-changed'))
+        next.proofs.push({mode,dark,before,after,selectors,findings})
+      }
+    } finally {await page.context().close()}
+  }
+}
+
 function savedReadingTargets(parent:Run):PreviewSize[] {
   const latest=loadReading(parent.case,parent.id)
   if (!latest) return []
@@ -645,8 +814,10 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         : await render(b,c,{changes,reading:preview,audit:!preview,ref:base})
       if (stopped?.()) throw new Error('已停止')
       verifyDesignPatch(next.m,patch.changes)
-      if (!whole && !splitEffective(next.m,changes).live.length)
-        throw new Error('修正后与原页面一致，无需另存，请直接使用原页面')
+      if (!whole) {
+        if (!preview || !activeChanges(base,next,changes).live.length) await confirmThemeChanges(b,c,base,next,changes)
+        if (!activeChanges(base,next,changes).live.length) throw new Error('修正后与原页面一致，无需另存，请直接使用原页面')
+      }
       return {patch,changes,candidate,next}
     }
     type Attempt=Awaited<ReturnType<typeof apply>>
@@ -950,7 +1121,7 @@ export async function repairDesign(parent: Run, spec: string, input: unknown, st
   } else {
     run.changes = changes
     run.baselineSha = parent.baselineSha
-    finish(run,base,next,[...prune(run,next),...verify(c,base,next)],spec)
+    finish(run,base,next,[...prune(run,base,next),...verify(c,base,next)],spec)
   }
   saveRun(run)
   return run
@@ -966,6 +1137,13 @@ export async function merge(caseId: string, picks: { run: string; indexes?: numb
     if (!changes.length) throw new Error(`${p.run} 没有属性补丁，不能合并`)
     return p.indexes ? p.indexes.map((i) => { if (!changes[i]) throw new Error(`${p.run} 没有第 ${i} 条改动`); return changes[i]! }) : changes
   })
+  // 单页、盲评和命令行也不能把另一主题的选择静默覆盖。普通补丁沿用原有合并顺序。
+  const entries=groups.flatMap((group,run)=>group.map((change,index)=>({run,index,change})))
+  const conflict=combinationConflict(entries,!project)
+  if (conflict) {
+    const target=({run,index}:typeof conflict.a)=>changeTarget(groups[run]![index]!)
+    throw new Error((conflict.reason ?? '同一处选了不同的值')+'。请在 '+target(conflict.a)+' 和 '+target(conflict.b)+' 中保留一条。')
+  }
   const changes = mergeChanges(...groups)
   if (!changes.length) throw new Error('没有选中任何改动')
   const run = newRun(caseId, 'merge')
@@ -984,7 +1162,7 @@ export async function merge(caseId: string, picks: { run: string; indexes?: numb
     if (project && [...bases].some(sha => sha !== run.baselineSha)) notes.push({
       rule: 'baseline-changed', level: 'warn', message: '当前页面和原方案的改前画面不同，请对照截图确认改动的位置。'
     })
-    finish(run, base, next, [...prune(run, next), ...verify(c, base, next), ...notes])
+    finish(run, base, next, [...await pruneChecked(b,c,base,run,next), ...verify(c, base, next), ...notes])
     saveRun(run)
     return run
   })
@@ -1032,7 +1210,7 @@ export async function carry(caseId: string, approved: ResolvedChange[]): Promise
     run.baselineSha = sha256(base.png)
     if (!run.changes.length) return failed(run, 'nothing_shared', '没有和已通过页面共用的组件')
     const next = await render(b, c, { changes: run.changes, audit: true, ref: base })
-    finish(run, base, next, [...prune(run, next), ...verify(c, base, next)])
+    finish(run, base, next, [...await pruneChecked(b,c,base,run,next), ...verify(c, base, next)])
     saveRun(run)
     return run
   }).then((r) => (r.error?.kind === 'nothing_shared' ? null : r))
@@ -1048,8 +1226,8 @@ export async function target(caseId: string, url: string, changes: ResolvedChang
     noteVariableLinks(next,base,'styled')
     noteVariableSubmissions(next,base,'styled')
     // 原值已经不是出设计稿时的那个，或者改了不生效，都说明页面变过。
-    const now = new Map(base.m.nodes.map((n) => [n.selector, n])), dead = new Set(splitEffective(next.m, changes).dead.map((x) => x.property + x.selectors[0]))
-    const off = changes.filter((x) => dead.has(x.property + x.selectors[0]) || x.selectors.some((s) => { const n = now.get(s); return !n || currentValue(n.style, x.property) !== x.from }))
+    const now = new Map(base.m.nodes.map((n) => [n.selector, n])), dead = new Set(splitEffective(next.m, changes,{dark:next.dark}).dead.flatMap(x=>x.selectors.map(s=>x.property+'|'+s)))
+    const off = changes.filter((x) => x.selectors.some(s=>dead.has(x.property+'|'+s)) || x.selectors.some((s) => { const n = now.get(s); return !n || currentValue(n.style, x.property) !== x.from }))
     return { m: next.m, fields: next.fields, submission: next.submission, links: next.links, png: next.png, baseAudit: base.audit, basePointer:base.pointer, baseControls:base.controls, imageNames:base.imageNames, baseMotion:base.m.motion, misfit: misfit(base.m), dead: off.map((x) => `${x.label} 的 ${x.property}`) }
   })
 }
@@ -1325,7 +1503,7 @@ async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progre
       const checks = html
         ? rewriteFindings(c,base,next,findDirection(c,run.direction!).properties.concat(run.designRepair?.properties ?? []))
         : verify(c,base,next)
-      const { dead } = splitEffective(next.m, run.changes)
+      const { dead } = splitEffective(next.m, run.changes,{dark:next.dark})
       // 原页面在这个尺寸下就已经不正常，改动合不合格都说明不了什么。
       const wide = misfit(base.m) ? [{ rule: 'too-wide', level: 'warn' as const, message: `原页面在这个尺寸下就不是完整布局，核对结论不可靠。${c.source.kind === 'html' ? '快照和导入的页面不会重新运行脚本，由脚本决定的布局不会跟着变；请按这个尺寸另建案例' : '请先看 before.png'}` }] : []
       const findings = condense([...wide, ...checks, ...(dead.length ? [{ rule: 'patch-ineffective', level: 'warn' as const, message: `${dead.length} 条改动在这个尺寸下没有生效或元素不存在` }] : [])])
@@ -1460,9 +1638,12 @@ export async function fitFix(caseId: string, runId: string, sizes: { width: numb
     }
     // 撤回可能影响先前的尺寸，最后全部重新核对。
     let last = await batches(all, (_, i) => shoot(i))
-    const removed = prune(run, last[0]!)
+    const removed = await pruneChecked(b,all[0]!,bases[0]!,run,last[0]!)
     // 主尺寸未生效的选择器有可能只在窄屏生效，截图要和最终保留的改动一致。
-    if (removed.length) last = await batches(all, (_, i) => shoot(i))
+    if (removed.length) {
+      last = await batches(all, (_, i) => shoot(i))
+      await confirmThemeChanges(b,all[0]!,bases[0]!,last[0]!,run.changes)
+    }
     for (let i = 1; i < all.length; i++) {
       const c = all[i]!, findings = condense(verify(c, bases[i]!, last[i]!))
       keep(c, findings, bases[i]!, last[i]!)

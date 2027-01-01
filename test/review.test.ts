@@ -1,3 +1,4 @@
+import type { ResolvedChange } from '../src/patch.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { cpSync, mkdtempSync, readFileSync } from 'node:fs'
@@ -14,7 +15,7 @@ const { serve } = await import('../src/review.ts')
 const { exportRun } = await import('../src/export.ts')
 
 const change = (property: string, value: string, from: string) => ({ ref: 'e1', property, value, from, reason: '测试', selectors: ['body > header > h1'], label: '我的订单', region: 'header' })
-function seed(changes: ReturnType<typeof change>[]) {
+function seed(changes: ResolvedChange[]) {
   const r = newRun('demo-orders', 'tune')
   Object.assign(r, { status: 'candidate', direction: 'type', mode: 'patch', changes, agent: { id: 'claude', version: 'secret-version', model: 'secret-model', usage: null, durationMs: 1000, exitCode: 0 } })
   saveRun(r); return r.id
@@ -48,4 +49,26 @@ test('案例编号不能越出目录', async () => {
   const { loadCase, loadRun } = await import('../src/store.ts')
   assert.throws(() => loadCase('../x'), /编号只能用/)
   assert.throws(() => loadRun('demo-orders', '../../x'), /编号只能用/)
+})
+
+test('盲评组合拒绝覆盖另一主题，导出清单保留两档值和切换方式',async()=>{
+  const title={...change('color','#303030','#333333'),themes:{light:'#303030',dark:'#EEEEEE',source:'data-theme'}} satisfies ResolvedChange
+  const a=seed([title]), b=seed([{...title,themes:{...title.themes,dark:'#DDDDDD'}}])
+  const s=await serve('demo-orders',0)
+  try {
+    const data=await (await fetch(s.url+'api/data')).json()
+    const pairs=data.candidates.filter((c:any)=>c.changes[0]?.themes)
+    assert.equal(pairs.length,2)
+    assert.deepEqual(pairs.map((c:any)=>c.changes[0].themes.dark).sort(),['#DDDDDD','#EEEEEE'])
+    const reply=await fetch(s.url+'api/merge',{method:'POST',headers:{origin:s.url.slice(0,-1),'content-type':'application/json'},
+      body:JSON.stringify({picks:pairs.map(({key}:any)=>({key,indexes:[0]}))})})
+    assert.equal(reply.status,400)
+    const body=await reply.text()
+    assert.match(body,/深色下的文字颜色不同/)
+    for (const value of ['#DDDDDD','#EEEEEE','data-theme']) assert.ok(body.includes(value))
+    for (const leak of [a,b,'secret','body > header','selectors']) assert.ok(!JSON.stringify(pairs).includes(leak) && !body.includes(leak))
+    assert.equal((await (await fetch(s.url+'api/data')).json()).candidates.length,data.candidates.length)
+    const md=readFileSync(join(exportRun('demo-orders',a),'changes.md'),'utf8')
+    assert.match(md,/\| 浅色 #303030 \/ 深色 #EEEEEE（html 的 data-theme） \|/)
+  } finally {s.close()}
 })

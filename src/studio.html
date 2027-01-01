@@ -265,7 +265,7 @@ const shotUrl = (kind, r, pageIndex = S.page) => `/img?page=${pageIndex}&kind=${
 const img = (kind, r, alt) => el('img', { src: shotUrl(kind,r), alt })
 const changeRow = (r,c,i) => el('div', {className:'change'},
   viewChange(c,i,kind=>shotUrl(kind,r.id),r),c.label,
-  el('p',{},el('code',{},c.property+': ',sw(c.from),c.from,' → ',sw(c.value),c.value)),
+  el('p',{},el('code',{},c.property+': ',sw(c.from),c.from,' → ',changeValue(c,sw))),
   c.reason && el('p',{},c.reason))
 function zoom(pic) {
   const dlg = $('zoom'), image = dlg.querySelector('img')

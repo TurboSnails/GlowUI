@@ -1,4 +1,7 @@
 <style>
+.change-colors{display:inline-flex;flex-wrap:wrap;align-items:baseline;gap:2px 10px;max-width:100%;vertical-align:baseline;overflow-wrap:anywhere}
+.change-colors b{font-weight:500}
+.change-colors small{font:12px/1.5 system-ui;color:inherit}
 button.change-view{font-size:13px;min-height:32px;padding:3px 10px;color:var(--accent);white-space:nowrap}
 #changeDialog{width:1020px;max-width:95vw;max-height:94dvh;background:var(--panel);color:var(--text);padding:16px 20px;border:1px solid var(--line);border-radius:10px;overflow-wrap:anywhere}
 #changeDialog::backdrop{background:#10141bc4}
@@ -43,16 +46,32 @@ const changeName = (()=>{
   return c => c.label+' · '+(names[c.property] || c.property)
 })()
 
+// 主画面的实测值仍用于截图对照。挑选改动时把两档值和切换方式放在一起。
+function changeValue(c,swatch) {
+  if (!c.themes) return el('span',{},swatch?.(c.value),c.value)
+  const {light,dark,source}=c.themes
+  const mode=!source?'跟随系统':source==='class'?'跟随页面 · html.dark':'跟随页面 · '+source
+  return el('span',{className:'change-colors'},
+    el('b',{},swatch?.(light),'浅色 '+light),' ',
+    el('b',{},swatch?.(dark),'深色 '+dark),' ',
+    el('small',{},mode+(c.alternate?' · 变化在'+c.alternate:'')))
+}
+
 function viewChange(c, index, source, run, name = changeName(c)) {
   const open = async () => {
     const dlg = $('changeDialog'), after = source('after'), before = source('before')
     const close = el('button',{type:'button',autofocus:true,onclick:()=>dlg.close()},'关闭')
     const description = el('p',{id:'changeDesc'},c.reason || '对照两张截图，检查外观和位置。')
+    if (c.themes) description.append(' ',changeValue(c))
     const viewer = el('div',{})
     const sizes = run?.fit?.filter(s=>s.shot).map(s=>s.size) ?? run?.fits?.filter(s=>s.shots).map(s=>s.key) ?? []
     const choice = el('select',{'aria-label':'对照尺寸'},el('option',{value:''},'主画面'))
+    if (c.alternate) {
+      choice.append(el('option',{value:'theme'},c.alternate))
+      choice.value='theme'
+    }
     for (const size of sizes) choice.append(el('option',{value:size},size.replace('x','×').replace('-dark',' 深色')))
-    const controls = el('label',{className:'change-size',hidden:!sizes.length},'对照尺寸',choice)
+    const controls = el('label',{className:'change-size',hidden:!sizes.length && !c.alternate},'对照尺寸',choice)
     dlg.replaceChildren(el('div',{className:'change-bar'},el('h2',{id:'changeHeading',title:c.property},name),close),description,controls,viewer)
     dlg.showModal()
     dlg.scrollTo(0,0)
@@ -62,9 +81,10 @@ function viewChange(c, index, source, run, name = changeName(c)) {
       const bar = el('div',{className:'change-bar change-tools'},status)
       const pair = el('div',{className:'change-pair',hidden:true})
       viewer.replaceChildren(pair,bar)
-      const suffix = choice.value ? '&size='+encodeURIComponent(choice.value) : ''
+      const theme = choice.value==='theme'
+      const suffix = !theme && choice.value ? '&size='+encodeURIComponent(choice.value) : ''
       const query = new URL(after+suffix,location.href)
-      query.pathname = '/api/positions'
+      query.pathname = theme?'/api/themeChange':'/api/positions'
       query.searchParams.set('change',index)
       let data
       try {
@@ -72,7 +92,7 @@ function viewChange(c, index, source, run, name = changeName(c)) {
         data = await response.json()
         if (!response.ok) throw new Error()
       } catch {
-        status.textContent = '无法读取改动位置，请刷新后重试。'
+        status.textContent = theme?'无法核实另一主题的截图和位置，请重新检查。':'无法读取改动位置，请刷新后重试。'
         return
       }
       if (!dlg.open || !status.isConnected) return
@@ -84,7 +104,7 @@ function viewChange(c, index, source, run, name = changeName(c)) {
       }
       const panes = ['before','after'].map(side=>{
         const original = side==='before', title = original?'改前':'改后'
-        const image = el('img',{src:(original?before:after)+suffix,alt:title+'截图'})
+        const image = el('img',{src:theme?'data:image/png;base64,'+data.images[side]:(original?before:after)+suffix,alt:title+'截图'})
         const marker = el('i',{'aria-hidden':'true'})
         const sheet = el('div',{className:'change-sheet'},image,marker)
         const frame = el('div',{className:'change-window'},sheet)

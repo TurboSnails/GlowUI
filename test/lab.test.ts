@@ -661,6 +661,14 @@ test('跨方案只组合选中的改动，盲评另开端口', async () => {
   writeJson(join(runDir(id, failed.id), 'retry.json'), { picks })
   const retry = await post('retry', { id, run: failed.id })
   assert.deepEqual(loadRun(id, retry.run).changes.map((x) => x.property), ['font-size','color'])
+  const pair={...change('color','#333','#111'),themes:{light:'#111',dark:'#EEEEEE'}}
+  const other=seed('color',[pair])
+  const conflict=await send('merge',{id,picks:[...picks,{run:other,indexes:[0]}]})
+  assert.equal(conflict.status,400)
+  assert.match(await conflict.text(),/单色.*按主题切换/)
+  const line=(await state(id)).selected.runs.find((x:any)=>x.id===other).changes[0]
+  assert.deepEqual(line.themes,pair.themes)
+  assert.equal(line.selectors,undefined)
   const bad = seed('type', [change('margin-left', '0px', '900px'), change('font-size', '16px', '18px')])
   await post('fit', { id, run: bad, sizes: ['820x1180'] })
   const checked = (await state(id)).selected.runs.find((x: any) => x.id === bad)

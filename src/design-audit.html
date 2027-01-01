@@ -71,8 +71,8 @@ const openedAudits = new Map()
 const auditPicks = new Map()
 // 同一标签页最多跑一次预览。快速切换时，跳过排队中已过时的选择。
 let auditPreviewTask = Promise.resolve()
-async function readDesignResults(body,signal,receive) {
-  const response=await fetch('/api/previewAll',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal})
+async function readDesignResults(body,signal,receive,action='previewAll') {
+  const response=await fetch('/api/'+action,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal})
   if (!response.ok) throw new Error((await response.json()).error)
   const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
   let buffer=''

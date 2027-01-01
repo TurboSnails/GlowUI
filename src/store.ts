@@ -62,6 +62,8 @@ export type Run = {
   /** 模型看过实际画面后又补改了一次，两版里没用上的那一版，不展示。 */
   replaced?: boolean
   findings: Finding[]
+  /** 主画面颜色未变时，保存实测发生改变的另一主题与对应改动序号。 */
+  themeProof?: {mode:'page'|'system';dark:boolean;indexes:number[];before:string;after:string;positions:string}[]
   /** 本次运行的全部生效改动（含父版本）。 */
   changes: ResolvedChange[]
   rejectedChanges?: { ref: string; property: string; value: string; why: string }[]

@@ -1,5 +1,6 @@
 // 单页工具：列表只看记录名，打开一份才读它的方案。
 import { variantBasis, variantPlan } from './variants.ts'
+import { displayRunChange, themeChange } from './theme-proof.ts'
 import { positions } from './positions.ts'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -356,7 +357,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         retry: r.status === 'failed' && (r.kind !== 'merge' || existsSync(retryFile(r))),
         before: r.status !== 'failed' && existsSync(db.safe(join(runDir(id, r.id), 'before.png'))),
         error: r.status === 'failed' ? message(r.error?.message ?? '没有得到结果，请点重试') : undefined, findings: findings(r.findings), fits: fits(id, r), ...reports(id,r.id), fitNote: db.data<string>(scanFile(id, r.id)),
-        changes: r.changes.map(({ label, property, from, value, reason }) => ({ label, property, from, value, reason })),
+        changes: r.changes.map((_,i)=>displayRunChange(r,i)),
       }))
     }
   }
@@ -722,13 +723,13 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         json(res, 200, { checkedAt:latest, sizes:rows.map(x => x.size), dark })
         return true
       }
-      if (url.pathname === '/api/elements' || url.pathname === '/api/positions') {
+      if (url.pathname === '/api/elements' || url.pathname === '/api/positions' || url.pathname === '/api/themeChange') {
         const c = db.get(id!), r = db.run(c.id, q.get('run')!)
         if (!r.changes.length || r.status === 'failed') return fail('请先选一版有改动的方案')
-        if (url.pathname === '/api/positions') {
+        if (url.pathname === '/api/positions' || url.pathname === '/api/themeChange') {
           const size = q.get('size')
           if (size !== null && !fits(c.id, r).some(f => f.key === size && f.shots)) return fail('没有这个尺寸的截图')
-          json(res, 200, positions(r, q.get('change'), size))
+          json(res, 200, url.pathname === '/api/themeChange' ? themeChange(r,q) : positions(r, q.get('change'), size))
         } else json(res, 200, db.data(join(runDir(c.id, r.id), 'elements.json')) ?? [])
         return true
       }

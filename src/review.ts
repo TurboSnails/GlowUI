@@ -1,4 +1,5 @@
 // 本地盲评：评分提交前，接口不返回方向之外的任何来源信息。
+import { displayRunChange, themeChange } from './theme-proof.ts'
 import { positions } from './positions.ts'
 import { randomInt } from 'node:crypto'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
@@ -36,7 +37,7 @@ export function reviewData(id: string) {
       return {
         key: review.labels[r.id]!, direction: r.kind === 'merge' ? '组合版' : r.kind === 'design' ? '新设计' : findDirection(c, r.direction!).title + (r.screen ? ` 第${r.screen}屏` : ''),
         status: r.status, findings: r.findings, score, hasBefore: r.kind !== 'design',
-        changes: r.changes.map((x, index) => ({ index, region: x.region, label: x.label, property: x.property, from: x.from, value: x.value, reason: x.reason })),
+        changes: r.changes.map((x, index) => ({ index, region: x.region, ...displayRunChange(r,index) })),
         reveal: score ? { run: r.id, kind: r.kind, mode: r.mode, agent: r.agent?.id, model: r.agent?.model ?? null, seconds: r.agent ? Math.round(r.agent.durationMs / 1000) : null } : null,
       }
     }).sort((a, b) => a.key.localeCompare(b.key, 'zh', { numeric: true })),
@@ -78,12 +79,12 @@ export function serve(id: string, port: number): Promise<{ url: string; close: (
       const url = new URL(req.url!, `http://${host}`)
       if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'" }); return res.end(page) }
       if (req.method === 'GET' && url.pathname === '/api/data') return json(res, 200, reviewData(id))
-      if (req.method === 'GET' && url.pathname === '/api/positions') {
+      if (req.method === 'GET' && (url.pathname === '/api/positions' || url.pathname === '/api/themeChange')) {
         if (url.searchParams.has('size')) throw new Error('盲评只显示主画面')
         const rid = runOf(id, url.searchParams.get('key') ?? '')
         const r = listRuns(id).find(y => y.id === rid && y.case === id)
         if (!r) throw new Error('没有这个方案')
-        return json(res, 200, positions(r, url.searchParams.get('change')))
+        return json(res, 200, url.pathname === '/api/themeChange' ? themeChange(r,url.searchParams) : positions(r, url.searchParams.get('change')))
       }
       if (req.method === 'GET' && url.pathname === '/img') {
         const kind = url.searchParams.get('kind') ?? ''

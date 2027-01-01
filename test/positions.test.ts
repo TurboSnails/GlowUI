@@ -66,6 +66,7 @@ test('单页和盲评使用同一份实拍对照，支持局部放大、换位�
     h1{margin:0 0 20px}article{display:flex;align-items:center;justify-content:space-between;padding:20px;
       border-bottom:1px solid #cbcfc6;background:white}button{color:white;background:#1c2b3f;font:inherit;padding:10px 18px;border:0;border-radius:6px}
     aside{height:22px;overflow:hidden;margin-top:36px}footer{margin-top:900px}
+    @media(prefers-color-scheme:dark){body{background:#151515}article{color:#192b31}}
     @media(max-width:500px){main{width:auto;margin:8px}article{display:block}button{display:block;background:#00654f}#second{display:none}}
     </style>
     <main><h1>随行杯</h1><article>轻量保温杯　·　磨砂白　　¥ 129<button id="first">加入购物袋</button></article>
@@ -74,11 +75,15 @@ test('单页和盲评使用同一份实拍对照，支持局部放大、换位�
     <footer><button id="below">加入购物袋</button></footer></main></html>`)
   saveCase({id,title:'器物商店',source:{kind:'html',path:'source.html'},platform:'web',viewport:{width:980,height:620,scale:2},locked:[]})
   const original=newRun(id,'tune')
-  original.changes=[change(['#first','#second','#clipped','#below'])]
+  original.changes=[change(['#first','#second','#clipped','#below']),{
+    ref:'e2',label:'随行杯',region:'main',property:'color',selectors:['body > main > h1'],from:'rgb(25, 43, 49)',
+    value:'#563411',themes:{light:'#563411',dark:'#FFEEDD'},reason:'按设计规范修正文字颜色（浅色 #563411，深色 #FFEEDD）'
+  }]
   original.direction='color'
   saveRun(original)
   const r=await merge(id,[{run:original.id}])
   assert.equal(r.status,'candidate',JSON.stringify(r.findings))
+  assert.equal(r.changes.length,2)
   const places=positions(r,'0')
   assert.equal(places.pairs.length,3)
   assert.ok(Math.abs(places.pairs[2]!.after!.h*6.2-22)<0.1)
@@ -149,6 +154,18 @@ test('单页和盲评使用同一份实拍对照，支持局部放大、换位�
       assert.equal(await modal.isVisible(),false)
       assert.ok(await link.evaluate(b=>document.activeElement===b))
       assert.equal(await tab.locator('.change input:checked').count(),0)
+      const title=tab.getByRole('checkbox',{name:/随行杯.*浅色 #563411.*深色 #FFEEDD.*跟随系统/})
+      await title.waitFor()
+      assert.doesNotMatch(await title.locator('..').innerText(),/（浅色 #563411，深色 #FFEEDD）/)
+      await tab.getByRole('button',{name:/看对照，随行杯/}).click()
+      await modal.getByText(/第 1 \/ 1 处/).waitFor()
+      assert.match(await modal.locator('#changeDesc').textContent() ?? '',/浅色 #563411.*深色 #FFEEDD.*跟随系统/)
+      assert.equal(await modal.locator('figcaption code').last().innerText(),'rgb(86, 52, 17)')
+      if (app===tool) {
+        await modal.getByLabel('对照尺寸').selectOption('390x844-dark')
+        await modal.locator('figcaption code').filter({hasText:'rgb(255, 238, 221)'}).waitFor()
+      }
+      assert.ok(await modal.evaluate(d=>d.scrollWidth<=d.clientWidth))
       assert.deepEqual(errors,[])
       await tab.close()
     }

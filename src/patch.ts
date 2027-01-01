@@ -15,6 +15,16 @@ export function changeTarget({themes,value}:ResolvedChange) {
   return '浅色 '+themes.light+' / 深色 '+themes.dark+'（'+mode+'）'
 }
 
+// 改动清单只公开目标颜色和主题来源，不传元素路径。旧版理由里附加的两档值已在目标栏展示。
+export function displayChange({label,property,from,value,reason,themes}:ResolvedChange) {
+  const item={label,property,from,value,reason}
+  if (!themes) return item
+  const {light,dark,source}=themes
+  const suffix='（浅色 '+light+'，深色 '+dark+'）'
+  if (reason?.endsWith(suffix)) item.reason=reason.slice(0,-suffix.length)
+  return {...item,themes:{light,dark,source}}
+}
+
 /** 同类元素：结构路径、样式、状态和锁定情况都相同。列表里的每一行只需要改一次，首屏外的行也会一起变。 */
 export function groupNodes(m: Measurement, locked: (selector: string) => boolean): Node[][] {
   const by = new Map<string, Node[]>()

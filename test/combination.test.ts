@@ -1,6 +1,6 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -36,6 +36,35 @@ test('逐个元素核对重叠的改动，包括整体与单边边框，同值�
   assert.equal(plan(1).conflict,undefined)
   assert.equal(plan(2).conflict,undefined)
   assert.doesNotMatch(JSON.stringify(plan(0)),/#second/)
+})
+
+test('组合时比较两档文字色和切换方式，不受主画面或勾选顺序影响',()=>{
+  const a=newRun('pair','tune'), b=newRun('pair','tune')
+  a.status=b.status='candidate'
+  const themes={light:'#303030',dark:'#EEEEEE'}
+  const title={...change('color',themes.light,'#title','#shared'),themes}
+  a.changes=[title]
+  const compare=(other:ResolvedChange,reverse=false)=>{
+    b.changes=[other]
+    const picks=[pick(a,0),pick(b,0)]
+    return combinationPlan('pair',[a,b],reverse?picks.reverse():picks,()=>undefined).preview.conflict
+  }
+  const other={...title,selectors:['#shared']}
+  for (const reverse of [false,true]) {
+    const clash=compare({...other,themes:{...themes,dark:'#DDDDDD'}},reverse)
+    assert.ok(clash)
+    assert.equal(clash.mode,'dark')
+    assert.equal(clash.a.run,reverse?b.id:a.id)
+    assert.equal(clash.b.run,reverse?a.id:b.id)
+    assert.doesNotMatch(JSON.stringify(clash),/#shared|#title/)
+    assert.ok(compare({...other,themes:undefined},reverse))
+    assert.ok(compare({...other,themes:{...themes,source:'data-theme'}},reverse))
+    assert.equal(compare({...other,value:themes.dark},reverse),undefined)
+    assert.equal(compare({...other,selectors:['#aside'],themes:undefined},reverse),undefined)
+  }
+  a.changes=[{...title,value:themes.dark,themes:{...themes,source:'class'}}]
+  assert.equal(compare({...a.changes[0]!,themes:{...themes,light:'#202020',source:'class'}})?.mode,'light')
+  assert.ok(compare({...a.changes[0]!,themes:{...themes,source:'data-bs-theme'}}))
 })
 
 test('拒绝空选、重复、过期、跨页、隐藏和未通过的来源', () => {
@@ -98,7 +127,7 @@ test('项目页用 A 的标题与 B 的按钮生成独立实拍稿，复查尺�
     res.end(`<!doctype html><html lang="zh"><title>器物商店</title>
       <style>body{margin:0;padding:24px;background:#f9f5ec;color:#1a1a1a;font:16px/1.5 system-ui}
       h1{margin:8px 0}button{background:#233141;color:white;padding:12px 24px;border:0;border-radius:8px;font:inherit}
-      p{margin:12px 0}</style><main>器物商店　/　杯具<h1 id="title">轻量随行杯</h1><p>磨砂白　·　350 ml　　¥ 129</p>
+      p{margin:12px 0}@media(prefers-color-scheme:dark){body{background:#171311;color:white}}</style><main>器物商店　/　杯具<h1 id="title">轻量随行杯</h1><p>磨砂白　·　350 ml　　¥ 129</p>
       <button id="buy">加入购物袋</button></main></html>`)
   })
   await new Promise<void>(resolve=>site.listen(0,'127.0.0.1',resolve))
@@ -110,8 +139,9 @@ test('项目页用 A 的标题与 B 的按钮生成独立实拍稿，复查尺�
   const x=p.pages[0]!
   p.settled=true; x.ready=true; P.pointTo(p,url); writeFileSync(P.designFile(p),'统一风格'); P.saveProject(p)
   const [a,b] = [newRun(x.case,'tune'),newRun(x.case,'tune')].sort((a,b)=>a.id.localeCompare(b.id))
-  a!.changes=[change('color','#7b3019','#title'),change('background-color','#813f1a','#buy')]
-  b!.changes=[change('color','#125544','#title'),change('background-color','#025548','#buy')]
+  const title={...change('color','#7b3019','#title'),themes:{light:'#7b3019',dark:'#ffd8bf'}}
+  a!.changes=[title,change('background-color','#813f1a','#buy')]
+  b!.changes=[{...title,themes:{...title.themes,dark:'#ffbd83'}},change('background-color','#025548','#buy')]
   const s=await studio(p.id,0)
   t.after(()=>s.close())
   await withBrowser(async browser=>{
@@ -143,12 +173,37 @@ test('项目页用 A 的标题与 B 的按钮生成独立实拍稿，复查尺�
     await button(/看对照，方案 A · 随行杯/).click()
     await tab.getByText('这份旧稿没有保存可用的位置。').waitFor()
     await tab.keyboard.press('Escape')
+    const colorA=tab.getByRole('checkbox',{name:/方案 A 第 1 条.*浅色 #7b3019.*深色 #ffd8bf.*跟随系统/})
+    const colorB=tab.getByRole('checkbox',{name:/方案 B 第 1 条.*深色 #ffbd83/})
+    await colorA.press('Space')
+    await colorB.press('Space')
+    const conflict=tab.getByText(/深色下的文字颜色不同/)
+    await conflict.waitFor()
+    const save=button('存成新方案')
+    assert.ok(await save.isDisabled())
+    const runs=(await (await fetch(s.url+'api/state')).json()).pages[0].runs
+    const denied=await fetch(s.url+'api/combine',{method:'POST',headers:{origin:new URL(s.url).origin,'content-type':'application/json'},
+      body:JSON.stringify({page:0,picks:runs.map((r:any)=>({run:r.id,key:r.sourceKey,indexes:[0]})),readings:['390×844 深色']})})
+    assert.equal(denied.status,400)
+    assert.match(await denied.text(),/深色下的文字颜色不同/)
+    assert.equal(P.pageRuns(x).length,2)
+    await tab.setViewportSize({width:320,height:720})
+    await tab.emulateMedia({colorScheme:'dark'})
+    assert.deepEqual((await auditPage(tab)).map(i=>i.id),[])
+    assert.ok(await tab.locator('#mix').evaluate(d=>[d,...d.querySelectorAll('footer,.mix-list,.mix-conflict button')].every(e=>e.scrollWidth<=e.clientWidth+1)))
+    assert.doesNotMatch(await tab.locator('.mix-conflict').innerText(),/#7b3019/)
+    await button(/移除方案 B.*深色 #ffbd83/).press('Enter')
+    await conflict.waitFor({state:'hidden'})
+    assert.equal(await colorB.evaluate(el=>el===document.activeElement),true)
+    assert.ok(await colorA.isChecked())
+    assert.equal(await colorB.isChecked(),false)
+    await colorA.uncheck()
+    await tab.setViewportSize({width:1120,height:820})
+    await tab.emulateMedia({colorScheme:'light'})
     await button('全选方案 A').click()
     await tab.getByRole('checkbox',{name:/方案 B 第 2 条/}).check()
-    const save=button('存成新方案')
     await tab.getByText(/同一处选了不同的值/).waitFor()
     assert.equal(await save.isDisabled(),true)
-    const runs=(await (await fetch(s.url+'api/state')).json()).pages[0].runs
     const attempt=(indexes:number[],reading?:string,readings?:unknown)=>fetch(s.url+'api/combine',{method:'POST',headers:{origin:new URL(s.url).origin,'content-type':'application/json'},
       body:JSON.stringify({page:0,picks:runs.map((r:any,i:number)=>({run:r.id,key:r.sourceKey,indexes:i?[1]:indexes})),reading,readings})})
     assert.equal((await attempt([1],'390×844 深色')).status,400)
@@ -198,6 +253,19 @@ test('项目页用 A 的标题与 B 的按钮生成独立实拍稿，复查尺�
     assert.ok(r.findings.some(f=>f.rule==='baseline-changed'))
     assert.equal(r.agent,undefined)
     assert.deepEqual(r.changes.map(c=>c.value),['#7b3019','#025548'])
+    assert.deepEqual(r.changes[0]?.themes,title.themes)
+    const exported=await fetch(s.url+'api/export',{method:'POST',headers:{origin:new URL(s.url).origin,'content-type':'application/json'},
+      body:JSON.stringify({page:0,run:r.id,copyOnly:true})})
+    const {css}=await exported.json() as {css:string}
+    const shop=await browser.newPage()
+    await shop.goto(url+'/shop')
+    await shop.addStyleTag({content:css})
+    for(const colorScheme of ['light','dark','light'] as const) {
+      await shop.emulateMedia({colorScheme})
+      assert.equal(await shop.locator('#title').evaluate(e=>getComputedStyle(e).color),
+        colorScheme==='light'?'rgb(123, 48, 25)':'rgb(255, 216, 191)')
+    }
+    await shop.close()
     assert.deepEqual(r.combination,[{run:a!.id,indexes:[0]},{run:b!.id,indexes:[1]}])
     assert.deepEqual(r.fit?.map(f=>f.size),['390x844','767x900'])
     assert.ok(r.fit?.every(f=>f.shot))
@@ -256,4 +324,167 @@ test('项目页用 A 的标题与 B 的按钮生成独立实拍稿，复查尺�
     assert.deepEqual(errors,[])
     await tab.close()
   })
+})
+
+test('冲突试色保留所选字号，实测主画面和历史窄屏，键盘确认前不动勾选也不另存',{timeout:90000},async t=>{
+  let changed=false
+  const site=createServer((_,res)=>{
+    res.setHeader('Content-Type','text/html; charset=utf-8')
+    res.end(`<!doctype html><html lang="zh" data-theme="light"><title>配送中心</title>
+      <style>body{font:16px/1.5 system-ui;padding:18px;color:#222;background:white}
+      p{font-size:25px;color:#444}
+      [data-theme=dark] body{background:#121212;color:white}
+      [data-theme=dark] p{color:#eee}
+      @media(max-width:360px){[data-theme=dark] body{background:#343434}}
+      </style><main>门店自提<p id="pickup">取件码 ${changed?'7654':'1234'}</p></main></html>`)
+  })
+  await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const url='http://127.0.0.1:'+(site.address() as {port:number}).port
+  const p=P.createProject(url,{agent:'claude',viewport:{width:640,height:480,scale:1},want:'取件提示',pages:['/order']})
+  const x=p.pages[0]!
+  p.settled=true; x.ready=true; P.pointTo(p,url); writeFileSync(P.designFile(p),'统一风格'); P.saveProject(p)
+  const {sha256}=await import('../src/store.ts')
+  const [a,b]=[newRun(x.case,'tune'),newRun(x.case,'tune')].sort((l,r)=>l.id.localeCompare(r.id))
+  const ink=(dark:string):ResolvedChange=>({...change('color','#303030','#pickup'),label:'取件码',reason:'按设计规范修正文字色',
+    from:'rgb(68, 68, 68)',themes:{light:'#303030',dark,source:'data-theme'}})
+  a!.changes=[ink('#878787'),{...change('font-size','16px','#pickup'),label:'取件码',reason:'按设计规范修正字号',from:'25px'}]
+  b!.changes=[ink('#BDBDBD')]
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:p.viewport})
+    for(const run of [a!,b!]) {
+      await page.goto(url+'/order')
+      const dir=runDir(x.case,run.id)
+      run.baselineSha=sha256(await page.screenshot({path:join(dir,'before.png')}))
+      await page.addStyleTag({content:toCss(run.changes)})
+      await page.screenshot({path:join(dir,'after.png')})
+      run.status='candidate'
+      saveRun(run)
+    }
+    await page.close()
+    const {reading}=await import('../src/pipeline.ts')
+    await reading(x.case,a!.id,{size:{width:320,height:740},dark:false})
+    await reading(x.case,a!.id,{size:{width:390,height:844},dark:false})
+    const s=await studio(p.id,0)
+    t.after(()=>s.close())
+    const runs=(await (await fetch(s.url+'api/state')).json()).pages[0].runs
+    const picks=runs.map((r:any)=>({run:r.id,key:r.sourceKey,indexes:r.id===a!.id?[0,1]:[0]}))
+    const post=(name:string,items=picks)=>fetch(s.url+'api/'+name,{method:'POST',headers:{origin:new URL(s.url).origin,'content-type':'application/json'},
+      body:JSON.stringify({page:0,picks:items})})
+    assert.equal((await (await post('combination')).json()).compareInk,true)
+    assert.equal((await post('compareInk',picks.slice(0,1))).status,400)
+    assert.equal((await post('compareInk',[{...picks[0],key:'expired'},picks[1]])).status,400)
+    const tab=await browser.newPage({viewport:{width:1120,height:840}})
+    const errors:string[]=[]
+    tab.on('pageerror',e=>errors.push(e.message))
+    await tab.goto(s.url)
+    const button=(name:string|RegExp)=>tab.getByRole('button',{name,exact:typeof name==='string'})
+    await button('挑选改动').click()
+    await button('全选方案 A').click()
+    const other=tab.getByRole('checkbox',{name:/方案 B 第 1 条/})
+    await other.press('Space')
+    const trial=button('实测两版对比度')
+    await trial.press('Enter')
+    await tab.getByText(/正在实测 640×480/).waitFor()
+    await tab.keyboard.press('Escape')
+    await trial.waitFor()
+    assert.ok(await trial.evaluate(el=>el===document.activeElement))
+    assert.equal(await tab.locator('#mix .mix-item input:checked').count(),3)
+    const response=tab.waitForResponse(r=>r.url().endsWith('/api/compareInk'))
+    await trial.press('Enter')
+    const dialog=tab.getByRole('dialog',{name:'对比两版文字色'})
+    const stream=await (await response).text()
+    assert.doesNotMatch(stream,/取件码|1234|#pickup|selector|<html|base64/)
+    await dialog.getByText(/建议保留方案 B/).waitFor()
+    const narrow=dialog.getByRole('row').filter({hasText:/320×740.*页面深色/})
+    assert.match(await narrow.innerText(),/#878787[\s\S]*低于 4.5:1[\s\S]*#BDBDBD[\s\S]*达标/)
+    assert.equal(await dialog.getByRole('row').count(),7)
+    assert.match(await dialog.locator('tbody tr').first().innerText(),/320×740[\s\S]*页面深色/)
+    await dialog.getByRole('button',{name:'返回'}).press('Tab')
+    assert.ok(await dialog.getByRole('region',{name:'逐项实测结果'}).evaluate(el=>el===document.activeElement))
+    assert.equal(P.pageRuns(x).length,2)
+    assert.equal(await tab.locator('#mix .mix-item input:checked').count(),3)
+    await tab.setViewportSize({width:320,height:720})
+    await tab.emulateMedia({colorScheme:'dark'})
+    assert.deepEqual((await auditPage(tab)).map(i=>i.id),[])
+    assert.ok(await dialog.evaluate(d=>[d,...d.querySelectorAll('footer,table')].every(e=>e.scrollWidth<=e.clientWidth+1)))
+    await dialog.getByRole('button',{name:'保留方案 B 的文字色'}).press('Enter')
+    assert.equal(await tab.locator('#mix .mix-item input:checked').count(),2)
+    assert.ok(await other.isChecked())
+    assert.ok(await tab.getByRole('checkbox',{name:/方案 A 第 2 条/}).isChecked())
+    assert.ok(await other.evaluate(el=>el===document.activeElement))
+    assert.deepEqual(errors,[])
+    await tab.close()
+    changed=true
+    const stale=await (await post('compareInk')).text()
+    assert.match(stale,/原页面已变化/)
+    assert.doesNotMatch(stale,/recommend|7654/)
+    changed=false
+    // 服务端已接收选择，试算还未结束时更新来源，已返回的数值不能形成建议。
+    const pending=await post('compareInk')
+    assert.equal(pending.status,200)
+    const latest=loadRun(x.case,b!.id)
+    latest.changes=[ink('#CCCCCC')]
+    saveRun(latest)
+    const outdated=await pending.text()
+    assert.match(outdated,/方案或检查记录已变化/)
+    assert.doesNotMatch(outdated,/recommend|"done":true/)
+    assert.equal(P.pageRuns(x).length,2)
+  })
+})
+
+test('系统配色比较会复核 currentColor 影响的标签，无法测量、全达标或全不达标时不代选',async()=>{
+  const {caseDir,saveCase}=await import('../src/store.ts')
+  const {compareCombinationInk}=await import('../src/pipeline.ts')
+  const id='mix-badge',dir=caseDir(id)
+  mkdirSync(dir,{recursive:true})
+  saveCase({id,title:'取件',source:{kind:'html',path:'source.html'},viewport:{width:640,height:480,scale:1},locked:[],platform:'web'},dir)
+  writeFileSync(join(dir,'source.html'),`<!doctype html><html lang="zh"><title>取件</title><style>
+    body{background:white;color:#111;font:16px/1.5 system-ui}
+    span{background:currentColor}em{color:white}
+    @media(prefers-color-scheme:dark){
+      body{background:#121212;color:#eee}
+      @media(max-width:400px){em{color:#222}}
+      @media(min-width:401px){em{color:#000}}
+      @media(max-width:330px){p{background:linear-gradient(#333,#000)}}
+    }</style><p id="code">取件码 <span><em>尚未取件</em></span></p></html>`)
+  const a=newRun(id,'tune'),b=newRun(id,'tune')
+  a.status=b.status='candidate'
+  a.fit=[{size:'390x844',shot:true,findings:[]}]
+  const ink=(dark:string)=>({...change('color','#222222','#code'),themes:{light:'#222222',dark}})
+  async function trial(left:string,right:string,unknown=false){
+    a.changes=[ink(left)]
+    b.changes=[ink(right)]
+    const {trial}=combinationPlan(id,[a,b],[pick(a,0),pick(b,0)],()=>undefined)
+    assert.ok(trial)
+    const rows:any[]=[]
+    const readings=[{width:390,height:844,screen:1,dark:true}]
+    if (unknown) readings.push({width:320,height:740,screen:1,dark:false})
+    const summary=await compareCombinationInk(id,trial,readings,()=>({width:390,height:844}),r=>rows.push(r),()=>false)
+    return {summary,rows:rows.filter(x=>!x.testing)}
+  }
+  const {summary,rows}=await trial('#878787','#BDBDBD')
+  assert.equal(summary.count,4)
+  assert.equal(summary.recommend,'b')
+  assert.equal(summary.passA,false)
+  assert.equal(summary.passB,true)
+  const small=rows.find(r=>r.width===390 && r.dark)
+  assert.equal(small.count,2)
+  assert.equal(small.a.related,true)
+  assert.equal(small.a.text,'#222222')
+  assert.equal(small.a.background,'#878787')
+  assert.equal(small.a.pass,false)
+  assert.equal(rows.find(r=>r.width===640 && r.dark).a.pass,true)
+  assert.doesNotMatch(JSON.stringify(rows),/取件|#code|selector/)
+  const incomplete=await trial('#878787','#BDBDBD',true)
+  assert.equal(incomplete.summary.complete,false)
+  assert.equal(incomplete.summary.recommend,undefined)
+  assert.ok(incomplete.rows.some(x=>x.error && x.width===320 && x.dark))
+  for (const [left,right,pass] of [['#888888','#777777',false],['#CCCCCC','#DDDDDD',true]] as const) {
+    const {summary}=await trial(left,right)
+    assert.equal(summary.complete,true)
+    assert.equal(summary.passA,pass)
+    assert.equal(summary.passB,pass)
+    assert.equal(summary.recommend,undefined)
+  }
 })

@@ -1483,7 +1483,7 @@ function changes() {
       if (set.size) picks.set(run, set); else picks.delete(run)
       count()
     }})
-    return el('div', {className:'change'}, el('label', {}, input, el('div', {}, x.label, el('p', {}, el('code', {}, x.property + '  ' + x.from + ' → ' + x.value)), el('p', {className:'note'}, x.reason))),
+    return el('div', {className:'change'}, el('label', {}, input, el('div', {}, x.label, el('p', {}, el('code', {}, x.property + '  ' + x.from + ' → ', changeValue(x))), el('p', {className:'note'}, x.reason))),
       viewChange(x,i,shotUrl,r))
   }))
   count()

@@ -124,7 +124,7 @@ function side() {
     for (const x of c.changes) {
       if (x.region !== region) list.append(el('p', { className: 'region' }, region = x.region))
       list.append(el('div',{className:'change-row'},el('label', { className: 'change' }, el('input', { type: 'checkbox', checked: picked.has(x.index), onchange: (e) => { e.target.checked ? picked.add(x.index) : picked.delete(x.index); mergeBar() } }),
-        el('span', { className: 'name', title: x.label }, x.label), el('p', {}, el('code', {}, `${x.property}: `, swatch(x.from), x.from, ' → ', swatch(x.value), x.value)), x.reason && el('p', {}, x.reason)), viewChange(x,x.index,src)))
+        el('span', { className: 'name', title: x.label }, x.label), el('p', {}, el('code', {}, `${x.property}: `, swatch(x.from), x.from, ' → ', changeValue(x,swatch))), x.reason && el('p', {}, x.reason)), viewChange(x,x.index,src)))
     }
     out.push(list, el('section', { id: 'merge' }))
   }
