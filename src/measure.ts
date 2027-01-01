@@ -34,6 +34,8 @@ export type Node = {
   control?: boolean
   /** 规范修正时记录可命中控件的精确视口坐标。间距边界不能按截图倍率或四舍五入后的框判断。 */
   tapBox?: Rect & { path:string }
+  /** 隐藏溢出导致控件外框被裁切，供修正前后按结构配对。 */
+  clippedTapPath?: string
   tabEntry?: {kind:string; excluded?:'inert'|'tabindex'}
   graphic?: boolean
   /** 仅记录结构路径。空数组也可能有 aria-description 或 title 提供的说明。 */
@@ -80,6 +82,8 @@ export type Node = {
   designTypography?: string
   fontFamily?: string
   gapLayout?: boolean
+  /** 仅用于预览时把按钮的结构路径对应到实际的排列容器。 */
+  gapFlow?: {path:string; vertical:boolean}
   style: Record<string, string>
   /** 选中、勾选、展开等语义状态。 */
   state: string
@@ -740,6 +744,10 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
       const identity=byElement.get(el) ?? (disclosure && el.localName==='summary' ? byElement.get(el.parentElement!) : undefined)
       const readingControl=reading && seen ? readControl(el,s) : undefined
       const tap=reading==='preview' && seen && !shownRect && tapBox(el,r,s)
+      const clippedTap=reading==='preview' && (!seen || shownRect) && el.matches(tapSelector) &&
+        clips.some(({o,b})=>
+          (/^(hidden|clip)$/.test(o.overflowX) && (r.left<b.left-0.5 || r.right>b.right+0.5)) ||
+          (/^(hidden|clip)$/.test(o.overflowY) && (r.top<b.top-0.5 || r.bottom>b.bottom+0.5)))
       const entry=comparing==='file' && seen ? tabEntry(el) : undefined
       if (identity && (entry || graphic || control || el instanceof HTMLLabelElement || el instanceof HTMLAnchorElement || fields.at(-1)?.index===nodes.length)) identities.push([nodes.length,identity])
       const descriptionTargets = control && el.matches('[aria-describedby],[aria-description],[title]')
@@ -755,6 +763,9 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
           })
         : undefined
       const structure = paths && selector.startsWith('#') ? selectorOf(el,true) : undefined
+      const gapLayout=/flex|grid/.test(s.display)
+      const gapFlow=reading==='preview' && gapLayout && (s.rowGap!=='normal' || s.columnGap!=='normal') ?
+        {path:structure ?? (selector.startsWith('#')?selectorOf(el,true):selector), vertical:s.writingMode!=='horizontal-tb'} : undefined
       if (comparing==='file') noteFlow(structure ?? selector,s)
       const effects=animated.get(el)
       if (effects && seen) motion.push({index:nodes.length,path:selectorOf(el,true),effects})
@@ -779,7 +790,7 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
           ? JSON.stringify([el.getAttribute('role'),el.getAttribute('type')]) : undefined,
         designComponent: el.getAttribute('data-design-component') || undefined,
         designTypography: el.getAttribute('data-design-typography') || undefined,
-        fontFamily: s.fontFamily, gapLayout: /flex|grid/.test(s.display),
+        fontFamily: s.fontFamily, gapLayout, ...(gapFlow?{gapFlow}:{}),
         text: protectedText ?? (before.text + ' ' + (own.map((n) => n.textContent).join(' ') || field) + ' ' + (el.shadowRoot ? shadowText(el.shadowRoot) : '') + ' ' + after.text).replace(/\s+/g, ' ').trim(),
         image: isImg ? el.currentSrc || el.src : el.tagName.toLowerCase() === 'svg' ? 'svg:' + digest(shapeOf(el)) : bg ?? before.image ?? after.image,
         usesColor: el.tagName.toLowerCase() === 'svg' && /currentcolor/i.test(el.outerHTML),
@@ -788,6 +799,7 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
         ...(tightLines ? { tightLines } : {}),
         ...(readingControl ? {readingControl} : {}),
         ...(tap ? {tapBox:tap} : {}),
+        ...(clippedTap ? {clippedTapPath:selectorOf(el,true)} : {}),
         ...(own.length ? backdropOf(el) : {backdrop:null}), state: aria?.protectedRoots.has(el) && !aria.fields.has(el) ? '' : stateOf(el), veil: veilOf(el), ...(el instanceof HTMLTableCellElement ? { col: el.cellIndex + 1 } : {}), ...(about && about.length <= 24 ? { about } : {}),
         // margin: auto 会被报成实际占的像素，甚至是 0，看不出元素其实是被推过去的。
         style: Object.fromEntries(props.map((p) => [p, /^margin-(left|right)$/.test(p) && String(el.computedStyleMap().get(p)) === 'auto' ? 'auto' : rgb(s.getPropertyValue(p))])),

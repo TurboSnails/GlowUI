@@ -4,12 +4,13 @@ import { readFileSync } from 'node:fs'
 import type { previewFeedback } from './design-repair.ts'
 import type { Rect } from './measure.ts'
 import type { ReadingMode } from './reading.ts'
+import type { TargetPair } from './target-spacing.ts'
 import { sha256, storedPath } from './store.ts'
 
 type Mode = 'normal' | ReadingMode
-type Frame = { png:Buffer; before:Buffer; width:number; height:number; boxes:Rect[] }
-type Details = ReturnType<typeof previewFeedback> & {
-  canTry:boolean; pageDark?:boolean; review:number; previous:number; riskModes:string[]
+type Frame = { png:Buffer; before:Buffer; width:number; height:number; boxes:Rect[]; targetPairs?:TargetPair[] }
+type Details = Omit<ReturnType<typeof previewFeedback>,'targetPairs'> & {
+  canTry:boolean; pageDark?:boolean; review:number; previous:number
 }
 type Frames = {normal:Frame} & Partial<Record<ReadingMode,Frame>>
 type Entry = { frames:Frames; details:Details; bytes:number }
@@ -24,8 +25,8 @@ export function verifyScreens(evidence:ReadonlyMap<string,string>) {
   }
 }
 
-export function encodeFrame({png,before,width,height,boxes}:Frame,includeBefore=true) {
-  return {png:png.toString('base64'),width,height,boxes,...(includeBefore?{before:before.toString('base64')}:{})}
+export function encodeFrame({png,before,width,height,boxes,targetPairs}:Frame,includeBefore=true) {
+  return {png:png.toString('base64'),width,height,boxes,targetPairs,...(includeBefore?{before:before.toString('base64')}:{})}
 }
 
 export class PreviewSnapshots {

@@ -2,8 +2,8 @@ import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameS
 import { execFileSync } from 'node:child_process'
 import { dirname, extname, join } from 'node:path'
 import { encodeFrame, verifyScreens, type PreviewSnapshots } from './preview-snapshots.ts'
-import { auditDesign, type DesignAudit } from './design-audit.ts'
-import { designPatch, designPicks, inkTrial, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick } from './design-repair.ts'
+import { auditDesign, type AuditTargets, type DesignAudit } from './design-audit.ts'
+import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, preservesReviews, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick } from './design-repair.ts'
 import type { VariantGap } from './variants.ts'
 import { saveStyles } from './consistency.ts'
 import { provenSelectors, saveThemeProof, themeName, type ThemeProof } from './theme-proof.ts'
@@ -17,7 +17,7 @@ import { PNG } from 'pngjs'
 import { runAgent, type AgentId } from './agents.ts'
 import { planWidths, type Size } from './breakpoints.ts'
 import { pointerBlocks, pointerFindings, type PointerBlock } from './pointer.ts'
-import { crowdedTargets } from './target-spacing.ts'
+import { clippedTargets, mergeGapHints, targetCrowding, type GapHints, type TargetPair } from './target-spacing.ts'
 import { collectImageNames, imageNameFindings, noteVariableImages } from './image-names.ts'
 import { brokenControlErrors, collectControls, noteVariableControls, semanticFindings, type Control } from './controls.ts'
 import { issueIndex, lastBatch, reviewOriginal } from './fit-comparison.ts'
@@ -889,14 +889,24 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
   const frame=(sample:typeof before,mode:string)=>({dark,m:sample.measurements.get(mode)!,png:sample.screenshots.get(mode)!})
   const view=(a:typeof before,z:typeof after)=>{
     const risks=readingPreviewRisks(a.report,z.report)
+    const pairs=new Map<string,TargetPair[]>(),crowded=new Set<string>()
+    const gaps:GapHints=new Map()
     for (const mode of readingModes) {
-      const crowd=crowdedTargets(a.measurements.get(mode)!,z.measurements.get(mode)!)
-      if (crowd) risks.push({mode,message:(mode==='large'?'字号 200%':'加大间距')+' · '+crowd.message})
+      const from=a.measurements.get(mode)!,next=z.measurements.get(mode)!
+      const label=mode==='large'?'字号 200% · ':'加大间距 · '
+      const clipped=clippedTargets(from,next)
+      if (clipped) risks.push({mode,message:label+clipped.message})
+      const crowd=targetCrowding(from,next)
+      if (!crowd) continue
+      pairs.set(mode,crowd.pairs)
+      for (const selector of crowd.selectors) crowded.add(selector)
+      mergeGapHints(gaps,crowd.gaps)
+      risks.push({mode,message:label+crowd.message})
     }
     return {
-      from:frame(a,'normal'),next:frame(z,'normal'),risks,
+      from:frame(a,'normal'),next:frame(z,'normal'),risks,crowded,gaps,
       readingFits:()=>readingModes.every(mode=>fitsForTrial(z.measurements.get(mode)!)),
-      display:(mode:string)=>({from:frame(a,mode),next:frame(z,mode)})
+      display:(mode:string)=>({from:frame(a,mode),next:frame(z,mode),targetPairs:pairs.get(mode)})
     }
   }
   return {...view(before,after),simulate:async()=>{
@@ -912,18 +922,18 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
 }
 type PreviewSource={parent:Run;spec:string;sizes:PreviewSize[]}
 type PreviewBatch={sizes:PreviewSize[];send:(item:unknown)=>void;fresh:()=>boolean;capture?:ReturnType<PreviewSnapshots['beginBatch']>}
+type FrameView={from:ThemeFrame;next:ThemeFrame;targetPairs?:TargetPair[]}
 type PreviewView={from:ThemeFrame;next:ThemeFrame & {dark:boolean};readingFits?:()=>boolean;risks?:ReturnType<typeof readingPreviewRisks>
-  display?:(mode:string)=>{from:ThemeFrame;next:ThemeFrame}}
+  crowded?:Set<string>;gaps?:GapHints;display?:(mode:string)=>FrameView}
 
-function previewFrame(view:{from:ThemeFrame;next:ThemeFrame},selected:Set<string>) {
+function previewFrame(view:FrameView,selected:Set<string>) {
   const boxes = [view.from.m,view.next.m].flatMap(m => m.nodes.filter(n => selected.has(n.selector))
     .map(n => issueLocation(m,n,n.shownRect ?? n.rect).box).filter(box => box !== undefined))
-  return {png:view.next.png,before:view.from.png,width:view.next.m.width,height:view.next.m.height,boxes}
+  return {png:view.next.png,before:view.from.png,width:view.next.m.width,height:view.next.m.height,boxes,targetPairs:view.targetPairs}
 }
 
-function previewFrames(view:PreviewView,selected:Set<string>) {
-  const normal=previewFrame(view,selected)
-  return view.display?{normal,large:previewFrame(view.display('large'),selected),spacing:previewFrame(view.display('spacing'),selected)}:{normal}
+function readingFrames(view:FrameView,display:(mode:string)=>FrameView,selected:Set<string>) {
+  return {normal:previewFrame(view,selected),large:previewFrame(display('large'),selected),spacing:previewFrame(display('spacing'),selected)}
 }
 
 /** 与展示给用户的所有记录逐项对齐。缺图的记录也要报告，不能悄悄缩小推荐范围。 */
@@ -1057,29 +1067,49 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         return replay(target,attempt)
       }
       const scores=new Map<string,Pick<DesignAudit,'review'|'unknown'>>()
+      const crowded=new Set<string>()
+      const gaps:GapHints=new Map()
       let complete=true, layoutRisk=false
+      type PartialTrial={index:number;changes:DesignPick[];tried:number;previous:number;review:number}
       // 试算和当前选择共用风险判定。每档独立重放，不能把试算背景混入所选文字色的推荐。
-      const assess=(size:string,view:View,attempt:Attempt,colors=trial)=>{
+      const assess=(size:string,view:View,attempt:Attempt,colors=trial,partial?:PartialTrial)=>{
         const {from,next,readingFits,risks=[]}=view
-        const feedback=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors,size,next.dark)
+        const {targetPairs,...feedback}=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors,size,next.dark,
+          {readingRisks:view.risks,...(attempt===selected?{crowded,gaps}:{})})
         const {warnings,readings,layoutRisk:layout,onlyContrast}=feedback
-        const previous=auditDesign(spec,from.m), current=auditDesign(spec,next.m)
+        const originalHits:AuditTargets|undefined=partial?new Map():undefined
+        const actualHits:AuditTargets|undefined=partial?new Map():undefined
+        const previous=auditDesign(spec,from.m,originalHits), current=auditDesign(spec,next.m,actualHits)
         if (attempt!==selected) {
           const score=scores.get(size)
-          if (!score || current.review>Math.min(score.review,previous.review) || current.unknown>Math.min(score.unknown,previous.unknown) ||
+          if (!score || current.review>previous.review || current.unknown>Math.min(score.unknown,previous.unknown) ||
               !fitsForTrial(next.m) || (readingFits && !readingFits())) return 'reject'
-          if (!warnings.length && !risks.length) return 'pass'
+          if (partial) {
+            const held=size?undefined:selected.patch.numberReviews.get(partial.index)
+            if (!preservesReviews(originalHits!,actualHits!,held)) return 'reject'
+            if (!size) {
+              if (current.review>=previous.review || current.review>score.review+parent.designAudit!.rows[partial.index].count) return 'reject'
+              partial.previous=previous.review
+              partial.review=current.review
+            }
+          } else if (current.review>score.review) return 'reject'
+          if (!warnings.length) return 'pass'
           // 原字号的对比度告警可以继续试色。放大或加大间距后的阅读问题必须先解决。
           return onlyContrast && risks.every(r=>r.mode==='normal') ? 'contrast' : 'reject'
         }
+        if (view.crowded) for (const selector of view.crowded) crowded.add(selector)
+        if (view.gaps) mergeGapHints(gaps,view.gaps)
         if (current.review>previous.review) warnings.push('规范待核对项增加。')
         if (current.unknown>previous.unknown) warnings.push('无法判断的规范项增加。')
-        warnings.push(...risks.map(x=>x.message))
         scores.set(size,{review:current.review,unknown:current.unknown})
         layoutRisk ||= layout || risks.some(r=>r.mode!=='normal')
         const info={previous:previous.review,review:current.review,pageDark:next.m.pageTheme?.dark}
-        batch.capture?.capture(size,previewFrames(view,selectors),{...info,...feedback,canTry:false,riskModes:risks.map(r=>r.mode)})
-        batch.send({size,...info,warnings,readings,mode:risks[0]?.mode})
+        if (batch.capture) {
+          const normal={from,next,targetPairs}
+          const frames=view.display?readingFrames(normal,view.display,selectors):{normal:previewFrame(normal,selectors)}
+          batch.capture.capture(size,frames,{...info,...feedback,canTry:false})
+        }
+        batch.send({size,...info,warnings,readings,mode:feedback.riskModes[0]})
       }
       // 原记录和模拟画面成对重放，预览与每次候选验证都必须走完同一组条件。
       const visit=async(attempt:Attempt,accept:(key:string,view:View)=>boolean)=>{
@@ -1127,16 +1157,16 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       }
       if (complete && !layoutRisk) planColors([],trial)
       let contrastBlocked=false
-      const testValues=async(replacements:DesignPick[],allowColor:boolean)=>{
+      const testValues=async(replacements:DesignPick[],allowColor:boolean,partial?:PartialTrial)=>{
         try {
-          const values=picks.map(p=>replacements.find(r=>r.index===p.index) ?? p)
+          const values=picks.filter(p=>p.index!==partial?.index).map(p=>replacements.find(r=>r.index===p.index) ?? p)
           // 额外颜色只用于临时复核。用户选择和另存请求均保持原样。
           values.push(...replacements.filter(r=>!chosen.has(r.index)))
           const attempt=await apply(designPicks(parent.designAudit,values))
           const colors=inkTrial(attempt.patch)
           let needsColor=false
           function accepts(key:string,view:View) {
-            const status=assess(key,view,attempt,colors)
+            const status=assess(key,view,attempt,colors,partial)
             if (status==='contrast' && allowColor) {
               contrastBlocked=true
               needsColor=true
@@ -1162,11 +1192,12 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         if (verified) background={changes:surfaceChanges,evidence:trial.evidence(verified.minima,true)}
       }
       const groups=selected.patch.numbers
+      const minimums=gapMinimums(selected.patch.gapTargets,gaps)
       const dimensions=complete && layoutRisk && groups.length ? await tryDimensions(groups,async(replacements,step,limit)=>{
         ensureFresh()
         batch.send(replacements.length===1 ? {testing:replacements[0],step,limit} : {testingPair:replacements,step,limit})
         return !!await testValues(replacements,true)
-      },selected.patch.numberTargets) : undefined
+      },selected.patch.numberTargets,crowded,minimums) : undefined
       // 优先保留原勾选范围。即使无需调整排版，加选颜色也要从原稿重放，任何警告都不再放行。
       let mixed, extension
       if (pending.length && !dimensions?.choices.length && !dimensions?.pair) {
@@ -1197,6 +1228,19 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           if (await testValues(plan,false)) themed=plan
         }
       }
+      let deferred:PartialTrial|undefined
+      if (complete && layoutRisk && !dimensions?.choices.length && !dimensions?.pair && !mixed?.changes.length && !extension) {
+        const plans=deferralPlans(selected.patch,crowded,minimums)
+        for (const [i,plan] of plans.entries()) {
+          ensureFresh()
+          batch.send({testingDeferred:plan.index,step:i+1,limit:plans.length})
+          const candidate={...plan,tried:i+1,previous:0,review:0}
+          if (await testValues(plan.changes,false,candidate)) {
+            deferred=candidate
+            break
+          }
+        }
+      }
       ensureFresh()
       if (complete) verifyScreens(evidence)
       if (batchKey && batchKey!==snapshotBase(parent,spec,picks)) throw new Error('检查期间方案已变化，请重新检查。')
@@ -1204,7 +1248,11 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const relatedBlocked=relatedRisk && !background && !extension && !mixed?.changes.length && !dimensions?.choices.length && !dimensions?.pair
       const backgroundBlocked=complete && !layoutRisk && trial.canTryBackground() && !background && !extension
       const comparisons=complete?trial.comparisons(themed ?? [...colors.alternatives,...(background?.changes ?? [])]):[]
-      batch.send({done:true,complete,captures,dimensions,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,themed,...colors})
+      const estimates=(extension?.changes ?? mixed?.changes ?? dimensions?.pair ?? dimensions?.choices ?? []).flatMap(({index,value})=>{
+        const minimum=minimums.get(index)
+        return minimum && parseFloat(value)>=minimum ? [{index,minimum:Math.ceil(minimum*100)/100}] : []
+      })
+      batch.send({done:true,complete,captures,dimensions,deferred,gapEstimates:estimates.length?estimates:undefined,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,themed,...colors})
     }
     return result
   })
@@ -1256,23 +1304,23 @@ export async function previewDesign(parent: Run, spec: string, input: unknown, s
   const simulated='simulated' in result ? result.simulated : undefined
   const {from,next}=reading ?? simulated ?? result
   // 放大与间距只用于展示和阅读风险比较。规范与文字色始终以原字号画面为准。
-  const feedback=previewFeedback(from.m,next.m,main,patch,undefined,'',next.dark)
-  if (reading) feedback.warnings.push(...reading.risks.map(x=>x.message))
+  const {targetPairs,...feedback}=previewFeedback(from.m,next.m,main,patch,undefined,'',next.dark,{readingRisks:reading?.risks})
   const selected = new Set(patch.changes.flatMap(change => change.selectors))
-  const frame=(view:{from:ThemeFrame;next:ThemeFrame})=>previewFrame(view,selected)
-  const canTry=(patch.numbers.length>0 && (feedback.layoutRisk || !!reading?.risks.some(r=>r.mode!=='normal'))) ||
+  const normal={from,next,targetPairs}
+  const canTry=((patch.numbers.length>0 || (patch.summary.groups>1 && patch.numberTargets.size>0)) &&
+    (feedback.layoutRisk || !!reading?.risks.some(r=>r.mode!=='normal'))) ||
     (feedback.canTryColor && feedback.onlyContrast)
   const details={canTry,pageDark:next.m.pageTheme?.dark,review:auditDesign(spec,next.m).review,...feedback}
   if (reading) {
-    const info={...details,previous:auditDesign(spec,from.m).review,riskModes:reading.risks.map(r=>r.mode)}
+    const info={...details,previous:auditDesign(spec,from.m).review}
     if (key && snapshots) {
       if (identify?.()!==key || stopped?.()) throw new Error('阅读记录或修正内容已变化，请重新测量。')
-      const frames={normal:frame(reading),large:frame(reading.display('large')),spacing:frame(reading.display('spacing'))}
+      const frames=readingFrames(normal,reading.display,selected)
       return {...info,...encodeFrame(frames[selectedMode]),snapshot:snapshots.save(key,frames,info)}
     }
-    return {...info,...encodeFrame(frame(reading.display(selectedMode)))}
+    return {...info,...encodeFrame(previewFrame(selectedMode==='normal'?normal:reading.display(selectedMode),selected))}
   }
-  return {...details,...encodeFrame(frame(simulated ?? result),size!==undefined),
+  return {...details,...encodeFrame(previewFrame(normal,selected),size!==undefined),
     ...(size===undefined?{}:{previous:auditDesign(spec,from.m).review})}
 }
 
@@ -1304,8 +1352,10 @@ export async function repairDesign(parent: Run, spec: string, input: unknown, st
     run.baselineSha = parent.baselineSha
     finish(run,base,next,[...prune(run,base,next),...verify(c,base,next)],spec)
   }
-  const crowd=crowdedTargets(from.m,next.m)
-  if (crowd) run.findings.push(crowd)
+  const crowd=targetCrowding(from.m,next.m)
+  if (crowd) run.findings.push(...crowd.findings)
+  const clipped=clippedTargets(from.m,next.m)
+  if (clipped) run.findings.push(clipped)
   saveRun(run)
   return run
 }

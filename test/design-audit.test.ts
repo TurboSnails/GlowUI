@@ -1,10 +1,11 @@
 import { test } from 'node:test'
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { withBrowser } from '../src/browser.ts'
-import { designPatch, designPicks, inkTrial, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
+import { designPatch, designPicks, gapMinimums, inkTrial, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
 import { mergeChanges, toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
-import { auditDesign } from '../src/design-audit.ts'
+import { auditDesign, type AuditTargets } from '../src/design-audit.ts'
 
 const spec = `---
 name: Shop
@@ -580,6 +581,101 @@ test('相同间距按边与行列独立选择，保留其他方向的锁定、�
       assert.equal(await page.locator('aside').evaluate(e=>getComputedStyle(e).padding),'8px 13px')
       assert.equal(await page.locator('header').evaluate(e=>getComputedStyle(e).gap),'8px 13px')
       assert.equal(await page.locator('nav').evaluate(e=>getComputedStyle(e).gap),'16px 8px')
+    } finally {await page.close()}
+  })
+})
+
+test('风险控件排在勾选列表末尾时，优先试算这两组且不更改原选择顺序',async()=>{
+  const groups=Array.from({length:8},(_,index)=>[{index,value:'8px'}])
+  const targets=new Map(groups.map(([p])=>[p.index,new Set([p.index<6?'#banner':'#buy'+p.index])]))
+  const order:number[][]=[]
+  const result=await tryDimensions(groups,async picks=>{
+    order.push(picks.map(p=>p.index))
+    return picks.length===2
+  },targets,new Set(['#buy6','#buy7']))
+  assert.deepEqual(order,[[6],[7],[0],[1],[2],[3],[6,7]])
+  assert.deepEqual(result.pair,[groups[6][0],groups[7][0]])
+  assert.equal(groups[0][0].index,0)
+})
+
+test('购票页实测 16 种样式，五组偏差的 120 种勾选顺序都能试到唯一通过的搭配',async()=>{
+  const html=readFileSync(new URL('./fixtures/ticket-quantities.html',import.meta.url),'utf8')
+  const spec='---\nname: Tickets\nspacing:\n  thin: 2px\n  wide: 8px\n---\n# Tickets'
+  await withBrowser(async b=>{
+    const page=await b.newPage({viewport:{width:320,height:740}})
+    try {
+      await page.setContent(html)
+      const from=await measure(page,'preview'), report=auditDesign(spec,from)
+      const picks=report.rows.flatMap((r,index)=>r.status==='review'?[{index,value:r.recommendation!.value}]:[])
+      const {numbers,numberTargets}=designPatch(spec,from,[],report,picks)
+      assert.equal(numbers.length,5)
+      assert.ok(numbers.every(group=>group.length===1))
+      const plans=[[],...numbers,...numbers.flatMap((a,i)=>numbers.slice(i+1).map(b=>a.concat(b)))]
+      const valid=new Set<string>(), crowded=new Set<string>()
+      const key=(plan:{index:number}[])=>plan.map(x=>x.index).sort().join(',')
+      for (const plan of plans) {
+        const values=picks.map(p=>plan.find(r=>r.index===p.index) ?? p)
+        const patch=designPatch(spec,from,[],report,values)
+        await page.setContent(html)
+        await page.addStyleTag({content:toCss(patch.changes,true)})
+        const next=await measure(page,'preview')
+        const result=previewFeedback(from,next,next,patch,undefined,'',false,plan.length?{}:{crowded})
+        if (!result.warnings.length) valid.add(key(plan))
+      }
+      assert.equal(valid.size,1)
+      const permutations=<T>(items:T[]):T[][]=>items.length?
+        items.flatMap(t=>permutations(items.filter(x=>x!==t)).map(rest=>[t,...rest])):[[]]
+      const orders=permutations(numbers)
+      assert.equal(orders.length,120)
+      for (const order of orders) {
+        const result=await tryDimensions(order,async plan=>valid.has(key(plan)),numberTargets,crowded)
+        assert.ok(result.pair)
+        assert.equal(result.pairsTried,1)
+      }
+    } finally {await page.close()}
+  })
+})
+
+test('间距估算只重排已选组的规范值，整页复查不通过时继续试原顺序的其他档位',async()=>{
+  const minimums=gapMinimums(new Map([['first',0],['second',0]]),new Map([['first',8],['second',9],['unselected',14]]))
+  assert.deepEqual([...minimums],[[0,9]])
+  const group=['8px','7px','12px','16px'].map(value=>({index:0,value}))
+  const order:string[]=[]
+  const result=await tryDimensions([group],async ([p])=>{
+    order.push(p.value)
+    return p.value==='8px'
+  },new Map(),new Set(),minimums)
+  assert.deepEqual(order,['12px','16px','8px'])
+  assert.deepEqual(result.choices,[group[0]])
+  assert.deepEqual(group.map(p=>p.value),['8px','7px','12px','16px'])
+  const rejected=await tryDimensions([group],async()=>false,new Map(),new Set(),minimums)
+  assert.deepEqual(rejected.choices,[])
+})
+
+test('暂缓时核对截图六处示例之外的偏差，拒绝转移到新位置或间接覆盖原值',async()=>{
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    try {
+      const inspect=async (early:string,late:string,header='8px')=>{
+        await page.setContent('<style>div{padding-top:7px}header{padding-left:'+header+'}</style>'+
+          '<header>日期</header>'+'<div>场次</div>'.repeat(6)+
+          '<div style="padding-top:'+early+'">早场</div><div style="padding-top:'+late+'">晚场</div>')
+        const m=await measure(page,'preview'), hits:AuditTargets=new Map()
+        const report=auditDesign(spec,m,hits)
+        return {m,hits,report}
+      }
+      const original=await inspect('7px','8px','5px')
+      const {report,m}=original
+      const picks=['7px','5px'].map(actual=>({index:report.rows.findIndex(r=>r.actual===actual),value:'8px'}))
+      const held=designPatch(spec,m,[],report,picks).numberReviews.get(picks[0].index)
+      assert.equal(held?.size,7)
+      const moved=await inspect('8px','7px')
+      assert.ok(moved.report.review<report.review)
+      assert.equal(preservesReviews(original.hits,moved.hits),false)
+      const missing=await inspect('8px','8px')
+      assert.equal(preservesReviews(original.hits,missing.hits,held),false)
+      const retained=await inspect('7px','8px')
+      assert.equal(preservesReviews(original.hits,retained.hits,held),true)
     } finally {await page.close()}
   })
 })

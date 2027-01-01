@@ -2,7 +2,7 @@ import { auditDesign, eligibleInk, inkBackground, nearbyColors, recommendInk, ty
 import { hex } from './designmd.ts'
 import { check, contrast, minimumContrast, onScreen } from './check.ts'
 import { colorMath } from './color-math.ts'
-import { crowdedTargets } from './target-spacing.ts'
+import { clippedTargets, gapKey, mergeGapHints, targetCrowding, type GapHints } from './target-spacing.ts'
 import type { Measurement, Node } from './measure.ts'
 import { currentValue, DIRECTIONS, RADIUS_PROPERTIES, resolveChanges, type Change, type ResolvedChange, type ThemeColors } from './patch.ts'
 
@@ -49,6 +49,8 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
   const fills:typeof inks=[]
   const numbers:DesignPick[][]=[]
   const numberTargets=new Map<number,Set<string>>()
+  const numberReviews=new Map<number,Set<string>>()
+  const gapTargets=new Map<string,number>()
   const match=(old:DesignAudit['rows'][number])=>{
     const row=measured.rows.find(x=>x.status==='review' && x.label===old.label && x.actual===old.actual && x.expected===old.expected)
     return row && row.count===old.count && JSON.stringify(row.locations)===JSON.stringify(old.locations) ? row : undefined
@@ -75,9 +77,12 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
       const distance=(v:string)=>Math.abs(parseFloat(v)-parseFloat(row.actual))
       const others=choices.filter(v=>v!==value && distance(v)<=direction.maxDelta[property])
         .sort((a,b)=>distance(a)-distance(b)).map(value=>({index,value}))
-      if (others.length) {
-        numbers.push(others)
-        numberTargets.set(index,new Set(hits.map(hit=>hit.node.selector)))
+      if (others.length) numbers.push(others)
+      // 只有一档时没有可替换的值，但仍可试算暂缓本组。
+      numberTargets.set(index,new Set(hits.map(hit=>hit.node.selector)))
+      if (picks.length>1) numberReviews.set(index,reviewKeys(new Map([[row,hits]])))
+      for (const {node,properties} of hits) for (const name of properties) {
+        if (name==='row-gap' || name==='column-gap') gapTargets.set(gapKey(node.selector,name),index)
       }
     }
     for (const {node,properties} of hits) {
@@ -112,7 +117,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     const choices=row.choices.filter(v=>old.choices!.includes(v))
     if (choices.length) relatedInks.push({index,actual:row.actual,choices,selectors:hits.map(t=>t.node.selector)})
   }
-  return {changes, inks, fills, typography, relatedInks, numbers, numberTargets, pageTheme, summary:{groups:picks.length,count,previous:report.review}}
+  return {changes, inks, fills, typography, relatedInks, numbers, numberTargets, numberReviews, gapTargets, pageTheme, summary:{groups:picks.length,count,previous:report.review}}
 }
 
 export const trialLimit=6
@@ -133,13 +138,14 @@ function related(a:Set<string>,b:Set<string>) {
   return containsParent(a,b) || containsParent(b,a)
 }
 
-function dimensionPairs(groups:DesignPick[][],targets:Map<number,Set<string>>) {
-  const pairs:{a:DesignPick[];b:DesignPick[];near:boolean}[]=[]
+function dimensionPairs(groups:DesignPick[][],targets:Map<number,Set<string>>,priority:Set<number>) {
+  const pairs:{a:DesignPick[];b:DesignPick[];near:boolean;hits:number}[]=[]
   for (const [i,a] of groups.entries()) for (const b of groups.slice(i+1)) {
     const left=targets.get(a[0].index),right=targets.get(b[0].index)
-    pairs.push({a,b,near:!!left && !!right && related(left,right)})
+    const hits=Number(priority.has(a[0].index))+Number(priority.has(b[0].index))
+    pairs.push({a,b,hits,near:!!left && !!right && related(left,right)})
   }
-  pairs.sort((x,y)=>Number(y.near)-Number(x.near))
+  pairs.sort((x,y)=>y.hits-x.hits || Number(y.near)-Number(x.near))
   // 每组已按离原值的距离排序，先拿两边最近的一档，再逐步放宽。只构造本轮会测试的组合。
   const plan:DesignPick[][]=[]
   for (let rank=0;rank<trialLimit;rank++) {
@@ -152,9 +158,71 @@ function dimensionPairs(groups:DesignPick[][],targets:Map<number,Set<string>>) {
   return plan
 }
 
+// 同一组可能覆盖多个容器、尺寸和阅读模式，取最高的估算值，不暴露选择器。
+export function gapMinimums(targets:Map<string,number>,hints:GapHints) {
+  const minimums=new Map<number,number>()
+  for (const [key,value] of hints) {
+    const index=targets.get(key)
+    if (index!==undefined) minimums.set(index,Math.max(value,minimums.get(index) ?? 0))
+  }
+  return minimums
+}
+
+function rankDimensions(groups:DesignPick[][],targets:Map<number,Set<string>>,crowded:Set<string>,minimums:Map<number,number>) {
+  // 两排按钮可能各需改一项。试算次数有限，先试直接作用在风险控件上的组。
+  const priority=new Set<number>()
+  if (crowded.size) for (const [index,nodes] of targets) if ([...nodes].some(s=>crowded.has(s))) priority.add(index)
+  if (minimums.size) {
+    // 只有已勾选、同方向且在微调范围内的值可以提前。估计不足的值保留在后面供实测。
+    groups=groups.map(group=>{
+      const index=group[0].index, minimum=minimums.get(index)
+      if (!minimum) return group
+      const enough=(p:DesignPick)=>parseFloat(p.value)>=minimum
+      if (group.some(enough)) priority.add(index)
+      return group.slice().sort((a,b)=>Number(enough(b))-Number(enough(a)))
+    })
+  }
+  if (priority.size) groups=groups.slice().sort((a,b)=>Number(priority.has(b[0].index))-Number(priority.has(a[0].index)))
+  return {groups,priority}
+}
+
+// 完整方案没有通过才试暂缓一组。先不动其余选项，再尝试同时替换另一组的首选档。
+export function deferralPlans(patch:ReturnType<typeof designPatch>,crowded:Set<string>,minimums:Map<number,number>) {
+  if (patch.summary.groups<2) return []
+  const {groups,priority}=rankDimensions(patch.numbers,patch.numberTargets,crowded,minimums)
+  const rank=(index:number)=>Number(priority.has(index) || minimums.has(index))
+  const indexes=[...patch.numberTargets.keys()].sort((a,b)=>rank(b)-rank(a) ||
+    patch.numberTargets.get(a)!.size-patch.numberTargets.get(b)!.size)
+  const plans:{index:number;changes:DesignPick[]}[]=indexes.slice(0,trialLimit).map(index=>({index,changes:[]}))
+  for (const index of indexes) for (const [pick] of groups) {
+    if (plans.length===trialLimit) return plans
+    if (index!==pick.index) plans.push({index,changes:[pick]})
+  }
+  return plans
+}
+
+// 逐个属性核对全部命中，避免其他位置出现的新偏差被总数下降掩盖。
+function reviewKeys(targets:AuditTargets) {
+  const result=new Set<string>()
+  for (const [row,hits] of targets) for (const {node,properties} of hits) {
+    for (const prop of properties.length?properties:[row.label])
+      result.add(JSON.stringify([node.selector,prop,row.actual,row.expected]))
+  }
+  return result
+}
+
+export function preservesReviews(before:AuditTargets,after:AuditTargets,held?:Set<string>) {
+  const prior=reviewKeys(before), next=reviewKeys(after)
+  for (const key of next) if (!prior.has(key)) return false
+  // 其他改动可能通过继承或相对单位改变暂缓项。确认它在主画面仍为原值。
+  if (held) for (const key of held) if (!next.has(key)) return false
+  return true
+}
+
 // 每轮每组试一档。只有单项没有通过时才继续试两项，找到一组后即停。
-export async function tryDimensions(groups:DesignPick[][], test:(picks:DesignPick[],step:number,limit:number)=>Promise<boolean>,
-  targets=new Map<number,Set<string>>()) {
+export async function tryDimensions(input:DesignPick[][], test:(picks:DesignPick[],step:number,limit:number)=>Promise<boolean>,
+  targets=new Map<number,Set<string>>(),crowded=new Set<string>(),minimums=new Map<number,number>()) {
+  const {groups,priority}=rankDimensions(input,targets,crowded,minimums)
   const limit=Math.min(trialLimit,groups.reduce((sum,group)=>sum+group.length,0))
   const choices:DesignPick[]=[]
   let tried=0
@@ -170,7 +238,7 @@ export async function tryDimensions(groups:DesignPick[][], test:(picks:DesignPic
     if (!pending) break
   }
   if (choices.length || groups.length<2) return {tried,choices}
-  const pairs=dimensionPairs(groups,targets)
+  const pairs=dimensionPairs(groups,targets,priority)
   let pairsTried=0
   for (const pair of pairs) {
     if (await test(pair,++pairsTried,pairs.length)) return {tried,choices,pairsTried,pair}
@@ -330,7 +398,9 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
 }
 
 // 预览只返回数值与提示，不把页面文字、元素路径或补丁内容发给浏览器。
-export function previewFeedback(from:Measurement,next:Measurement,main:Measurement,patch:ReturnType<typeof designPatch>,batch?:ReturnType<typeof inkTrial>,size='',dark?:boolean) {
+export function previewFeedback(from:Measurement,next:Measurement,main:Measurement,patch:ReturnType<typeof designPatch>,
+  batch?:ReturnType<typeof inkTrial>,size='',dark?:boolean,
+  {readingRisks,crowded,gaps}:{readingRisks?:{mode:string;message:string}[];crowded?:Set<string>;gaps?:GapHints}={}) {
   const warnings:string[]=[]
   if (patch.pageTheme) {
     if (next.pageTheme?.source!==patch.pageTheme.source || from.pageTheme?.source!==patch.pageTheme.source || from.pageTheme.dark!==next.pageTheme.dark)
@@ -388,8 +458,14 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
   const findings=check(from,next)
   const layout=new Set(findings.map(f=>f.rule))
   const prior=warnings.length
-  const crowd=crowdedTargets(from,next)
-  if (crowd) warnings.push(crowd.message)
+  const clipped=clippedTargets(from,next)
+  if (clipped) warnings.push((readingRisks?'原字号 · ':'')+clipped.message)
+  const crowd=targetCrowding(from,next)
+  if (crowd) {
+    warnings.push((readingRisks?'原字号 · ':'')+crowd.message)
+    if (crowded) for (const selector of crowd.selectors) crowded.add(selector)
+    if (gaps) mergeGapHints(gaps,crowd.gaps)
+  }
   if (layout.has('overflow-x')) warnings.push('页面横向溢出增加。')
   if (layout.has('text-clipped')) warnings.push('文字裁切增加。')
   if (layout.has('text-overlap')) warnings.push('出现新的文字重叠。')
@@ -404,7 +480,11 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
   if (findings.some(f=>f.level==='fail' && !['overflow-x','text-clipped','text-overlap'].includes(f.rule)))
     warnings.push('内容、状态或布局出现其他变化，请检查整屏。')
   const onlyContrast=contrastWarnings>0 && contrastWarnings===warnings.length
-  return {warnings,alternatives:batch?[]:trial.result().alternatives,readings,layoutRisk,onlyContrast,canTryColor:trial.canTryColor()}
+  const modes=new Set(readingRisks?.map(r=>r.mode))
+  if (readingRisks && (crowd || clipped)) modes.add('normal')
+  if (readingRisks) warnings.push(...readingRisks.map(r=>r.message))
+  return {warnings,alternatives:batch?[]:trial.result().alternatives,readings,layoutRisk,onlyContrast,
+    canTryColor:trial.canTryColor(),targetPairs:crowd?.pairs,riskModes:[...modes]}
 }
 
 export function verifyDesignPatch(m: Measurement, changes: ResolvedChange[]) {

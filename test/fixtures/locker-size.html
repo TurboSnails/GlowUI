@@ -5,12 +5,14 @@
 <title>寄存柜预约</title>
 <style>
   * { box-sizing:border-box }
-  body { margin:0; background:#f1f4ef; color:#153d35; font:16px/24px system-ui,sans-serif }
+  body { margin:0; background:#f1f4ef; color:#153d35; font:16px/1.5 system-ui,sans-serif }
   main { container-type:inline-size; width:min(92%,354px); margin:0 auto }
-  h1 { font:600 20px/28px system-ui,sans-serif; margin:8px 0 }
+  h1 { font:600 20px/1.4 system-ui,sans-serif; margin:8px 0 }
   section { background:white; border-radius:12px; padding:8px; display:flex; align-items:center; justify-content:space-between }
   small { display:block; color:#4f685d; font-size:14px }
   div { display:flex; align-items:center }
+  section + section { margin-top:8px }
+  section + section div { gap:8px }
   button { display:flex; border:0; background:#155944; color:white; padding:4px }
   button:first-child { background:#dcefe8; color:#155944 }
   svg { width:20px; height:20px; stroke:currentColor; stroke-width:2 }
@@ -24,6 +26,13 @@
     <div>
       <button aria-label="减少数量"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8H13"/></svg></button>
       <button aria-label="增加数量"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8H13M8 3V13"/></svg></button>
+    </div>
+  </section>
+  <section>
+    <span>小号柜 · 1 个<small>可放随身背包</small></span>
+    <div>
+      <button aria-label="减少小号柜数量"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8H13"/></svg></button>
+      <button aria-label="增加小号柜数量"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8H13M8 3V13"/></svg></button>
     </div>
   </section>
 </main>

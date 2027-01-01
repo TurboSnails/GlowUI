@@ -33,6 +33,8 @@
 .design-audit .preview-risk{border-left:3px solid var(--accent);padding-left:10px;margin:8px 0 12px;font-size:14px}
 .design-audit .preview-risk p{margin:4px 0}
 .design-audit .preview-risk button{min-height:36px;margin:4px 8px 0 0}
+.design-audit .tap-picker:not([hidden]){display:flex;flex-wrap:wrap;gap:4px 10px;align-items:center;margin:4px 0}
+.design-audit .tap-picker select{font:inherit;max-width:100%;min-height:36px;padding:4px 8px}
 .design-audit .trial-undo:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin:8px 0;font-size:14px}
 .design-audit .trial-undo button{min-height:36px;font-size:13px}
 .design-audit .preview-all{margin:8px 0 14px;font-size:14px}
@@ -45,6 +47,8 @@
 @container (min-width:480px){.design-audit .preview-all li>button{width:clamp(178px,35cqi,230px)}}
 .design-audit .preview-all .risk{color:var(--accent);font-weight:600}
 .design-audit .preview-all .scope{margin:3px 0}
+.design-audit .defer-option{border-left:3px solid var(--accent);padding-left:10px;line-height:1.6;margin:12px 0}
+.design-audit .defer-option button{margin-top:4px}
 .design-audit .color-proof{border-top:1px solid var(--line);margin:10px 0;max-width:720px}
 .design-audit .color-proof summary{line-height:1.6}
 .design-audit .color-proof table{width:100%;table-layout:fixed;border-collapse:collapse;font-size:13px;font-variant-numeric:tabular-nums}
@@ -60,7 +64,10 @@
 .design-audit .has-batch .pair-choice{display:none}
 .design-audit .preview-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:6px}
 .design-audit .preview-frame{position:relative;overflow:hidden;outline:1px solid var(--line);border-radius:4px;margin:4px auto 0;aspect-ratio:var(--ratio);max-width:min(100%,calc(36dvh * var(--ratio)))}
-.design-audit .preview-frame img{position:absolute;display:block;margin:0;padding:0;border:0;border-radius:0;max-width:none;max-height:none}
+.design-audit .preview-frame .preview-layer{position:absolute}
+.design-audit .preview-frame img{display:block;width:100%;height:100%;margin:0;padding:0;border:0;border-radius:0;max-width:none;max-height:none}
+.design-audit .tap-marker{position:absolute;pointer-events:none;border-radius:3px;box-shadow:inset 0 0 0 1px white,0 0 0 2px #a1360a,0 0 0 3px white}
+@media(forced-colors:active){.design-audit .tap-marker{outline:2px solid CanvasText;outline-offset:-2px}}
 .design-audit .preview-pair b{font-size:13px;color:var(--muted)}
 .design-audit .preview-pair div:last-child>b{color:var(--accent)}
 @container (max-width:480px){.design-audit .preview-pair{grid-template-columns:minmax(0,1fr);gap:8px}}
@@ -187,6 +194,10 @@ function designBatch(region,records,source,show,offer,rows) {
         status.textContent='正在复核加选文字颜色的效果 '+row.step+' / '+row.limit+'，当前勾选不变。'
         return
       }
+      if (row.testingDeferred!==undefined) {
+        status.textContent='正在试算暂缓'+rows[row.testingDeferred].label+'的效果 '+row.step+' / '+row.limit+'，当前勾选不变。'
+        return
+      }
       if (row.testingPair || row.testingMix) {
         const names=(row.testingPair || row.testingMix).map(x=>rows[x.index].label+' '+pickText(x))
         status.textContent=(row.testingMix?'正在复核排版和文字色 ':'正在试算组合 ')+row.step+' / '+row.limit+' · '+names.join(' + ')
@@ -214,6 +225,20 @@ function designBatch(region,records,source,show,offer,rows) {
         }
         if (incomplete) return
         captures=row.captures
+        if (row.deferred) {
+          const {index,changes,previous,review}=row.deferred
+          const keep=picks.find(p=>p.index===index)
+          if (!keep) return
+          const action=offer([{...keep,checked:false},...changes],run)
+          if (!action) return
+          const held=rows[index]
+          const adjust=changes.map(p=>rows[p.index].label+'改为 '+pickText(p)+'。').join('')
+          advice.append(el('div',{className:'defer-option'},
+            el('strong',{},'可暂缓一组 · 主画面待核对 '+previous+' → '+review),
+            el('p',{},held.label+'保留原值 '+held.actual+'，'+held.count+' 处仍需核对。'+adjust),
+            el('p',{className:'scope'},'其余改动已在所查画面复核，未发现预览风险。试用会取消这组勾选并重新检查。'),action))
+          return
+        }
         function showContrast(plan) {
           for (const {index,minimum,before,after,dark} of plan.evidence) {
             const pick=plan.changes.find(x=>x.index===index)
@@ -252,6 +277,10 @@ function designBatch(region,records,source,show,offer,rows) {
             row.relatedBlocked?'文字对比度不足。加选关联文字色也未找到能通过全部检查的搭配，请核对各处背景。':
             row.contrastBlocked?'部分排版值会使文字对比度不足，未找到通过所有检查的组合。请核对文字色和背景。':
             '这次没有找到能消除预览风险的替代值，请核对容器宽度和排版。'
+          if (row.gapEstimates?.length) {
+            const estimates=row.gapEstimates.map(({index,minimum})=>rows[index].label+'约需 '+minimum+'px')
+            advice.append(el('p',{className:'scope'},'按控件尺寸不变估算，'+estimates.join('，')+'。'))
+          }
           advice.append(el('p',{className:'scope'},counts+summary))
           if (row.extension) for (const i of row.extension.added) {
             advice.append(el('p',{className:'scope'},'尚未勾选 · '+rows[i].label+' '+rows[i].actual+'，将同时修改整组 '+rows[i].count+' 处。'))
@@ -382,39 +411,73 @@ function designPreview(picture, source, run, menus, apply) {
     })
     if (!available()) return null
     const {index,value}=changes[0], row=run.designAudit.rows[index]
-    const label=!added.length && changes.some(x=>x.themes) && changes.every(x=>x.value.startsWith('#'))?'分主题试用 · '+changes.map(x=>'原色 '+run.designAudit.rows[x.index].actual+' → '+pickText(x)).join('，'):
+    function fieldName(x) {
+      const r=run.designAudit.rows[x.index]
+      return changes.some(y=>x!==y && run.designAudit.rows[y.index].label===r.label)?r.label+'（原值 '+r.actual+'）':r.label
+    }
+    const defer=changes[0].checked===false
+    const label=defer?'暂缓'+row.label+'，试用其余 '+(selection.length-1)+' 组':
+      !added.length && changes.some(x=>x.themes) && changes.every(x=>x.value.startsWith('#'))?'分主题试用 · '+changes.map(x=>'原色 '+run.designAudit.rows[x.index].actual+' → '+pickText(x)).join('，'):
       added.length || changes.length>1?(added.length?'加选并试用 · ':'一起试用 · ')+changes.map(x=>{
       const row=run.designAudit.rows[x.index]
-      return row.label+' '+(added.includes(x.index)?row.actual:menus.get(x.index).selectedOptions[0].textContent)+' → '+pickText(x)
+      return fieldName(x)+' '+(added.includes(x.index)?row.actual:menus.get(x.index).selectedOptions[0].textContent)+' → '+pickText(x)
     }).join('，'):
       row.label.endsWith('背景色')?'试用'+row.label+' '+menus.get(index).value+' → '+value:
       value.startsWith('#')?'试用 '+value+'（原色 '+row.actual+'）':'试用'+row.label+' '+value+'（当前选择 '+menus.get(index).value+'，原值 '+row.actual+'）'
     return el('button',{type:'button',onclick:()=>{
       if (!available()) return
-      const previous=changes.map(({index})=>selection.find(p=>p.index===index) ?? {index,value:menus.get(index).value,checked:false})
+      const previous=defer?selection:changes.map(({index})=>selection.find(p=>p.index===index) ?? {index,value:menus.get(index).value,checked:false})
       apply(changes)
-      undoText.textContent='已试用'+changes.map(x=>run.designAudit.rows[x.index].label+' '+pickText(x)).join('、')
+      undoText.textContent=defer?'已暂缓'+row.label+'，保留 '+row.actual+'。'+changes.slice(1).map(x=>'已试用'+fieldName(x)+' '+pickText(x)).join('、'):
+        '已试用'+changes.map(x=>fieldName(x)+' '+pickText(x)).join('、')
       undoRow.hidden=false
       undo.onclick=()=>{
-        apply(previous)
+        apply(previous,defer)
         status.focus({preventScroll:true})
       }
       if (again) again()
       else status.focus({preventScroll:true})
     }},label)
   }
-  function display({png,before,width,height,boxes,review,canTry,pageDark,previous=run.designAudit.review,warnings=[],alternatives=[],readings=[],riskModes=[],reused,fromBatch}) {
+  function display({png,before,width,height,boxes,targetPairs,review,canTry,pageDark,previous=run.designAudit.review,warnings=[],alternatives=[],readings=[],riskModes=[],reused,fromBatch}) {
     const src = {before:before?'data:image/png;base64,'+before:picture(), after:'data:image/png;base64,'+png}
     const labels = {before:'修正前',after:'修正预览'}
-    const crop = boxes.length ? changeCrop(boxes,width/height) : {x:0,y:0,w:100,h:100}
     const pair = el('div',{className:'preview-pair'})
-    for (const key of ['before','after']) {
+    const views = ['before','after'].map(key=>{
       const image = el('img',{src:src[key],alt:labels[key]+'截图'})
-      Object.assign(image.style,{width:10000/crop.w+'%',height:10000/crop.h+'%',left:-100*crop.x/crop.w+'%',top:-100*crop.y/crop.h+'%'})
-      const frame = el('div',{className:'preview-frame'},image)
-      frame.style.setProperty('--ratio',String(width*crop.w/(height*crop.h)))
+      const layer = el('div',{className:'preview-layer'},image)
+      const frame = el('div',{className:'preview-frame'},layer)
       pair.append(el('div',{},el('b',{},labels[key]),frame))
+      return {key,frame,layer,image}
+    })
+    // 前后共用取景范围，标记跟随各自原图缩放，整屏对照和另存仍用原始截图。
+    let target=targetPairs?.[0]
+    function locate(active) {
+      const area=active?[...target.before,...target.after]:boxes
+      const crop=area.length?changeCrop(area,width/height):{x:0,y:0,w:100,h:100}
+      // 窄屏并排放着行名和操作按钮，定位时保留整行，避免丢掉识别按钮所需的上下文。
+      if (width<=480 && (active || crop.w>=75)) Object.assign(crop,{x:0,w:100})
+      if (width<=480 && active) {
+        const pad=(modes.value==='large'?44:24)*100/height
+        crop.y=Math.max(0,Math.min(...area.map(b=>b.y))-pad)
+        crop.h=Math.min(100,Math.max(...area.map(b=>b.y+b.h))+pad)-crop.y
+      }
+      for (const {key,frame,layer,image} of views) {
+        frame.style.setProperty('--ratio',String(width*crop.w/(height*crop.h)))
+        Object.assign(layer.style,{width:10000/crop.w+'%',height:10000/crop.h+'%',left:-100*crop.x/crop.w+'%',top:-100*crop.y/crop.h+'%'})
+        layer.querySelectorAll('.tap-marker').forEach(m=>m.remove())
+        image.removeAttribute('aria-description')
+        if (!active) continue
+        const positions=target[key].map(({x,y,w,h})=>{
+          const mark=el('span',{className:'tap-marker','aria-hidden':'true'})
+          Object.assign(mark.style,{left:x+'%',top:y+'%',width:w+'%',height:h+'%'})
+          layer.append(mark)
+          return '距左 '+Math.round(x*width/100)+'、距顶 '+Math.round(y*height/100)+'，大小 '+Math.round(w*width/100)+' × '+Math.round(h*height/100)
+        })
+        image.setAttribute('aria-description',positions.length?'两个控件的位置和尺寸（CSS 像素）为'+positions.join(' 和 '):'原图未找到对应的两个控件。')
+      }
     }
+    locate(!!target)
     expand.hidden = false
     const record=fits.find(x=>x.key===sizes.value)
     if (record?.original && pageDark!==undefined) sizes.selectedOptions[0].textContent=previewSizeName(record,pageDark)
@@ -429,6 +492,27 @@ function designPreview(picture, source, run, menus, apply) {
     if (readings.length) status.append(el('div',{},readings.join(' ')))
     if (warnings.length) {
       const risk=el('div',{className:'preview-risk'},el('p',{role:'alert'},warnings.join(' ')))
+      if (target) {
+        const focus=el('input',{type:'checkbox',checked:true})
+        risk.append(el('label',{className:'risk-filter'},focus,'定位易误触的两个控件'))
+        const picker=el('div',{className:'tap-picker'})
+        if (targetPairs.length>1) {
+          const menu=el('select',{'aria-label':'查看易误触的控件'},targetPairs.map((_,i)=>
+            el('option',{value:String(i)},(i+1)+' / '+targetPairs.length)))
+          const detail=el('span',{role:'status',textContent:target.detail})
+          menu.onchange=()=>{
+            target=targetPairs[menu.selectedIndex]
+            detail.textContent=target.detail
+            locate(true)
+          }
+          picker.append(menu,detail)
+          risk.append(picker)
+        }
+        focus.onchange=()=>{
+          picker.hidden=!focus.checked
+          locate(focus.checked)
+        }
+      }
       for (const option of modes.options) {
         if (!option.selected && riskModes.includes(option.value))
           risk.append(el('button',{type:'button',onclick:()=>showPreview(sizes.value,option.value,true)},'查看'+option.textContent))
@@ -552,7 +636,8 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
     const hint = el('span',{role:'status',className:'scope'})
     const menus=new Map(), fields=new Map()
     // 同时更新全部选项，只触发一次预览，避免显示只改了一半的结果。
-    const preview = canPick && source ? designPreview(picture,source,run,menus,changes=>{
+    const preview = canPick && source ? designPreview(picture,source,run,menus,(changes,restoreOrder=false)=>{
+      if (restoreOrder) selected.clear()
       for (const {checked=true,...pick} of changes) {
         const {box,target,choose}=fields.get(pick.index)
         box.checked=checked

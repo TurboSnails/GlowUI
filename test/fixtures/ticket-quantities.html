@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>选择票数</title>
+<style>
+  * { box-sizing:border-box }
+  body { margin:0; font:16px/1.5 system-ui,sans-serif; background:#f4f2ee; color:#292744 }
+  main { max-width:390px; margin:auto; padding:8px }
+  header { margin:6px 0 7px 3px }
+  h1 { margin:0; font-size:20px }
+  section { display:flex; justify-content:space-between; align-items:center; padding:8px; background:white }
+  section + section { margin-top:8px }
+  small { display:block; font-size:13px; color:#484661 }
+  div { display:flex }
+  button { border:0; background:#443579; color:white; padding:4px; display:flex }
+  button:first-child { background:#eae8fa; color:#352468 }
+  svg { width:20px; height:20px; stroke:currentColor; stroke-width:2 }
+  #children button { padding:4.5px }
+  @media(max-width:350px) {
+    svg { width:16px; height:16px }
+    #children svg { width:18px; height:18px }
+  }
+</style>
+<main>
+  <header><h1>选择票数</h1><small>周六下午场</small></header>
+  <section>
+    <span>成人票 · 2 张<small>每张 48 元</small></span>
+    <div>
+      <button id="adult-minus" aria-label="减少成人票"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8H13"/></svg></button>
+      <button aria-label="增加成人票"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8H13M8 3V13"/></svg></button>
+    </div>
+  </section>
+  <section id="children">
+    <span>儿童票 · 1 张<small>每张 24 元</small></span>
+    <div>
+      <button aria-label="减少儿童票"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8H13"/></svg></button>
+      <button aria-label="增加儿童票"><svg aria-hidden="true" viewBox="0 0 16 16"><path d="M3 8H13M8 3V13"/></svg></button>
+    </div>
+  </section>
+</main>
+</html>
