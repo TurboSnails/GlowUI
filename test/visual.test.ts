@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { crc32 } from 'node:zlib'
 import { PNG } from 'pngjs'
 import { visualReport } from '../src/visual-report.ts'
+import { previewRegions } from '../src/visual-diff.ts'
 import { compareFiles } from '../src/scene.ts'
 
 const example = 'test/fixtures/roborazzi/'
@@ -20,6 +21,13 @@ test('两张 PNG 原结论不变，附图时能定位两处离散变化和角落
   writeFileSync(a,PNG.sync.write(png))
   for (const [x,y] of [[112,59],[6,3],[8,3],[17,9],[4,38],[4,39]]) png.data[(y*png.width+x)*4]=0
   writeFileSync(b,PNG.sync.write(png))
+  const preview=previewRegions(readFileSync(a),readFileSync(b))!
+  assert.equal(preview.total,3)
+  assert.deepEqual(preview.boxes.at(-1),{x:11200/113,y:5900/60,w:100/113,h:100/60})
+  const oversize=Buffer.from(readFileSync(a))
+  oversize.writeUInt32BE(150000,16)
+  assert.equal(previewRegions(oversize,oversize),undefined)
+  assert.equal(previewRegions(readFileSync(a),oversize),undefined)
   const plain = await compareFiles(a,b,[],'')
   const {visual,...withImages} = await compareFiles(a,b,[],'',{visual:true})
   assert.deepEqual(withImages,plain)

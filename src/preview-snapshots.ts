@@ -5,17 +5,31 @@ import type { previewFeedback } from './design-repair.ts'
 import type { Rect } from './measure.ts'
 import type { ReadingMode } from './reading.ts'
 import type { TargetPair } from './target-spacing.ts'
+import { previewRegions } from './visual-diff.ts'
 import { sha256, storedPath } from './store.ts'
 
 type Mode = 'normal' | ReadingMode
 type GapLocation = {index:number;size:string;mode:Mode;pair:number}
 type Frame = { png:Buffer; before:Buffer; width:number; height:number; boxes:Rect[]; targetPairs?:TargetPair[] }
-type Details = Omit<ReturnType<typeof previewFeedback>,'targetPairs'> & {
+type Details = Omit<ReturnType<typeof previewFeedback>,'targetPairs'|'firstWarningBoxes'> & {
   canTry:boolean; pageDark?:boolean; review:number; previous:number
 }
 type Frames = {normal:Frame} & Partial<Record<ReadingMode,Frame>>
-type Entry = { frames:Frames; details:Details; bytes:number; trials?:Map<number,{mode:Mode;png:Buffer}> }
+type Option = 'padding'|'deferred'
+type Comparison = {size:string;mode:Mode;trial:number;kind:Option|'both'}
+type Trial = {mode:Mode;png:Buffer;boxes:Rect[];before?:Buffer;kind?:Comparison['kind']}
+type Entry = { frames:Frames; details:Details; bytes:number; trials?:Map<number,Trial> }
 const limit=16*1024*1024
+
+// 一处问题至多涉及两个矩形。仅复制截图内的百分比坐标，不保留节点、路径或文字。
+function visibleBoxes(boxes:Rect[]) {
+  return boxes.slice(0,2).flatMap(({x,y,w,h})=>{
+    if (![x,y,w,h].every(Number.isFinite)) return []
+    const left=Math.max(x,0),top=Math.max(y,0)
+    const width=Math.min(100-left,w+Math.min(0,x)),height=Math.min(100-top,h+Math.min(0,y))
+    return width>0 && height>0?[{x:left,y:top,w:width,h:height}]:[]
+  })
+}
 
 export function verifyScreens(evidence:ReadonlyMap<string,string>) {
   for (const [file,hash] of evidence) {
@@ -62,10 +76,11 @@ export class PreviewSnapshots {
   beginBatch() {
     this.clear()
     const entries=this.entries
-    let used=0,nextTrial=0
+    let used=0,nextTrial=0,generation=0
+    const verified=new Map<Option,Map<Entry,Map<Mode,Buffer>>>()
     return {
       capture:(size:string,frames:Frames,details:Details)=>{
-        if (entries!==this.entries || this.current || entries.has(size) || nextTrial) return
+        if (entries!==this.entries || this.current || entries.has(size) || nextTrial || generation) return
         const bytes=frameBytes(frames)
         if (bytes>limit) return
         if (used+bytes>limit && details.warnings.length) {
@@ -86,14 +101,39 @@ export class PreviewSnapshots {
         used+=bytes
       },
       // 所选画面全部收齐后才试算。只存未通过档的结果图，左图复用同条件的当前选择。
-      captureTrial:(size:string,mode:Mode,png:Buffer)=>{
+      captureTrial:(size:string,mode:Mode,png:Buffer,boxes:Rect[]=[])=>{
         const entry=entries.get(size)
-        if (entries!==this.entries || this.current || !entry?.frames[mode] || used+png.length>limit || entry.frames[mode].png.equals(png)) return
+        if (entries!==this.entries || this.current || generation || !entry?.frames[mode] || used+png.length>limit || entry.frames[mode].png.equals(png)) return
         const trial=++nextTrial
         entry.trials ??= new Map()
-        entry.trials.set(trial,{mode,png})
+        entry.trials.set(trial,{mode,png,boxes:visibleBoxes(boxes)})
         used+=png.length
         return trial
+      },
+      // 每个候选独立暂存，整轮复查通过才占用剩余预算。后续试算不接收迟到的旧画面。
+      beginOption:(kind:Option)=>{
+        const id=++generation,shots=new Map<Entry,Map<Mode,Buffer>>()
+        const active=()=>generation===id && entries===this.entries && !this.current && !verified.has(kind)
+        let bytes=0
+        return {
+          capture:(size:string,mode:Mode,png:Buffer)=>{
+            const entry=entries.get(size),frame=entry?.frames[mode]
+            if (!active() || !entry || !frame || shots.get(entry)?.has(mode)) return
+            // 两种建议都可能与某个尺寸的当前选择完全相同。
+            const match=[frame.png,frame.before,verified.get('padding')?.get(entry)?.get(mode)].find(p=>p?.equals(png))
+            if (!match) {
+              if (used+bytes+png.length>limit) return
+              bytes+=png.length
+            }
+            if (!shots.has(entry)) shots.set(entry,new Map())
+            shots.get(entry)!.set(mode,match ?? png)
+          },
+          commit:()=>{
+            if (!active()) return
+            used+=bytes
+            verified.set(kind,shots)
+          }
+        }
       },
       finish:(key:string,evidence:ReadonlyMap<string,string>,minimums?:ReadonlyMap<number,number>)=>{
         if (entries!==this.entries || this.current) return
@@ -109,7 +149,22 @@ export class PreviewSnapshots {
             })
           }
         }
-        return {token,sizes:[...entries.keys()],...(locations.size?{gapLocations:[...locations.values()]}:{})}
+        const options:Comparison[]=[]
+        const padding=verified.get('padding'),deferred=verified.get('deferred')
+        const kind=padding && deferred?'both':padding?'padding':'deferred'
+        if (verified.size) for (const [size,entry] of entries) {
+          for (const mode of ['normal','large','spacing'] as const) {
+            const before=kind==='both'?deferred!.get(entry)?.get(mode):entry.frames[mode]?.png
+            const png=(padding ?? deferred)?.get(entry)?.get(mode)
+            if (!before || !png || before.equals(png)) continue
+            const trial=++nextTrial
+            entry.trials ??=new Map()
+            entry.trials.set(trial,{mode,before,png,kind,boxes:[]})
+            options.push({size,mode,kind,trial})
+          }
+        }
+        return {token,sizes:[...entries.keys()],...(locations.size?{gapLocations:[...locations.values()]}:{}),
+          ...(options.length?{options}:{})}
       },
       discard:()=>{
         if (entries===this.entries && !this.current) this.clear()
@@ -128,10 +183,11 @@ export class PreviewSnapshots {
     if (!entry || !frame) throw new Error('请选择本次检查的画面和阅读模式。')
     if (current.evidence) verifyScreens(current.evidence)
     if (trial!==undefined) {
-      const rejected=entry.trials?.get(trial)
-      if (!rejected || rejected.mode!==mode) throw new Error('请选择本次检查中对应的试算画面。')
-      return {...encodeFrame({...frame,before:frame.png,png:rejected.png,boxes:[],targetPairs:undefined}),
-        trial,snapshot:token,reused:true,fromBatch:true}
+      const shot=entry.trials?.get(trial)
+      if (!shot || shot.mode!==mode) throw new Error('请选择本次检查中对应的试算画面。')
+      const before=shot.before ?? frame.png
+      return {...encodeFrame({...frame,before,png:shot.png,boxes:shot.boxes,targetPairs:undefined}),
+        trial,kind:shot.kind,differences:shot.kind?previewRegions(before,shot.png):undefined,snapshot:token,reused:true,fromBatch:true}
     }
     return {...entry.details,...encodeFrame(frame),snapshot:token,reused:true,fromBatch:!!current.evidence}
   }

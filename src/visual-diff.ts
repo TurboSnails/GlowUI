@@ -65,6 +65,27 @@ export function diffRegions(mask:PNG) {
   return {regions,total}
 }
 
+function changeMask(a:PNG,b:PNG,exact:boolean) {
+  const mask = new PNG({width:a.width,height:a.height})
+  // diffMask 只写变化点，其余像素必须初始化为透明。
+  mask.data.fill(0)
+  const pixels = pixelmatch(a.data,b.data,mask.data,a.width,a.height,{
+    threshold:exact?0:0.02, includeAA:exact, diffMask:true, diffColor:[216,47,8]
+  })
+  return {mask,pixels}
+}
+
+// 只在用户点开建议时解码浏览器截图。超大图保留整屏对照，不另存遮罩或重编码原图。
+export function previewRegions(before:Buffer,after:Buffer) {
+  if (before.length<24 || after.length<24) return
+  const width=before.readUInt32BE(16),height=before.readUInt32BE(20)
+  if (!width || !height || width*height>8_000_000 || width!==after.readUInt32BE(16) || height!==after.readUInt32BE(20)) return
+  const {mask,pixels}=changeMask(PNG.sync.read(before),PNG.sync.read(after),true)
+  if (!pixels) return
+  const {regions,total}=diffRegions(mask)
+  return {total,boxes:regions.map(({x,y,w,h})=>({x:100*x/width,y:100*y/height,w:100*w/width,h:100*h/height}))}
+}
+
 export function visualDiff(a:PNG,b:PNG,kind:VisualDiff['kind']):VisualDiff {
   let remaining = 24*1024*1024
   const encode = (image:PNG) => {
@@ -77,12 +98,8 @@ export function visualDiff(a:PNG,b:PNG,kind:VisualDiff['kind']):VisualDiff {
   const shot = (image:PNG) => ({width:image.width,height:image.height,data:encode(image)})
   const result:VisualDiff = {kind,before:shot(a),after:shot(b),regions:[],total:0}
   if (a.width!==b.width || a.height!==b.height) return result
-  const mask = new PNG({width:a.width,height:a.height})
-  // diffMask 只写变化点，其余像素必须初始化为透明。
-  mask.data.fill(0)
-  result.pixels = pixelmatch(a.data,b.data,mask.data,a.width,a.height,{
-    threshold:kind==='html'?0.02:0, includeAA:kind!=='html', diffMask:true, diffColor:[216,47,8]
-  })
+  const {mask,pixels}=changeMask(a,b,kind!=='html')
+  result.pixels=pixels
   if (result.pixels) {
     result.mask = encode(mask)
     Object.assign(result,diffRegions(mask))

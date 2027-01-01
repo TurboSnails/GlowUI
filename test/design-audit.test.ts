@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { withBrowser } from '../src/browser.ts'
-import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
+import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, paddingAfterClip, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
 import { mergeChanges, toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
 import { auditDesign, type AuditTargets } from '../src/design-audit.ts'
@@ -708,6 +708,16 @@ test('自习室有三处拥挤，实测两种日期栏各 27 种搭配，七组�
           await page.addStyleTag({content:toCss(change.changes,true)})
           const next=await measure(page,'preview')
           const outcome=previewFeedback(m,next,next,change,undefined,'',false,n===0?{crowded,gaps}:{})
+          if (n===0) {
+            assert.equal(outcome.targetPairs?.length,3)
+            assert.deepEqual(outcome.firstWarningBoxes,outcome.targetPairs![0].after)
+          }
+          if (fixed && n===3) {
+            assert.match(outcome.warnings[0],/控件被容器裁切/)
+            assert.equal(outcome.targetPairs?.length,2)
+            assert.equal(outcome.firstWarningBoxes?.length,1)
+            assert.equal(outcome.firstWarningBoxes?.[0].w,100*12/320)
+          }
           if (!outcome.warnings.length) valid.add(key(picks))
         }
         assert.equal(valid.size,fixed?4:8)
@@ -779,4 +789,118 @@ test('三组间距优先保留能通过的两项，整体试算未通过时仍�
   assert.deepEqual(result.pair,[groups[0][0],groups[3][0]])
   assert.equal(result.bundle,undefined)
   assert.equal(result.bundlesTried,1)
+})
+
+test('裁切后只试实际容器对侧的已选内边距，横排、反向和竖排按物理边判断',async()=>{
+  const rules='---\nname: Toolbar\nspacing:\n  low: 2px\n  edge: 3px\n  initial: 7px\n  high: 12px\n---\n# Toolbar'
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:320,height:740},deviceScaleFactor:2})
+    try {
+      for (const [side,axis,css] of [
+        ['left','column','width:47px'],
+        ['right','column','width:47px;direction:rtl'],
+        ['top','row','height:47px;flex-direction:column'],
+        ['bottom','row','height:47px;flex-direction:column-reverse'],
+        ['top','column','height:47px;writing-mode:vertical-rl'],
+      ]) {
+        const html='<!doctype html><style>button{width:16px;height:16px;flex:none;padding:0;border:0}'+
+          '#bar{display:flex;box-sizing:border-box;overflow:hidden;'+css+';padding-'+side+':6.875px;'+axis+'-gap:8px}</style>'+
+          '<header style="padding-left:6.75px">工具</header><div id="bar"><button></button><button></button></div>'
+        await page.setContent(html)
+        const before=await measure(page,'preview'),report=auditDesign(rules,before)
+        const gap={index:report.rows.findIndex(r=>r.actual==='8px'),value:'12px'}
+        const pad={index:report.rows.findIndex(r=>r.actual==='6.875px'),value:'7px'}
+        const header={index:report.rows.findIndex(r=>r.actual==='6.75px'),value:'7px'}
+        const selected=designPatch(rules,before,[],report,[header,pad,{...gap,value:'7px'}])
+        const sample=async(value:string)=>{
+          await page.setContent(html)
+          const patch=designPatch(rules,before,[],report,[gap,header,{...pad,value}])
+          await page.addStyleTag({content:toCss(patch.changes,true)})
+          return measure(page,'preview')
+        }
+        const clipped=await sample('7px')
+        const hint=paddingAfterClip(before,clipped,selected,gap)
+        assert.deepEqual(hint,{index:pad.index,maximum:3,clipped:4},css)
+        const other=designPatch(rules,before,[],report,[header,gap])
+        assert.equal(paddingAfterClip(before,clipped,other,gap),undefined)
+        assert.equal(paddingAfterClip(clipped,clipped,selected,gap),undefined)
+        const valid=await sample('3px')
+        assert.equal(paddingAfterClip(before,valid,selected,gap),undefined)
+        assert.equal(valid.nodes.filter(n=>n.tapBox).length,2)
+        const plans=await tryDimensions(selected.numbers,async picks=>{
+          if (picks.length===1) return picks[0].index===gap.index?hint!:false
+          return picks.length===2 && picks[0].index===gap.index && picks[1].index===pad.index && picks[1].value==='3px'
+        },selected.numberTargets,new Set(),new Map([[gap.index,8]]))
+        assert.deepEqual(plans.pair,[gap,{...pad,value:'3px'}])
+        assert.equal(plans.pairsTried,1)
+      }
+    } finally {await page.close()}
+  })
+})
+
+test('同组留白取更严格的上限，未通过不推荐，不重复或超额试算',async()=>{
+  const groups=[[12],[12],[6,4,2],[6,4,2]].map((values,index)=>values.map(px=>({index,value:px+'px'})))
+  const minimums=new Map([[0,8],[1,9]])
+  const seen=new Set<string>()
+  const result=await tryDimensions(groups,async(picks,step,limit)=>{
+    assert.ok(step<=limit && limit<=6)
+    if (picks.length===1) {
+      const i=picks[0].index
+      return i>1?false:{index:2,maximum:i?2.5:5,clipped:i?4.5:2}
+    }
+    const key=picks.map(p=>p.index+'='+p.value).sort().join(',')
+    assert.ok(!seen.has(key))
+    seen.add(key)
+    return false
+  },new Map(),new Set(),minimums)
+  assert.deepEqual([...seen].slice(0,2),['0=12px,1=12px','0=12px,1=12px,2=2px'])
+  assert.equal(seen.size,6)
+  assert.equal(result.padding,undefined)
+  assert.equal(result.bundle,undefined)
+  assert.equal(result.pair,undefined)
+})
+
+test('关联内边距不能绕过第七处锁定、旧稿和规范选项，也不会进入原勾选项的组合',async()=>{
+  const rules='---\nname: Toolbar\nspacing:\n  low: 2px\n  edge: 3px\n  initial: 7px\n  high: 12px\n---\n# Toolbar'
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:320,height:740}})
+    try {
+      await page.setContent('<!doctype html><style>button{width:16px;height:16px;flex:none;padding:0;border:0}'+
+        'div,aside{padding-left:6.875px}div{display:flex;box-sizing:border-box;width:47px;overflow:hidden;column-gap:8px}</style>'+
+        '<div id="bar"><button></button><button></button></div>'+'<aside>共享</aside>'.repeat(6))
+      const m=await measure(page,'preview')
+      const report=auditDesign(rules,m),legacy=auditDesign(rules,m,undefined,false)
+      const pad=report.rows.findIndex(r=>r.actual==='6.875px')
+      const gap={index:report.rows.findIndex(r=>r.actual==='8px'),value:'7px'}
+      const last=m.nodes.filter(n=>n.tag==='aside').at(-1)!
+      assert.equal(report.rows[pad].count,7)
+      assert.equal(report.rows[pad].locations.length,6)
+      const protectedPatch=designPatch(rules,m,[last.selector],report,[gap])
+      assert.equal(protectedPatch.relatedPadding.size,0)
+      const prior=designPatch(rules,m,[],legacy,[{index:legacy.rows.findIndex(r=>r.actual==='8px'),value:'7px'}])
+      assert.equal(prior.relatedPadding.size,0)
+      const drifted=structuredClone(report)
+      drifted.rows[pad].count--
+      assert.equal(designPatch(rules,m,[],drifted,[gap]).relatedPadding.size,0)
+      report.rows[pad].choices=['2px','7px']
+      const patch=designPatch(rules,m,[],report,[gap])
+      assert.equal(patch.paddingTargets.size,0)
+      assert.deepEqual([...patch.relatedPadding.values()],[[{index:pad,value:'2px'}]])
+      assert.deepEqual(patch.changes.map(c=>c.property),['column-gap'])
+      await page.addStyleTag({content:'#bar{column-gap:12px}'})
+      const after=await measure(page,'preview')
+      const wide={...gap,value:'12px'}
+      assert.equal(paddingAfterClip(m,after,patch,wide),undefined)
+      const hint=paddingAfterClip(m,after,patch,wide,true)
+      assert.ok(hint)
+      const proposals:unknown[]=[]
+      const result=await tryDimensions(patch.numbers,async tested=>{
+        assert.ok(tested.every(p=>p.index===gap.index))
+        return tested[0].value===wide.value?hint:false
+      },patch.numberTargets,new Set(),new Map([[gap.index,8]]),proposal=>proposals.push(proposal))
+      assert.deepEqual(result,{tried:3,choices:[]})
+      assert.deepEqual(proposals,[{changes:[wide,{index:pad,value:'2px'}],added:[pad],
+        padding:[{gap:gap.index,index:pad,clipped:3.88}]}])
+    } finally {await page.close()}
+  })
 })

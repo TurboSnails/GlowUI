@@ -101,13 +101,19 @@ test('未通过档只用批次剩余空间，对照当前选择，不能串尺�
   const image=Buffer.from('other')
   assert.equal(batch.captureTrial('a','large',Buffer.alloc(16*1024*1024)),undefined)
   assert.equal(batch.captureTrial('missing','large',image),undefined)
-  const trial=batch.captureTrial('a','large',image)
+  const area={x:99,y:20,w:2,h:3,selector:'#secret'}
+  const trial=batch.captureTrial('a','large',image,[area])
+  area.y=0
+  const invalid=batch.captureTrial('a','large',image,[{...area,x:NaN},{...area,h:0}])
   assert.equal(typeof trial,'number')
   const {token,sizes}=batch.finish('key',new Map())!
   assert.deepEqual(sizes,['a','b'])
   const proof=cache.read(token,'key','large','a',trial)!
   assert.equal(proof.before,frames.large.png.toString('base64'))
   assert.equal(proof.png,image.toString('base64'))
+  assert.deepEqual(proof.boxes,[{x:99,y:20,w:1,h:3}])
+  assert.deepEqual(cache.read(token,'key','large','a',invalid)!.boxes,[])
+  assert.deepEqual(cache.read(token,'key','large','a')!.boxes,[])
   assert.equal(cache.read(token,'key','large','a')!.png,proof.before)
   assert.equal(batch.captureTrial('a','large',image),undefined)
   assert.throws(()=>cache.read(token,'key','normal','a',trial),/试算/)
@@ -116,4 +122,61 @@ test('未通过档只用批次剩余空间，对照当前选择，不能串尺�
   assert.throws(()=>cache.read(token,'changed','large','a',trial),/已变化/)
   t.mock.timers.tick(90_000)
   assert.throws(()=>cache.read(token,'key','large','a',trial),/已过期/)
+})
+
+test('只对照已通过的完整方案，试算中途失败不占名额，不跨阅读模式配图',()=>{
+  const cache=new PreviewSnapshots(),batch=cache.beginBatch()
+  batch.capture('',{normal:frame},details)
+  batch.capture('reading',frames,details)
+  const extra=batch.beginOption('padding')
+  extra.capture('','normal',Buffer.from('padding'))
+  extra.capture('reading','large',Buffer.from('large-padding'))
+  extra.capture('reading','normal',Buffer.from('same'))
+  extra.commit()
+  const failed=batch.beginOption('deferred')
+  failed.capture('','normal',Buffer.alloc(15*1024*1024))
+  const kept=batch.beginOption('deferred')
+  failed.commit()
+  kept.capture('','normal',Buffer.from('deferred'))
+  kept.capture('reading','large',Buffer.from('large-deferred'))
+  kept.capture('reading','normal',Buffer.from('same'))
+  kept.capture('reading','spacing',Buffer.from('one-sided'))
+  kept.commit()
+  const {token,options}=batch.finish('key',new Map())!
+  assert.deepEqual(options?.map(x=>[x.size,x.mode,x.kind]),[['','normal','both'],['reading','large','both']])
+  const {trial}=options![1]
+  const shown=cache.read(token,'key','large','reading',trial)!
+  assert.equal(shown.before,Buffer.from('large-deferred').toString('base64'))
+  assert.equal(shown.png,Buffer.from('large-padding').toString('base64'))
+  assert.ok('kind' in shown && shown.kind==='both')
+  assert.throws(()=>cache.read(token,'key','normal','reading',trial),/试算/)
+  assert.throws(()=>cache.read(token,'key','normal','',trial),/试算/)
+  assert.throws(()=>cache.read(token,'changed','large','reading',trial),/已变化/)
+  cache.clear()
+  assert.throws(()=>cache.read(token,'key','large','reading',trial),/过期/)
+})
+
+test('单个已验证建议与当前选择对照，超限时保留已选截图，不发布未验证的部分结果',()=>{
+  const cache=new PreviewSnapshots()
+  for (const kind of ['padding','deferred'] as const) {
+    const batch=cache.beginBatch()
+    batch.capture('',frames,details)
+    const stage=batch.beginOption(kind)
+    stage.capture('','normal',Buffer.alloc(16*1024*1024))
+    stage.capture('','large',frames.large.png)
+    stage.capture('','spacing',Buffer.from('ok'))
+    stage.commit()
+    const {token,options}=batch.finish('key',new Map())!
+    assert.deepEqual(options?.map(x=>[x.kind,x.mode]),[[kind,'spacing']])
+    const proof=cache.read(token,'key','spacing','',options![0].trial)!
+    assert.equal(proof.before,frames.spacing.png.toString('base64'))
+    assert.equal(cache.read(token,'key','normal')!.png,frame.png.toString('base64'))
+  }
+  const batch=cache.beginBatch()
+  batch.capture('',frames,details)
+  const lost=batch.beginOption('padding')
+  lost.capture('','normal',Buffer.from('unfinished'))
+  assert.equal(batch.finish('key',new Map())!.options,undefined)
+  lost.commit()
+  cache.clear()
 })

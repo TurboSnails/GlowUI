@@ -36,6 +36,8 @@ export type Node = {
   tapBox?: Rect & { path:string }
   /** 隐藏溢出导致控件外框被裁切，供修正前后按结构配对。 */
   clippedTapPath?: string
+  /** 单边裁切时记录实际容器和可尝试收紧的对侧内边距。仅用于预览试算。 */
+  tapClip?: {owner:string; padding:string; amount:number}
   tabEntry?: {kind:string; excluded?:'inert'|'tabindex'}
   graphic?: boolean
   /** 仅记录结构路径。空数组也可能有 aria-description 或 title 提供的说明。 */
@@ -225,13 +227,13 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
     }).join(' ')
     /** 真正会裁切该元素的容器。绝对定位会越过未定位的祖先，固定定位越过全部；body 的滚动属于视口。 */
     const clipsOf = (el: Element) => {
-      const out: { o: CSSStyleDeclaration; b: DOMRect }[] = []
+      const out: { el:Element; o: CSSStyleDeclaration; b: DOMRect }[] = []
       let skip = false
       for (let e: Element | null = el; e && e !== document.body; e = e.parentElement) {
         const o = getComputedStyle(e)
         if (skip && o.position === 'static' && o.transform === 'none') continue
         skip = false
-        if (o.overflowX !== 'visible' || o.overflowY !== 'visible') out.push({ o, b: e.getBoundingClientRect() })
+        if (o.overflowX !== 'visible' || o.overflowY !== 'visible') out.push({ el:e, o, b: e.getBoundingClientRect() })
         if (o.position === 'fixed') break
         skip = o.position === 'absolute'
       }
@@ -744,10 +746,26 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
       const identity=byElement.get(el) ?? (disclosure && el.localName==='summary' ? byElement.get(el.parentElement!) : undefined)
       const readingControl=reading && seen ? readControl(el,s) : undefined
       const tap=reading==='preview' && seen && !shownRect && tapBox(el,r,s)
-      const clippedTap=reading==='preview' && (!seen || shownRect) && el.matches(tapSelector) &&
-        clips.some(({o,b})=>
-          (/^(hidden|clip)$/.test(o.overflowX) && (r.left<b.left-0.5 || r.right>b.right+0.5)) ||
-          (/^(hidden|clip)$/.test(o.overflowY) && (r.top<b.top-0.5 || r.bottom>b.bottom+0.5)))
+      let clippedTap=false,tapClip:Node['tapClip']
+      if (reading==='preview' && (!seen || shownRect) && el.matches(tapSelector)) {
+        const cut=(element:Element,padding:string,amount:number)=>{
+          if (amount<=0.5) return
+          const owner=measuredSelectors.get(element)
+          // 多个裁切边界时无法仅按一个方向推算，仍保留原有裁切告警。
+          tapClip=!clippedTap && owner?{owner,padding,amount}:undefined
+          clippedTap=true
+        }
+        for (const {el:container,o,b} of clips) {
+          if (/^(hidden|clip)$/.test(o.overflowX)) {
+            cut(container,'padding-left',r.right-b.right)
+            cut(container,'padding-right',b.left-r.left)
+          }
+          if (/^(hidden|clip)$/.test(o.overflowY)) {
+            cut(container,'padding-top',r.bottom-b.bottom)
+            cut(container,'padding-bottom',b.top-r.top)
+          }
+        }
+      }
       const entry=comparing==='file' && seen ? tabEntry(el) : undefined
       if (identity && (entry || graphic || control || el instanceof HTMLLabelElement || el instanceof HTMLAnchorElement || fields.at(-1)?.index===nodes.length)) identities.push([nodes.length,identity])
       const descriptionTargets = control && el.matches('[aria-describedby],[aria-description],[title]')
@@ -799,7 +817,7 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
         ...(tightLines ? { tightLines } : {}),
         ...(readingControl ? {readingControl} : {}),
         ...(tap ? {tapBox:tap} : {}),
-        ...(clippedTap ? {clippedTapPath:selectorOf(el,true)} : {}),
+        ...(clippedTap ? {clippedTapPath:selectorOf(el,true),tapClip} : {}),
         ...(own.length ? backdropOf(el) : {backdrop:null}), state: aria?.protectedRoots.has(el) && !aria.fields.has(el) ? '' : stateOf(el), veil: veilOf(el), ...(el instanceof HTMLTableCellElement ? { col: el.cellIndex + 1 } : {}), ...(about && about.length <= 24 ? { about } : {}),
         // margin: auto 会被报成实际占的像素，甚至是 0，看不出元素其实是被推过去的。
         style: Object.fromEntries(props.map((p) => [p, /^margin-(left|right)$/.test(p) && String(el.computedStyleMap().get(p)) === 'auto' ? 'auto' : rgb(s.getPropertyValue(p))])),

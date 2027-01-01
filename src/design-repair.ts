@@ -12,10 +12,11 @@ const direction={...overall,properties:[...overall.properties,...RADIUS_PROPERTI
   maxDelta:{...overall.maxDelta,...Object.fromEntries(RADIUS_PROPERTIES.map(k=>[k,overall.maxDelta['border-radius']]))}}
 
 export type DesignPick = { index: number; value: string; themes?: ThemeColors }
+export const pickLimit=12
 
 // 外部只能选择已有行和目标值，不能提交选择器、样式名或新样式。
 export function designPicks(report: DesignAudit | undefined, input: unknown): DesignPick[] {
-  if (!report || !Array.isArray(input) || !input.length || input.length > 12) throw new Error('请勾选需要修正的偏差')
+  if (!report || !Array.isArray(input) || !input.length || input.length > pickLimit) throw new Error('请勾选需要修正的偏差')
   const seen = new Set<number>()
   return input.map(item => {
     const index = item?.index, value = item?.value
@@ -51,6 +52,8 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
   const numberTargets=new Map<number,Set<string>>()
   const numberReviews=new Map<number,Set<string>>()
   const gapTargets=new Map<string,number>()
+  const paddingTargets=new Map<string,number>()
+  const gapOwners=new Set<string>()
   const match=(old:DesignAudit['rows'][number])=>{
     const row=measured.rows.find(x=>x.status==='review' && x.label===old.label && x.actual===old.actual && x.expected===old.expected)
     return row && row.count===old.count && JSON.stringify(row.locations)===JSON.stringify(old.locations) ? row : undefined
@@ -82,7 +85,11 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
       numberTargets.set(index,new Set(hits.map(hit=>hit.node.selector)))
       if (picks.length>1) numberReviews.set(index,reviewKeys(new Map([[row,hits]])))
       for (const {node,properties} of hits) for (const name of properties) {
-        if (name==='row-gap' || name==='column-gap') gapTargets.set(gapKey(node.selector,name),index)
+        if (name==='row-gap' || name==='column-gap') {
+          gapTargets.set(gapKey(node.selector,name),index)
+          gapOwners.add(node.selector)
+        }
+        if (name.startsWith('padding-')) paddingTargets.set(gapKey(node.selector,name),index)
       }
     }
     for (const {node,properties} of hits) {
@@ -117,7 +124,22 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     const choices=row.choices.filter(v=>old.choices!.includes(v))
     if (choices.length) relatedInks.push({index,actual:row.actual,choices,selectors:hits.map(t=>t.node.selector)})
   }
-  return {changes, inks, fills, typography, relatedInks, numbers, numberTargets, numberReviews, gapTargets, pageTheme, summary:{groups:picks.length,count,previous:report.review}}
+  // 额外留白与已选项分开。旧报告没有分边信息，无法核实连带修改的方向。
+  const relatedPadding=new Map<string,DesignPick[]>()
+  if (report.spacingBySide && gapOwners.size && picks.length<pickLimit) for (const [index,old] of report.rows.entries()) {
+    if (old.status!=='review' || !old.choices || !old.label.startsWith('内边距') || numberTargets.has(index)) continue
+    const row=match(old)
+    if (!row?.choices) continue
+    const hits=targets.get(row)!
+    if (hits.some(t=>protectedNodes.has(t.node.selector))) continue
+    const actual=parseFloat(row.actual)
+    const options=row.choices.filter(value=>old.choices!.includes(value) && parseFloat(value)<actual &&
+      actual-parseFloat(value)<=direction.maxDelta[hits[0].properties[0]]).map(value=>({index,value}))
+    if (!options.length) continue
+    for (const {node,properties} of hits) if (gapOwners.has(node.selector)) for (const property of properties)
+      relatedPadding.set(gapKey(node.selector,property),options)
+  }
+  return {changes, inks, fills, typography, relatedInks, numbers, numberTargets, numberReviews, gapTargets, paddingTargets, relatedPadding, pageTheme, summary:{groups:picks.length,count,previous:report.review}}
 }
 
 export const trialLimit=6
@@ -231,18 +253,64 @@ export function preservesReviews(before:AuditTargets,after:AuditTargets,held?:Se
   return true
 }
 
+type PaddingHint={index:number;maximum:number;clipped:number;extra?:DesignPick[]}
+type PaddingEvidence={gap:number;index:number;clipped:number}
+export type PaddingPlan={changes:DesignPick[];added:number[];padding:PaddingEvidence[]}
+
+// 只在换了一档间距后试探同一容器的留白。试算时控件可能随布局移动，估计值不能代替整组复查。
+export function paddingAfterClip(before:Measurement,after:Measurement,patch:ReturnType<typeof designPatch>,gap:DesignPick,includeRelated=false):PaddingHint|undefined {
+  if (!patch.paddingTargets.size && !(includeRelated && patch.relatedPadding.size)) return
+  const visible=new Set(before.nodes.flatMap(n=>n.tapBox?[n.tapBox.path]:[]))
+  const containers=new Map(after.nodes.filter(n=>n.gapFlow).map(n=>[n.selector,n]))
+  let hint:PaddingHint|undefined
+  for (const {tapClip,clippedTapPath} of after.nodes) {
+    if (!tapClip || !clippedTapPath || !visible.has(clippedTapPath)) continue
+    const {owner,padding,amount}=tapClip, node=containers.get(owner)
+    if (!node?.gapFlow) continue
+    const horizontal=padding==='padding-left' || padding==='padding-right'
+    const axis=horizontal!==node.gapFlow.vertical?'column-gap':'row-gap'
+    if (patch.gapTargets.get(gapKey(owner,axis))!==gap.index || node.style[axis]!==gap.value) continue
+    const key=gapKey(owner,padding)
+    const extra=includeRelated?patch.relatedPadding.get(key):undefined
+    const index=patch.paddingTargets.get(key) ?? extra?.[0].index
+    if (index===undefined || !node.style[padding]?.endsWith('px')) continue
+    const maximum=parseFloat(node.style[padding])-amount
+    if (maximum<0 || (hint && hint.index!==index)) return
+    if (!hint || maximum<hint.maximum) hint={index,maximum,clipped:amount,...(extra?{extra}:{})}
+  }
+  return hint
+}
+
 type DimensionTrials={
   tried:number; choices:DesignPick[]
   pairsTried?:number; pair?:DesignPick[]
   bundlesTried?:number; bundle?:DesignPick[]
+  padding?:PaddingEvidence[]
+}
+
+// 同一项影响多个容器时，取满足最严格上限的最大规范档。普通试算永远不混入未选组。
+function fitPadding(groups:DesignPick[][],gaps:DesignPick[],hints:Map<number,PaddingHint>,includeRelated=false):PaddingPlan|undefined {
+  const changes=new Map<number,DesignPick>(),added=new Set<number>(),padding:PaddingEvidence[]=[]
+  for (const [gap,{index,maximum,clipped,extra}] of hints) {
+    if (extra && !includeRelated) continue
+    const options=extra ?? groups.find(group=>group[0].index===index)
+    const pick=options?.filter(p=>parseFloat(p.value)<=maximum).sort((a,b)=>parseFloat(b.value)-parseFloat(a.value))[0]
+    if (!pick) return
+    if (!changes.has(index) || parseFloat(pick.value)<parseFloat(changes.get(index)!.value)) changes.set(index,pick)
+    if (extra) added.add(index)
+    padding.push({gap,index,clipped:Math.ceil(clipped*100)/100})
+  }
+  if (changes.size) return {changes:[...gaps,...changes.values()],added:[...added],padding}
 }
 
 // 单项未通过时优先尝试两项。若多组间距同时不足，在同一试算预算内留一次整体复核。
-export async function tryDimensions(input:DesignPick[][], test:(picks:DesignPick[],step:number,limit:number)=>Promise<boolean>,
-  targets=new Map<number,Set<string>>(),crowded=new Set<string>(),minimums=new Map<number,number>()):Promise<DimensionTrials> {
+export async function tryDimensions(input:DesignPick[][], test:(picks:DesignPick[],step:number,limit:number)=>Promise<boolean|PaddingHint>,
+  targets=new Map<number,Set<string>>(),crowded=new Set<string>(),minimums=new Map<number,number>(),
+  considerPadding?:(plan:PaddingPlan)=>void):Promise<DimensionTrials> {
   const {groups,priority,gaps}=rankDimensions(input,targets,crowded,minimums)
   const limit=Math.min(trialLimit,groups.reduce((sum,group)=>sum+group.length,0))
   const choices:DesignPick[]=[]
+  const hints=new Map<number,PaddingHint>()
   let tried=0
   for (let i=0;tried<limit;i++) {
     let pending=false
@@ -250,24 +318,39 @@ export async function tryDimensions(input:DesignPick[][], test:(picks:DesignPick
       const pick=group[i]
       if (!pick || choices.some(x=>x.index===pick.index)) continue
       pending=true
-      if (await test([pick],++tried,limit)) choices.push(pick)
+      const outcome=await test([pick],++tried,limit)
+      if (outcome===true) choices.push(pick)
+      else if (outcome && gaps.includes(pick)) hints.set(pick.index,outcome)
       if (tried===limit) break
     }
     if (!pending) break
   }
-  if (choices.length || groups.length<2) return {tried,choices}
+  if (choices.length) return {tried,choices}
+  if (considerPadding && [...hints.values()].some(h=>h.extra)) {
+    const extra=fitPadding(groups,gaps,hints,true)
+    if (extra?.added.length) considerPadding(extra)
+  }
+  if (groups.length<2) return {tried,choices}
   const plans=dimensionPairs(groups,targets,priority)
-  if (gaps.length>2) {
+  const fit=fitPadding(groups,gaps,hints)
+  const adjusted=fit?.changes
+  if (gaps.length>2 || adjusted) {
     // 先试能满足估算的两项组合，再整组重放，最后才轮到无关项和其他档位。
+    const priorityPlans=[...(gaps.length>=2?[gaps]:[]),...(adjusted?[adjusted]:[])]
+    for (const plan of priorityPlans) {
+      const duplicate=plans.findIndex(pair=>plan.length===2 && pair.every(p=>plan.includes(p)))
+      if (duplicate>=0) plans.splice(duplicate,1)
+    }
     const other=plans.findIndex(pair=>!pair.every(p=>gaps.includes(p)))
-    plans.splice(Math.min(other<0?plans.length:other,trialLimit-1),0,gaps)
-    if (plans.length>trialLimit) plans.pop()
+    plans.splice(Math.min(other<0?plans.length:other,trialLimit-priorityPlans.length),0,...priorityPlans)
+    plans.splice(trialLimit)
   }
   const result:DimensionTrials & {pairsTried:number}={tried,choices,pairsTried:0}
   for (const [i,plan] of plans.entries()) {
-    if (plan.length>2) result.bundlesTried=1
+    if (plan.length>2) result.bundlesTried=(result.bundlesTried ?? 0)+1
     else result.pairsTried++
-    if (!await test(plan,i+1,plans.length)) continue
+    if (await test(plan,i+1,plans.length)!==true) continue
+    if (plan===adjusted) result.padding=fit!.padding
     if (plan.length>2) result.bundle=plan
     else result.pair=plan
     break
@@ -490,6 +573,9 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
   const clipped=clippedTargets(from,next)
   if (clipped) warnings.push((readingRisks?'原字号 · ':'')+clipped.message)
   const crowd=targetCrowding(from,next,gaps?patch.gapTargets:undefined)
+  // 对照图只解释首条警告，不能把后续的控件位置配给较早的对比度等问题。
+  const firstWarningBoxes=prior ? undefined : clipped
+    ? clipped.locations?.flatMap(l=>l.box?[l.box]:[]).slice(0,1) : crowd?.pairs[0].after
   if (crowd) {
     warnings.push((readingRisks?'原字号 · ':'')+crowd.message)
     if (crowded) for (const selector of crowd.selectors) crowded.add(selector)
@@ -513,7 +599,7 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
   if (readingRisks && (crowd || clipped)) modes.add('normal')
   if (readingRisks) warnings.push(...readingRisks.map(r=>r.message))
   return {warnings,alternatives:batch?[]:trial.result().alternatives,readings,layoutRisk,onlyContrast,
-    canTryColor:trial.canTryColor(),targetPairs:crowd?.pairs,riskModes:[...modes]}
+    canTryColor:trial.canTryColor(),targetPairs:crowd?.pairs,riskModes:[...modes],firstWarningBoxes}
 }
 
 export function verifyDesignPatch(m: Measurement, changes: ResolvedChange[]) {

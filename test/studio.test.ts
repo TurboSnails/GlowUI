@@ -1476,6 +1476,9 @@ test('项目两项联动保留原方案的背景补丁和稳定 ID，组合试�
   assert.equal(proof.status,200)
   const compared=await proof.json() as any
   assert.ok(compared.fromBatch && compared.before!==compared.png)
+  assert.match(rejected[0].reason,/文字仍有裁切/)
+  assert.equal(compared.boxes.length,1)
+  assert.deepEqual(Object.keys(compared.boxes[0]).sort(),['h','w','x','y'])
   const single=await post(s.url,'previewDesign',{...base,picks:[pair[0],picks[1]]})
   assert.ok((await single.json() as any).png===compared.png)
   const preview=await post(s.url,'previewDesign',{...base,picks:pair})
@@ -1730,4 +1733,65 @@ test('项目阅读预览在一次测量内切换模式不再加载网站，主�
   } finally {writeFileSync(file,original)}
   assert.equal((await preview({snapshot:true,mode:'normal'})).status,400)
   assert.ok(visits>afterCheck)
+})
+
+test('项目只勾一项间距时可以加选内边距，试用前不落盘，另存后保留旧补丁',{timeout:85000},async t=>{
+  const site=createServer((_,res)=>{
+    res.setHeader('content-type','text/html; charset=utf-8')
+    res.end(`<!doctype html><html lang="zh"><title>预约</title>
+      <style>body{margin:0}#buy{color:white;background:#182838;padding:8px}
+      nav{display:flex;box-sizing:border-box;width:47px;overflow:hidden;column-gap:8px;padding-left:6.875px}
+      nav button{width:16px;height:16px;flex:none;padding:0;border:0;background:#145758;border-radius:3px}</style>
+      <h1>预约</h1><button id="buy">下一步</button>
+      <nav><button aria-label="前一天"></button><button aria-label="后一天"></button></nav>`)
+  })
+  await new Promise<void>(ok=>site.listen(0,'127.0.0.1',ok))
+  t.after(()=>site.close())
+  const p=make('http://127.0.0.1:'+(site.address() as {port:number}).port)
+  const design='---\nname: Booking\nspacing:\n  slim: 2px\n  base: 7px\n  wide: 12px\n---\n# Booking'
+  writeFileSync(P.designFile(p),design)
+  const {tune}=await import('../src/pipeline.ts')
+  const source=await tune(p.pages[0].case,{agent:'claude',direction:'overall',design})
+  assert.equal(source.status,'candidate')
+  const s=await studio(p.id,0)
+  t.after(()=>s.close())
+  const before=readFileSync(log,'utf8')
+  await withBrowser(async b=>{
+    const page=await b.newPage()
+    page.setDefaultTimeout(35000)
+    try {
+      await page.goto(s.url)
+      const panel=page.locator('.design-audit').first()
+      await panel.locator(':scope > summary').click()
+      const pad=panel.getByRole('checkbox',{name:/内边距.*6\.875px/})
+      await panel.getByRole('checkbox',{name:/排列间距.*实测 8px/}).check()
+      await panel.getByRole('button',{name:'试算其他规范值'}).click()
+      await panel.getByText(/已检查 1 个画面，1 个需留意/).waitFor()
+      assert.equal(await pad.isChecked(),false)
+      const add=panel.getByRole('button',{name:'加选 1 组内边距并试用 2 项调整'})
+      assert.ok(await add.isVisible(),await panel.locator('.preview-all').innerText())
+      await panel.getByRole('button',{name:'对照建议'}).press('Enter')
+      const proof=page.locator('#proof')
+      await proof.waitFor()
+      const slider=proof.getByRole('slider',{name:/当前选择/})
+      assert.match(await slider.getAttribute('aria-valuetext') ?? '',/当前选择 50%，加选内边距 50%/)
+      await page.keyboard.press('Escape')
+      await proof.waitFor({state:'hidden'})
+      assert.equal(await pad.isChecked(),false)
+      await add.press('Enter')
+      await panel.getByText(/已检查 1 个画面，未发现预览风险/).waitFor()
+      assert.ok(await pad.isChecked())
+      const preview=await panel.getByAltText('修正预览截图').getAttribute('src')
+      assert.equal((await state(s.url)).pages[0].runs.length,1)
+      await panel.getByRole('button',{name:'修正并复查'}).click()
+      await panel.locator('.fix-result').waitFor()
+      const data=await state(s.url)
+      const fixed=data.pages[0].runs.find((x:any)=>x.id===data.done.fixed)
+      assert.equal(fixed.designRepair.groups,2)
+      for (const [prop,value] of [['padding-left','2px'],['column-gap','12px'],['padding-left','28px'],['background-color','#2648ab']])
+        assert.ok(fixed.changes.some((c:any)=>c.property===prop && c.value===value),prop+' '+value)
+      assert.equal(preview,'data:image/png;base64,'+readFileSync(join(runDir(source.case,fixed.id),'after.png'),'base64'))
+      assert.equal(readFileSync(log,'utf8'),before)
+    } finally {await page.close()}
+  })
 })

@@ -13,6 +13,10 @@
   section { padding:12px; background:white; display:flex; align-items:center; justify-content:space-between }
   section + section { margin-top:6.5px }
   #days { display:grid; grid-auto-flow:column; gap:6.25px 8px }
+  .padded #days { padding-left:6.875px }
+  .shared header { padding-left:6.875px }
+  .guard header { overflow:hidden }
+  .guard h1 { margin-left:-6px }
   #hours { display:flex; column-gap:8.5px }
   #floors { display:flex; flex-direction:column; gap:9px 5.5px }
   button { padding:0; border:0; border-radius:4px; color:white; background:#23634f;
@@ -23,6 +27,7 @@
     #hours button { width:15.5px; height:16px }
     #floors button { width:15px; height:15px }
     .fixed #days { width:40px; overflow:hidden }
+    .padded #days { width:47px; overflow:hidden }
   }
 </style>
 <main>

@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { dirname, extname, join } from 'node:path'
 import { encodeFrame, verifyScreens, type PreviewSnapshots } from './preview-snapshots.ts'
 import { auditDesign, type AuditTargets, type DesignAudit } from './design-audit.ts'
-import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, preservesReviews, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick } from './design-repair.ts'
+import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, paddingAfterClip, pickLimit, preservesReviews, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick, type PaddingPlan } from './design-repair.ts'
 import type { VariantGap } from './variants.ts'
 import { saveStyles } from './consistency.ts'
 import { provenSelectors, saveThemeProof, themeName, type ThemeProof } from './theme-proof.ts'
@@ -28,7 +28,7 @@ import { viaOpenUI } from './openui.ts'
 import { linkFindings, noteVariableLinks } from './link-comparison.ts'
 import { fieldFindings } from './form-comparison.ts'
 import { noteVariableSubmissions } from './form-submission.ts'
-import { markScroller, measure, measurePage, screens, scrollPage, type ComparedPage, type Measurement, type ReadingMeasurement } from './measure.ts'
+import { markScroller, measure, measurePage, screens, scrollPage, type ComparedPage, type Measurement, type ReadingMeasurement, type Rect } from './measure.ts'
 import { chosenInk, compareInks, displayScore, inkMargin, paletteTrial, type InkChoice, type InkTrial } from './combination-contrast.ts'
 import { InkSamples } from './ink-samples.ts'
 import { combinationConflict } from './combination.ts'
@@ -858,15 +858,26 @@ function savedReadingTargets(parent:Run):PreviewSize[] {
 
 // 只看相对原稿的变化，会把“少裁了一点”误判成合适的候选值。
 type TrialMode='normal' | typeof readingModes[number]
-type TrialIssue={mode:TrialMode;reason:string;contrast?:boolean}
+type TrialIssue={mode:TrialMode;reason:string;contrast?:boolean;boxes?:Rect[]}
+type ReadingRisk={mode:string;message:string;boxes?:Rect[]}
 function trialLayoutIssue(m:Measurement,mode:TrialMode):TrialIssue|undefined {
   if (m.scrollWidth>m.width) return {mode,reason:'页面横向溢出 '+(m.scrollWidth-m.width)+'px。'}
-  const clipped=m.nodes.reduce((max,n)=>Math.max(max,cutOff(n)),0)
-  if (clipped>1) return {mode,reason:'文字仍有裁切，最多约 '+clipped+'px。'}
-  if (m.nodes.some(n=>n.tightLines)) return {mode,reason:'相邻两行文字可能重叠。'}
-  if (m.nodes.some(n=>n.readingControl?.horizontal || n.readingControl?.vertical))
-    return {mode,reason:'控件内的文字可能显示不全。'}
-  if (designOverlaps(m).length) return {mode,reason:'画面仍有内容重叠。'}
+  const at=(node:Measurement['nodes'][number],reason:string)=>{
+    const {box}=issueLocation(m,node,node.shownText ?? node.shownRect ?? node.rect)
+    return {mode,reason,boxes:box?[box]:[]}
+  }
+  let clipped,maximum=1
+  for (const n of m.nodes) {
+    const amount=cutOff(n)
+    if (amount>maximum) {maximum=amount;clipped=n}
+  }
+  if (clipped) return at(clipped,'文字仍有裁切，最多约 '+maximum+'px。')
+  const tight=m.nodes.find(n=>n.tightLines)
+  if (tight) return at(tight,'相邻两行文字可能重叠。')
+  const control=m.nodes.find(n=>n.readingControl?.horizontal || n.readingControl?.vertical)
+  if (control) return at(control,'控件内的文字可能显示不全。')
+  const overlap=designOverlaps(m)[0]
+  if (overlap) return {mode,reason:'画面仍有内容重叠。',boxes:overlap.locations?.flatMap(l=>l.box?[l.box]:[])}
 }
 
 async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:ReadingTarget,
@@ -896,20 +907,20 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
   verify()
   const frame=(sample:typeof before,mode:string)=>({dark,m:sample.measurements.get(mode)!,png:sample.screenshots.get(mode)!})
   const view=(a:typeof before,z:typeof after)=>{
-    const risks=readingPreviewRisks(a.report,z.report)
+    const risks:ReadingRisk[]=readingPreviewRisks(a.report,z.report)
     const pairs=new Map<string,TargetPair[]>(),crowded=new Set<string>()
     const gaps:GapHints=new Map()
     for (const mode of readingModes) {
       const from=a.measurements.get(mode)!,next=z.measurements.get(mode)!
       const label=mode==='large'?'字号 200% · ':'加大间距 · '
       const clipped=clippedTargets(from,next)
-      if (clipped) risks.push({mode,message:label+clipped.message})
+      if (clipped) risks.push({mode,message:label+clipped.message,boxes:clipped.locations?.flatMap(l=>l.box?[l.box]:[]).slice(0,1)})
       const crowd=targetCrowding(from,next,gapTargets)
       if (!crowd) continue
       pairs.set(mode,crowd.pairs)
       for (const selector of crowd.selectors) crowded.add(selector)
       mergeGapHints(gaps,crowd.gaps)
-      risks.push({mode,message:label+crowd.message})
+      risks.push({mode,message:label+crowd.message,boxes:crowd.pairs[0].after})
     }
     return {
       from:frame(a,'normal'),next:frame(z,'normal'),risks,crowded,gaps,
@@ -936,7 +947,7 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
 type PreviewSource={parent:Run;spec:string;sizes:PreviewSize[]}
 type PreviewBatch={sizes:PreviewSize[];send:(item:unknown)=>void;fresh:()=>boolean;capture?:ReturnType<PreviewSnapshots['beginBatch']>}
 type FrameView={from:ThemeFrame;next:ThemeFrame;targetPairs?:TargetPair[]}
-type PreviewView={from:ThemeFrame;next:ThemeFrame & {dark:boolean};readingIssue?:()=>TrialIssue|undefined;risks?:ReturnType<typeof readingPreviewRisks>
+type PreviewView={from:ThemeFrame;next:ThemeFrame & {dark:boolean};readingIssue?:()=>TrialIssue|undefined;risks?:ReadingRisk[]
   crowded?:Set<string>;gaps?:GapHints;display?:(mode:string)=>FrameView}
 
 function previewFrame(view:FrameView,selected:Set<string>) {
@@ -1084,15 +1095,16 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const crowded=new Set<string>()
       const gaps:GapHints=new Map()
       let complete=true, layoutRisk=false
-      type PartialTrial={index:number;changes:DesignPick[];tried:number;previous:number;review:number}
+      type ScopeTrial={index?:number;previous:number;review:number}
+      type PartialTrial=ScopeTrial & {index:number;changes:DesignPick[];tried:number}
       // 试算和当前选择共用风险判定。每档独立重放，不能把试算背景混入所选文字色的推荐。
-      const assess=(size:string,view:View,attempt:Attempt,colors=trial,partial?:PartialTrial):TrialIssue|undefined=>{
+      const assess=(size:string,view:View,attempt:Attempt,colors=trial,scope?:ScopeTrial):TrialIssue|undefined=>{
         const {from,next,readingIssue,risks=[]}=view
-        const {targetPairs,...feedback}=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors,size,next.dark,
+        const {targetPairs,firstWarningBoxes,...feedback}=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors,size,next.dark,
           {readingRisks:view.risks,...(attempt===selected?{crowded,gaps}:{})})
         const {warnings,readings,layoutRisk:layout,onlyContrast}=feedback
-        const originalHits:AuditTargets|undefined=partial?new Map():undefined
-        const actualHits:AuditTargets|undefined=partial?new Map():undefined
+        const originalHits:AuditTargets|undefined=scope?new Map():undefined
+        const actualHits:AuditTargets|undefined=scope?new Map():undefined
         const previous=auditDesign(spec,from.m,originalHits), current=auditDesign(spec,next.m,actualHits)
         if (attempt!==selected) {
           const score=scores.get(size)
@@ -1100,20 +1112,24 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           if (layoutIssue) return layoutIssue
           if (!score || current.review>previous.review || current.unknown>Math.min(score.unknown,previous.unknown))
             return {mode:'normal',reason:'规范待核对或无法判断的项目增加。'}
-          if (partial) {
-            const held=size?undefined:selected.patch.numberReviews.get(partial.index)
+          if (scope) {
+            const held=size || scope.index===undefined?undefined:selected.patch.numberReviews.get(scope.index)
             if (!preservesReviews(originalHits!,actualHits!,held)) return {mode:'normal',reason:'暂缓项或其他位置的偏差发生变化。'}
+            if (scope.index===undefined && (current.review>score.review || (!size && current.review===score.review)))
+              return {mode:'normal',reason:'加选内边距未能保留原修正效果。'}
             if (!size) {
-              if (current.review>=previous.review || current.review>score.review+parent.designAudit!.rows[partial.index].count)
+              if (scope.index!==undefined && (current.review>=previous.review || current.review>score.review+parent.designAudit!.rows[scope.index].count))
                 return {mode:'normal',reason:'暂缓后未能保留其他修正的效果。'}
-              partial.previous=previous.review
-              partial.review=current.review
+              scope.previous=previous.review
+              scope.review=current.review
             }
           } else if (current.review>score.review) return {mode:'normal',reason:'待核对项多于当前选择。'}
           if (!warnings.length) return
           // 原字号的对比度告警可以继续试色。放大或加大间距后的阅读问题必须先解决。
-          const mode=warnings.length===risks.length?risks[0].mode:'normal'
+          const readingFirst=warnings.length===risks.length
+          const mode=readingFirst?risks[0].mode:'normal'
           return {mode:mode==='large'||mode==='spacing'?mode:'normal',reason:warnings[0].replace(/^(原字号|字号 200%|加大间距) · /,''),
+            boxes:readingFirst?risks[0].boxes:firstWarningBoxes,
             contrast:onlyContrast && risks.every(r=>r.mode==='normal')}
         }
         if (view.crowded) for (const selector of view.crowded) crowded.add(selector)
@@ -1177,23 +1193,31 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       if (complete && !layoutRisk) planColors([],trial)
       let contrastBlocked=false
       const rejected:{changes:DesignPick[];size:string;mode:TrialMode;reason:string;trial?:number}[]=[]
-      const testValues=async(replacements:DesignPick[],allowColor:boolean,partial?:PartialTrial)=>{
+      const testValues=async(replacements:DesignPick[],allowColor:boolean,scope?:ScopeTrial,onFailure?:(frame:FrameView)=>void)=>{
         try {
-          const values=picks.filter(p=>p.index!==partial?.index).map(p=>replacements.find(r=>r.index===p.index) ?? p)
-          // 额外颜色只用于临时复核。用户选择和另存请求均保持原样。
+          const values=picks.filter(p=>p.index!==scope?.index).map(p=>replacements.find(r=>r.index===p.index) ?? p)
+          // 额外颜色或内边距只用于临时复核。用户选择和另存请求均保持原样。
           values.push(...replacements.filter(r=>!chosen.has(r.index)))
           const attempt=await apply(designPicks(parent.designAudit,values))
           const colors=inkTrial(attempt.patch)
+          const option=scope && batch.capture?.beginOption(scope.index===undefined?'padding':'deferred')
           let needsColor=false
           let reported=false
           function accepts(key:string,view:View) {
-            const issue=assess(key,view,attempt,colors,partial)
-            if (!issue) return true
+            const issue=assess(key,view,attempt,colors,scope)
+            if (!issue) {
+              if (option) {
+                option.capture(key,'normal',view.next.png)
+                if (view.display) for (const mode of readingModes) option.capture(key,mode,view.display(mode).next.png)
+              }
+              return true
+            }
             // 只解释本次实际试过的数值搭配，保留最早不通过的画面。联动试色仍可单独通过。
             if (allowColor && !reported) {
               const {mode,reason}=issue
               const frame=mode==='normal'?view:view.display?.(mode)
-              const trial=frame && batch?.capture?.captureTrial(key,mode,frame.next.png)
+              if (frame) onFailure?.(frame)
+              const trial=frame && batch?.capture?.captureTrial(key,mode,frame.next.png,issue.boxes)
               rejected.push({changes:replacements,size:key,mode,reason,trial})
               reported=true
             }
@@ -1206,7 +1230,10 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           }
           if (!accepts('',{from,next:attempt.next})) return
           if (!await visit(attempt,accepts)) return
-          if (!needsColor) return colors
+          if (!needsColor) {
+            option?.commit()
+            return colors
+          }
           planColors(replacements,colors)
         } catch {
           if (stopped?.()) throw new Error('已停止')
@@ -1223,12 +1250,18 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       }
       const groups=selected.patch.numbers
       const minimums=gapMinimums(selected.patch.gapTargets,gaps)
+      let paddingPlan:PaddingPlan|undefined
       const dimensions=complete && layoutRisk && groups.length ? await tryDimensions(groups,async(replacements,step,limit)=>{
         ensureFresh()
         batch.send(replacements.length===1 ? {testing:replacements[0],step,limit} :
           replacements.length===2 ? {testingPair:replacements,step,limit} : {testingBundle:replacements,step,limit})
-        return !!await testValues(replacements,true)
-      },selected.patch.numberTargets,crowded,minimums) : undefined
+        let hint:ReturnType<typeof paddingAfterClip>
+        const passed=await testValues(replacements,true,undefined,({from,next})=>{
+          if (replacements.length===1 && minimums.has(replacements[0].index))
+            hint=paddingAfterClip(from.m,next.m,selected.patch,replacements[0],true)
+        })
+        return passed?true:hint ?? false
+      },selected.patch.numberTargets,crowded,minimums,plan=>{paddingPlan=plan}) : undefined
       // 优先保留原勾选范围。即使无需调整排版，加选颜色也要从原稿重放，任何警告都不再放行。
       let mixed, extension
       const combination=dimensions?.pair ?? dimensions?.bundle
@@ -1262,7 +1295,15 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         }
       }
       let deferred:PartialTrial|undefined
+      let paddingExtension
       if (complete && layoutRisk && !verifiedLayout && !mixed?.changes.length && !extension) {
+        // 完整保留已选项时至多额外复核一次。暂缓建议仍独立计算，用户可以不扩大范围。
+        if (paddingPlan && picks.length+paddingPlan.added.length<=pickLimit) {
+          ensureFresh()
+          batch.send({testingPadding:true})
+          const candidate={...paddingPlan,previous:0,review:0}
+          if (await testValues(candidate.changes,false,candidate)) paddingExtension=candidate
+        }
         const plans=deferralPlans(selected.patch,crowded,minimums)
         for (const [i,plan] of plans.entries()) {
           ensureFresh()
@@ -1281,11 +1322,11 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const relatedBlocked=relatedRisk && !background && !extension && !mixed?.changes.length && !verifiedLayout
       const backgroundBlocked=complete && !layoutRisk && trial.canTryBackground() && !background && !extension
       const comparisons=complete?trial.comparisons(themed ?? [...colors.alternatives,...(background?.changes ?? [])]):[]
-      const estimates=(deferred?.changes ?? extension?.changes ?? mixed?.changes ?? combination ?? dimensions?.choices ?? []).flatMap(({index,value})=>{
+      const estimates=(paddingExtension?.changes ?? deferred?.changes ?? extension?.changes ?? mixed?.changes ?? combination ?? dimensions?.choices ?? []).flatMap(({index,value})=>{
         const minimum=minimums.get(index)
         return minimum && parseFloat(value)>=minimum ? [{index,minimum:Math.ceil(minimum*100)/100}] : []
       })
-      batch.send({done:true,complete,captures,dimensions,deferred,rejected:complete && rejected.length?rejected:undefined,
+      batch.send({done:true,complete,captures,dimensions,deferred,paddingExtension,rejected:complete && rejected.length?rejected:undefined,
         gapEstimates:estimates.length?estimates:undefined,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,themed,...colors})
     }
     return result
@@ -1340,7 +1381,7 @@ export async function previewDesign(parent: Run, spec: string, input: unknown, s
   const simulated='simulated' in result ? result.simulated : undefined
   const {from,next}=reading ?? simulated ?? result
   // 放大与间距只用于展示和阅读风险比较。规范与文字色始终以原字号画面为准。
-  const {targetPairs,...feedback}=previewFeedback(from.m,next.m,main,patch,undefined,'',next.dark,{readingRisks:reading?.risks})
+  const {targetPairs,firstWarningBoxes:_,...feedback}=previewFeedback(from.m,next.m,main,patch,undefined,'',next.dark,{readingRisks:reading?.risks})
   const selected = new Set(patch.changes.flatMap(change => change.selectors))
   const normal={from,next,targetPairs}
   const canTry=((patch.numbers.length>0 || (patch.summary.groups>1 && patch.numberTargets.size>0)) &&
