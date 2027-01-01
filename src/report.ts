@@ -11,6 +11,7 @@ import { readingDir, readingHistory, readingModes, type ReadingReport } from './
 import { fitDir, runDir, savedFit, storedPath, type Case, type Run } from './store.ts'
 
 type Section = {
+  designAudit?: Run['designAudit']
   fitKey?: string
   title: string
   size: string
@@ -35,7 +36,7 @@ function sections(c: Case, run: Run | undefined, project: boolean, changes: bool
     if (run.status === 'failed') throw new Error('请选择有结果的方案')
     const dir = runDir(c.id, run.id)
     const key = keyFor(c.viewport.width, c.viewport.height, c.colorScheme === 'dark')
-    list.push({ title: '方案生成时', size: sizeLabel(key, run.screen ?? c.screen ?? 1), date: run.createdAt, findings: run.findings,
+    list.push({ title: '方案生成时', size: sizeLabel(key, run.screen ?? c.screen ?? 1), date: run.createdAt, findings: run.findings, designAudit:run.designAudit,
       comparison: changes ? {main:true,...mainPositions(run,images)} : undefined,
       rejected: run.status === 'rejected', shot: join(dir, 'after.png'), before: run.kind === 'design' ? undefined : join(dir, 'before.png') })
   }
@@ -52,6 +53,7 @@ function sections(c: Case, run: Run | undefined, project: boolean, changes: bool
     const available = check.shot && (!project || old?.shot) && !check.findings.some(f => f.rule === 'unstable_page')
     const delta = !run && 'delta' in check ? check.delta : undefined
     list.push({ fitKey:key, title: delta ? '原尺寸复查' : '换尺寸', size: sizeLabel(key, check.screen), date: check.checkedAt, findings: check.findings, delta,
+      designAudit: run && 'designAudit' in check ? check.designAudit : undefined,
       comparison: changes ? {main:false, rows: available && 'positions' in check ? check.positions : undefined} : undefined,
       command: 'glowui fit ' + target + argsFor(key), shot: available ? join(path, 'after.png') : undefined,
       before: (available && run && run.kind !== 'design') || delta?.shot ? join(path, 'before.png') : undefined })
@@ -112,7 +114,18 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
       const label = f.rule === 'unstable_page' || f.rule === 'too-wide' ? '无法判断' : f.level === 'fail' ? '不通过' : '待确认'
       return `<li><small>${label} · ${escape(f.rule)}</small>${escape(f.message)}${places}</li>`
     }).join('')
-    return { s, i, shot, before, reading, entries }
+    const audit = s.designAudit
+    const auditLabel = !audit ? '' : audit.review + audit.match + audit.unknown ?
+      `规范待核对 ${audit.review} · 符合 ${audit.match} · 无法判断 ${audit.unknown}` : '规范需人工核对'
+    const deviations = audit?.rows.filter(x=>x.status!=='match').map((row,j)=>{
+      const advice = row.recommendation ? '　推荐 ' + escape(row.recommendation.value) + '（' + escape(row.recommendation.reason) + '）' : ''
+      const places = row.locations.map((place,k)=>position(shot,place,`audit-${i}-${j}-${k}`,'查看位置')).join('')
+      return `<li><small>${row.status==='review'?'待核对':'无法判断'} · ${escape(row.count)} 处</small>${escape(row.label)}　实测 ${escape(row.actual)}　规范 ${escape(row.expected)}${advice}${places}</li>`
+    }).join('')
+    const auditDetails = audit ? `<details class="audit"><summary>${escape(auditLabel)}</summary>
+      <p>出稿规范 ${escape(run?.designSha?.slice(0,8) ?? '')}。每类最多列出 12 组偏差或无法判断的项目，独立于布局检查结论。</p>
+      ${audit.note ? `<p>${escape(audit.note)}</p>` : ''}${deviations ? `<ol>${deviations}</ol>` : ''}</details>` : ''
+    return { s, i, shot, before, reading, entries, auditDetails, auditLabel }
   })
   // 目录按检查结论排序，改动清单固定先看主画面，再按宽度对照。
   const evidence: Evidence[] = rows.flatMap(({s,i,shot,before})=>s.comparison ? [{
@@ -120,7 +133,7 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
     warning:rank(s)<2 ? verdicts[rank(s)] : undefined,
   }] : []).sort((a,b)=>Number(b.main)-Number(a.main) || a.title.localeCompare(b.title,'zh',{numeric:true}))
   const ledger = run && evidence.length ? changeList(run,evidence,images) : ''
-  const content = rows.map(({ s, i, shot, before, reading, entries }) => {
+  const content = rows.map(({ s, i, shot, before, reading, entries, auditDetails }) => {
     const status = rank(s)
     const delta = s.delta, examples = delta ? comparisonExamples(delta) : []
     return `<section id="check-${i}" tabindex="-1">
@@ -131,13 +144,16 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
         ${examples.length ? `<details><summary>按规则和位置核对，每类最多三处</summary>${examples.map(ex => `<p>${escape(ex)}</p>`).join('')}</details>` : ''}` : ''}
       ${s.title==='原字号对比度' ? '<p>按原字号检查文字和背景。建议色按不透明纯色估算，需在网页上重新核对。</p>' : ''}
       ${reading ? `<p>${s.title === '字号 200%' ? '保持视口宽度，将各元素的字号翻倍。' : '将行高、段后距、字距和词距分别提高到至少 1.5、2、0.12 和 0.16 倍字号。'}只报告新增问题。</p>` : ''}
-      ${entries ? `<ol>${entries}</ol>` : `<p>${verdicts[status]}</p>`}
+      ${entries ? `<ol>${entries}</ol>` : !auditDetails ? `<p>${verdicts[status]}</p>` : ''}
+      ${auditDetails}
       ${images ? `<div class="shots">${s.before ? figure(before, reading ? '原字号' : delta ? '对照' : '改前', !!s.comparison) : ''}${figure(shot, s.title==='原字号对比度' ? '原字号' : reading ? s.title : delta ? '本次' : run ? '方案' : '原页面', !!s.comparison)}</div>` : ''}
     </section>`
   }).join('')
   const title = escape(c.title), count = list.filter(s => rank(s) < 3).length
+  const flagged = list.filter(s => s.designAudit && (s.designAudit.review || s.designAudit.unknown || s.designAudit.note)).length
   return `${reportHead(c.title+' · 检查报告')}<header><div class="bar"><b>GlowUI　/　检查报告</b><span>${images ? '附可用截图' : '纯文字版'}</span></div>
-    <h1>${title}</h1><p>${escape(c.id)}　/　${run ? '方案 ' + escape(run.id) : '原页面'}　·　${list.length} 项检查，${count} 项需要复核</p></header>
+    <h1>${title}</h1><p>${escape(c.id)}　/　${run ? '方案 ' + escape(run.id) : '原页面'}　·　${list.length} 项检查，${count} 项需要复核</p>
+    ${flagged ? `<p>另有 ${flagged} 份设计规范记录含偏差或需人工判断。详见各尺寸下的规范验收结果。</p>` : ''}</header>
     ${review ? `<h2>按原设置复查</h2><p>${review.error && !review.partial ? '复查未完成，下方保留已有的检查记录。' : review.total === 0 ? '当前导出范围内没有原计划的复查项。' : (review.partial ? '部分复查未完成。' : '') + '已复查 ' + review.covered + '/' + review.total + ' 项尺寸和阅读设置，其中 ' + review.flagged + ' 项有提示。'}</p>
     ${review.colorAlerts ? `<p>${review.colorAlerts} 处指定色不同或未能核对。</p>` : ''}
     ${review.contrastAlerts ? `<p>另有 ${review.contrastAlerts} 组原字号对比度需确认。</p>` : ''}
@@ -145,7 +161,7 @@ function render(c: Case, run: Run | undefined, { list, review }: ReturnType<type
     ${review.omitted ? `<p>另有 ${review.omitted} 组阅读设置未包含在本报告中。导出时可以选择包含其他阅读检查。</p>` : ''}
     ${review.results.length ? `<ol>${review.results.map(t => `<li><small>${escape(t.label)}</small>${escape(t.issue)}　<strong>${escape(t.status)}</strong>${t.color ? `<br>${escape(t.color)}` : ''}</li>`).join('')}</ol>` : ''}` : ''}
     ${ledger ? `<p><a class="jump" href="#changes">查看 ${run!.changes.length} 条样式改动及各尺寸实测值 ↓</a></p>` : ''}
-    <nav aria-label="检查目录">${list.map((s,i) => `<a href="#check-${i}"><strong class="v${rank(s)}">${verdicts[rank(s)]}</strong><span>${s.title}</span><span>${escape(s.size)}${s.delta ? `<small>${escape(comparisonText(s.delta))}</small>` : ''}</span></a>`).join('')}</nav>
+    <nav aria-label="检查目录">${list.map((s,i) => `<a href="#check-${i}"><strong class="v${rank(s)}">${verdicts[rank(s)]}</strong><span>${s.title}</span><span>${escape(s.size)}${rows[i].auditLabel ? `<small>${escape(rows[i].auditLabel)}</small>` : ''}${s.delta ? `<small>${escape(comparisonText(s.delta))}</small>` : ''}</span></a>`).join('')}</nav>
     <p>仅汇总已保存的结果。各项可能在不同时间检查，复查命令需要原案例和相应运行记录。自动检查不能证明符合无障碍标准。${images ? '点元素路径可标出位置，点标记返回。' : ''}</p>
     ${ledger}${content}</main></body></html>`
 }

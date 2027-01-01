@@ -1,6 +1,7 @@
-import { auditDesign, type AuditTargets, type DesignAudit } from './design-audit.ts'
+import { auditDesign, inkBackground, recommendInk, type AuditTargets, type DesignAudit, type InkBackground } from './design-audit.ts'
 import { hex } from './designmd.ts'
-import { onScreen } from './check.ts'
+import { check, contrast, minimumContrast, onScreen } from './check.ts'
+import { colorMath } from './color-math.ts'
 import type { Measurement, Node } from './measure.ts'
 import { currentValue, DIRECTIONS, resolveChanges, type Change, type ResolvedChange } from './patch.ts'
 
@@ -25,21 +26,43 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
   const targets: AuditTargets = new Map()
   const measured = auditDesign(spec, m, targets)
   const byNode = new Map<Node, Change[]>()
+  const inks:{index:number;actual:string;choices:string[];selectors:string[]}[]=[]
+  const fills:typeof inks=[]
+  const numbers:DesignPick[][]=[]
+  const numberTargets=new Map<number,Set<string>>()
+  const direction = DIRECTIONS.find(x => x.id === 'overall')!
+  const match=(old:DesignAudit['rows'][number])=>{
+    const row=measured.rows.find(x=>x.status==='review' && x.label===old.label && x.actual===old.actual && x.expected===old.expected)
+    return row && row.count===old.count && JSON.stringify(row.locations)===JSON.stringify(old.locations) ? row : undefined
+  }
   let count = 0
   for (const {index,value} of picks) {
     const old = report.rows[index]!
-    const row = measured.rows.find(x => x.status === 'review' && x.label === old.label && x.actual === old.actual && x.expected === old.expected)
-    if (!row || row.count !== old.count || JSON.stringify(row.locations) !== JSON.stringify(old.locations))
+    const row = match(old)
+    if (!row)
       throw new Error('偏差的位置或数量已变化，请重新出稿后再修正')
     if (!row.choices?.includes(value)) throw new Error('这项偏差不能直接修正，请选择可用的规范值')
     count += row.count
-    for (const {node,properties} of targets.get(row)!) {
+    const hits=targets.get(row)!
+    const property=hits[0].properties[0], choices=row.choices.filter(v=>old.choices?.includes(v) ?? false)
+    if (property==='color' || property==='background-color') {
+      const groups=property==='color' ? inks : fills
+      groups.push({index,actual:row.actual,choices,selectors:hits.map(t=>t.node.selector)})
+    } else if (property!=='border-radius' && direction.maxDelta[property]!==undefined) {
+      const distance=(v:string)=>Math.abs(parseFloat(v)-parseFloat(row.actual))
+      const others=choices.filter(v=>v!==value && distance(v)<=direction.maxDelta[property])
+        .sort((a,b)=>distance(a)-distance(b)).map(value=>({index,value}))
+      if (others.length) {
+        numbers.push(others)
+        numberTargets.set(index,new Set(hits.map(hit=>hit.node.selector)))
+      }
+    }
+    for (const {node,properties} of hits) {
       if (!byNode.has(node)) byNode.set(node,[])
       for (const property of properties) byNode.get(node)!.push({ref:node.ref, property, value, reason:'按设计规范修正' + row.label})
     }
   }
   const protectedNodes = new Set(locked)
-  const direction = DIRECTIONS.find(x => x.id === 'overall')!
   const changes: ResolvedChange[] = []
   for (const [node, requests] of byNode) {
     // 普通微调会把同类一起改，这里只允许命中的元素，保留其余角色和屏外的样式。
@@ -48,7 +71,226 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     changes.push(...accepted)
   }
   if (!changes.length) throw new Error('没有找到能直接修正的偏差')
-  return {changes, summary:{groups:picks.length,count,previous:report.review}}
+  // 换尺寸后文字可能改用父元素底色，先保留可选组，重放时只为受影响的文字试色。
+  const relatedInks:typeof inks=[]
+  const typography=new Set(changes.filter(x=>x.property==='font-size' || x.property==='font-weight').flatMap(x=>x.selectors))
+  if (typography.size || fills.length) for (const [index,old] of report.rows.entries()) {
+    if (old.status!=='review' || !old.choices || picks.some(p=>p.index===index)) continue
+    const row=match(old)
+    if (!row?.choices) continue
+    const hits=targets.get(row)!
+    if (hits[0].properties[0]!=='color' || (!fills.length && !hits.some(t=>typography.has(t.node.selector))) ||
+        hits.some(t=>protectedNodes.has(t.node.selector))) continue
+    const choices=row.choices.filter(v=>old.choices!.includes(v))
+    if (choices.length) relatedInks.push({index,actual:row.actual,choices,selectors:hits.map(t=>t.node.selector)})
+  }
+  return {changes, inks, fills, typography, relatedInks, numbers, numberTargets, summary:{groups:picks.length,count,previous:report.review}}
+}
+
+export const trialLimit=6
+// 优先查同一元素和父子元素。这里只决定试算顺序，两个值能否一起使用仍要实际渲染。
+function related(a:Set<string>,b:Set<string>) {
+  function containsParent(children:Set<string>,parents:Set<string>) {
+    for (const child of children) {
+      let path=child
+      while (path) {
+        if (parents.has(path)) return true
+        const last=path.lastIndexOf(' > ')
+        if (last<0) break
+        path=path.slice(0,last)
+      }
+    }
+    return false
+  }
+  return containsParent(a,b) || containsParent(b,a)
+}
+
+function dimensionPairs(groups:DesignPick[][],targets:Map<number,Set<string>>) {
+  const pairs:{a:DesignPick[];b:DesignPick[];near:boolean}[]=[]
+  for (const [i,a] of groups.entries()) for (const b of groups.slice(i+1)) {
+    const left=targets.get(a[0].index),right=targets.get(b[0].index)
+    pairs.push({a,b,near:!!left && !!right && related(left,right)})
+  }
+  pairs.sort((x,y)=>Number(y.near)-Number(x.near))
+  // 每组已按离原值的距离排序，先拿两边最近的一档，再逐步放宽。只构造本轮会测试的组合。
+  const plan:DesignPick[][]=[]
+  for (let rank=0;rank<trialLimit;rank++) {
+    for (const {a,b} of pairs) for (let i=0;i<=rank;i++) {
+      if (!a[i] || !b[rank-i]) continue
+      plan.push([a[i],b[rank-i]])
+      if (plan.length===trialLimit) return plan
+    }
+  }
+  return plan
+}
+
+// 每轮每组试一档。只有单项没有通过时才继续试两项，找到一组后即停。
+export async function tryDimensions(groups:DesignPick[][], test:(picks:DesignPick[],step:number,limit:number)=>Promise<boolean>,
+  targets=new Map<number,Set<string>>()) {
+  const limit=Math.min(trialLimit,groups.reduce((sum,group)=>sum+group.length,0))
+  const choices:DesignPick[]=[]
+  let tried=0
+  for (let i=0;tried<limit;i++) {
+    let pending=false
+    for (const group of groups) {
+      const pick=group[i]
+      if (!pick || choices.some(x=>x.index===pick.index)) continue
+      pending=true
+      if (await test([pick],++tried,limit)) choices.push(pick)
+      if (tried===limit) break
+    }
+    if (!pending) break
+  }
+  if (choices.length || groups.length<2) return {tried,choices}
+  const pairs=dimensionPairs(groups,targets)
+  let pairsTried=0
+  for (const pair of pairs) {
+    if (await test(pair,++pairsTried,pairs.length)) return {tried,choices,pairsTried,pair}
+  }
+  return {tried,choices,pairsTried}
+}
+
+function applied(node:Node,change:ResolvedChange) {
+  const actual = currentValue(node.style,change.property)
+  return change.property.endsWith('color') ? hex(actual)?.toUpperCase() === change.value :
+    !actual.includes(' ') && Math.abs(parseFloat(actual) - parseFloat(change.value)) < 0.02
+}
+
+// 只累计成对的颜色和对比度门槛，逐张释放截图和页面数据。必须先收齐全部约束再比较色差。
+export function inkTrial(patch:ReturnType<typeof designPatch>) {
+  const track=(ink:typeof patch.inks[number])=>({ink,risk:false,uncertain:false,constraints:new Map<string,InkBackground>()})
+  const groups=[...patch.inks,...patch.relatedInks].map(track)
+  const surfaces=patch.fills.map(track)
+  const owners=new Map(surfaces.flatMap(g=>g.ink.selectors.map(s=>[s,g] as const)))
+  const minima=new Map<string,{index:number;minimum:number;ratio:number}>()
+  function record(group:ReturnType<typeof track>,node:Node,other:InkBackground) {
+    const {color,minimum}=other
+    const ratio=contrast(node), index=group.ink.index, key=index+'/'+minimum
+    if (!color || ratio===null) {group.uncertain=true;return}
+    group.constraints.set(color+'/'+minimum,other)
+    if (ratio<(minima.get(key)?.ratio ?? Infinity)) minima.set(key,{index,minimum,ratio})
+  }
+  function include(nodes:Map<string,Node>, risks:Set<string>, different:Set<string>) {
+    for (const group of groups) for (const selector of group.ink.selectors) {
+      const node=nodes.get(selector)
+      if (!node?.text || different.has(selector)) {group.uncertain=true;continue}
+      if (risks.has(selector) && (patch.inks.includes(group.ink) || patch.typography.has(selector) ||
+          (node.backdropOwner && owners.has(node.backdropOwner)))) group.risk=true
+      record(group,node,inkBackground(node))
+    }
+    // 换底色时反过来固定文字色。逐张收集所有受该底色影响的文字，包括当前达标的位置。
+    if (owners.size) for (const node of nodes.values()) {
+      const group=node.backdropOwner && owners.get(node.backdropOwner)
+      if (!group || !node.text) continue
+      if (risks.has(node.selector)) group.risk=true
+      record(group,node,{color:hex(node.style.color),minimum:minimumContrast(node)})
+    }
+  }
+  function backgroundChanges() {
+    const changes:DesignPick[]=[]
+    for (const {ink,risk,uncertain,constraints} of surfaces) {
+      if (!risk) continue
+      const value=!uncertain && recommendInk(ink.actual,ink.choices,[...constraints.values()])
+      if (!value) return []
+      changes.push({index:ink.index,value})
+    }
+    return changes
+  }
+  function result(includeRelated=false) {
+    const alternatives:DesignPick[]=[], unresolved:{index:number;reason:string}[]=[]
+    for (const {ink,risk,uncertain,constraints} of groups) {
+      if (!risk || (!includeRelated && patch.relatedInks.includes(ink))) continue
+      const value=!uncertain && recommendInk(ink.actual,ink.choices,[...constraints.values()])
+      if (value) alternatives.push({index:ink.index,value})
+      else unresolved.push({index:ink.index,reason:uncertain?
+        '有画面无法确认目标或背景，请逐张核对。':'规范中找不到唯一且在全部画面达标的近似色，请分别设置浅色和深色样式，或调整背景。'})
+    }
+    return {alternatives,unresolved}
+  }
+  // 两次渲染按同一文字组、同一门槛比较最低实测值，避免拿大字和正文互比。
+  function evidence(after:typeof minima,background=false) {
+    const {label}=colorMath()
+    const affected=new Set((background?surfaces:groups).filter(g=>g.risk).map(g=>g.ink.index))
+    return [...minima].flatMap(([key,{index,minimum,ratio}])=>{
+      const next=after.get(key)
+      return affected.has(index) && ratio<minimum && next && next.ratio>=minimum ?
+        [{index,minimum,before:label(ratio),after:label(next.ratio)}] : []
+    })
+  }
+  const canTryBackground=()=>surfaces.some(g=>g.risk && g.ink.choices.length>1)
+  const canTryColor=()=>canTryBackground() || groups.some(g=>g.risk && patch.relatedInks.includes(g.ink))
+  return {include,result,minima,evidence,backgroundChanges,canTryColor,canTryBackground}
+}
+
+// 预览只返回数值与提示，不把页面文字、元素路径或补丁内容发给浏览器。
+export function previewFeedback(from:Measurement,next:Measurement,main:Measurement,patch:ReturnType<typeof designPatch>,batch?:ReturnType<typeof inkTrial>) {
+  const warnings:string[]=[]
+  const previous=new Map(from.nodes.map(n=>[n.selector,n]))
+  const readings:string[]=[]
+  const visible=(m:Measurement)=>new Map(m.nodes.filter(n=>onScreen(m,n)).map(n=>[n.selector,n]))
+  const current=visible(next), original=main===next?current:visible(main)
+  const selected=new Set(patch.changes.flatMap(x=>x.selectors))
+  const missing=[...selected].filter(s=>!current.has(s)).length
+  if (missing) warnings.push('有 '+missing+' 个修正目标在这个画面不可见，请核对整屏。')
+  const different=new Set<string>()
+  for (const change of patch.changes) {
+    const selector=change.selectors[0], a=original.get(selector), b=current.get(selector)
+    if (b && (!a || a.kind!==b.kind || a.text!==b.text || !applied(b,change))) different.add(selector)
+  }
+  if (different.size) warnings.push('有 '+different.size+' 个目标与主画面内容不同或未达到修正值，请核对整屏。')
+  const risks=new Set<string>()
+  let contrastWarnings=0
+  const fillTargets=new Set(patch.fills.flatMap(fill=>fill.selectors))
+  const inkTargets=new Set(patch.inks.flatMap(ink=>ink.selectors))
+  const {label}=colorMath()
+  function assess(nodes:Map<string,Node>,scope:string,inksOnly:boolean) {
+    let unknown=0
+    const ratios=new Map<number,number>()
+    for (const [selector,n] of nodes) {
+      if (!n.text || (inksOnly && !inkTargets.has(selector))) continue
+      const old=previous.get(selector), need=minimumContrast(n)
+      const onFill=n.backdropOwner && fillTargets.has(n.backdropOwner)
+      if (!onFill && !selected.has(selector) && (!old || (old.style.color===n.style.color && old.backdrop===n.backdrop && minimumContrast(old)===need))) continue
+      const ratio=contrast(n)
+      if (ratio===null) { unknown++;continue }
+      if (ratio<need) risks.add(selector)
+      if (ratio<need || inkTargets.size || onFill) ratios.set(need,Math.min(ratio,ratios.get(need) ?? Infinity))
+    }
+    for (const [need,ratio] of ratios) {
+      const message=scope+'文字对比度最低为 '+label(ratio)
+      if (ratio<need) {
+        contrastWarnings++
+        warnings.push(message+'，低于 '+need+':1。')
+      }
+      else readings.push(message+'，达到 '+need+':1。')
+    }
+    if (unknown) warnings.push(scope+'有 '+unknown+' 处文字对比度无法判断，请检查背景。')
+  }
+  const trial=batch ?? inkTrial(patch)
+  if (!batch && main!==next && inkTargets.size) {
+    assess(original,'主画面',true)
+    trial.include(original,risks,new Set())
+  }
+  assess(current,batch?'':main===next?'主画面':'所选画面',false)
+  trial.include(current,risks,different)
+  const findings=check(from,next)
+  const layout=new Set(findings.map(f=>f.rule))
+  const prior=warnings.length
+  if (layout.has('overflow-x')) warnings.push('页面横向溢出增加。')
+  if (layout.has('text-clipped')) warnings.push('文字裁切增加。')
+  if (layout.has('text-overlap')) warnings.push('出现新的文字重叠。')
+  if (layout.has('text-wrap')) warnings.push('文字新增折行，请核对行距。')
+  if (next.nodes.some(n=>n.tightLines && !previous.get(n.selector)?.tightLines))
+    warnings.push('相邻两行文字可能重叠。')
+  if (next.nodes.some(n=>{
+    const a=previous.get(n.selector)?.readingControl, b=n.readingControl
+    return a && b && a.kind===b.kind && ((b.horizontal && !a.horizontal) || (b.vertical && !a.vertical))
+  })) warnings.push('控件内的文字可能显示不全。')
+  const layoutRisk=warnings.length>prior
+  if (findings.some(f=>f.level==='fail' && !['overflow-x','text-clipped','text-overlap'].includes(f.rule)))
+    warnings.push('内容、状态或布局出现其他变化，请检查整屏。')
+  const onlyContrast=contrastWarnings>0 && contrastWarnings===warnings.length
+  return {warnings,alternatives:batch?[]:trial.result().alternatives,readings,layoutRisk,onlyContrast,canTryColor:trial.canTryColor()}
 }
 
 export function verifyDesignPatch(m: Measurement, changes: ResolvedChange[]) {
@@ -56,9 +298,6 @@ export function verifyDesignPatch(m: Measurement, changes: ResolvedChange[]) {
   for (const change of changes) {
     const node = nodes.get(change.selectors[0]!)
     if (!node || !onScreen(m,node)) throw new Error('修正后目标移出当前屏，请减少选择后再试')
-    const actual = currentValue(node.style,change.property)
-    const applied = change.property.endsWith('color') ? hex(actual)?.toUpperCase() === change.value :
-      !actual.includes(' ') && Math.abs(parseFloat(actual) - parseFloat(change.value)) < 0.02
-    if (!applied) throw new Error('修正后未达到目标值，请检查页面样式或减少选择后再试')
+    if (!applied(node,change)) throw new Error('修正后未达到目标值，请检查页面样式或减少选择后再试')
   }
 }

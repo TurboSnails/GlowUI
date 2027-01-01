@@ -21,7 +21,8 @@ import { saveVisualReport } from './visual-report.ts'
 import { compareFiles, compareSizes, type Report } from './scene.ts'
 import { freePort } from './devserver.ts'
 import { home, makeApp } from './home.ts'
-import { createProject, isProject, listProjects } from './project.ts'
+import { projectStyles } from './consistency.ts'
+import { createProject, isProject, listProjects, loadProject } from './project.ts'
 import { serve } from './review.ts'
 import { studio } from './studio.ts'
 import { listRuns, loadCase, loadRun, type Run } from './store.ts'
@@ -39,6 +40,7 @@ const HELP = `GlowUI：设计新界面，或优化已经做好的界面
          [--command "pnpm dev:web --port \$PORT"]          启动命令推断不对时，自己指定
          [--size 1440x900] [--dark]
   glowui project                                           列出做过的项目，用编号可以接着做
+  glowui consistency <项目编号> [--json]                    对照已通过页面的组件样式
   glowui delivery <项目编号> --list [--json]                列出核对项编号、结论和截图数上限
   glowui delivery <项目编号> [--only-review | --items 编号,编号] [--images]  保存交付核对报告
 
@@ -122,19 +124,24 @@ function printFindings(findings:Finding[]) {
   }
 }
 
+function printDesignAudit(a: Run['designAudit'], scope: string) {
+  if (a) {
+    console.log('  设计规范验收（' + scope + '）  待核对 ' + a.review + '  符合 ' + a.match + '  无法判断 ' + a.unknown)
+    if (a.note) console.log('    ' + a.note)
+    for (const row of a.rows.filter(x => x.status !== 'match')) {
+      const suggestion = row.recommendation
+      const advice = suggestion ? '  推荐 ' + suggestion.value + '（' + suggestion.reason + '）' : ''
+      console.log('    ' + (row.status === 'review' ? '待核对' : '无法判断') + '  ' + row.label + '  实测 ' + row.actual + '  规范 ' + row.expected + advice + '  共 ' + row.count + ' 处，例如 ' + row.locations[0]!.path)
+    }
+  }
+}
+
 function show(r: Run) {
   const tag = { candidate: '可评审', rejected: '淘汰', failed: '失败' }[r.status]
   console.log(`${r.id}  ${tag}  ${r.kind}${r.direction ? ' ' + r.direction : ''}${r.screen ? ` 第${r.screen}屏` : ''}${r.mode === 'html' ? ` html/${r.generator}` : ''}${r.changes.length ? `  ${r.changes.length} 处改动` : ''}${r.agent ? `  ${Math.round(r.agent.durationMs / 1000)}s ${r.agent.model ?? r.agent.id + ' 模型未确认'}` : ''}`)
   if (r.error) console.log(`  [${r.error.kind}] ${r.error.message}`)
   printFindings(r.findings)
-  if (r.designAudit) {
-    const a = r.designAudit
-    console.log('  设计规范验收（出稿时当前屏）  待核对 ' + a.review + '  符合 ' + a.match + '  无法判断 ' + a.unknown)
-    if (a.note) console.log('    ' + a.note)
-    for (const row of a.rows.filter(x => x.status !== 'match')) {
-      console.log('    ' + (row.status === 'review' ? '待核对' : '无法判断') + '  ' + row.label + '  实测 ' + row.actual + '  规范 ' + row.expected + '  共 ' + row.count + ' 处，例如 ' + row.locations[0]!.path)
-    }
-  }
+  printDesignAudit(r.designAudit,'出稿时当前屏')
   if (r.rejectedChanges?.length) console.log(`  已挡下 ${r.rejectedChanges.length} 条越界或无效的改动`)
 }
 
@@ -184,6 +191,19 @@ async function main() {
   if (!cmd || cmd === 'home') return start()
   if (cmd === 'app') return console.log(`已放好：${await makeApp()}\n双击它就能打开 GlowUI，也可以拖到程序坞。`)
   if (cmd === 'project') return project(caseId)
+  if (cmd === 'consistency') {
+    if (rest.length || tokens.some(t=>t.kind==='option' && t.name!=='json')) throw new Error('用法：glowui consistency <项目编号> [--json]')
+    const p=loadProject(need(caseId,'项目编号')), report=projectStyles(p)
+    if (v.json) return console.log(JSON.stringify(report,null,2))
+    console.log('跨页样式核对　已测 '+report.checked+'/'+report.selected.length+' 页　可比 '+report.compared+' 组　有差异 '+report.differences.length+' 组')
+    for (const x of report.skipped) console.log('  未核对 '+p.pages[x.page].path+'　'+x.reason)
+    if (report.ambiguous) console.log('  有 '+report.ambiguous+' 组在同页存在多种取值，已跳过这些属性')
+    for (const group of report.differences) {
+      console.log(group.name)
+      for (const s of group.samples) console.log('  '+p.pages[s.page].path+'　'+Object.entries(s.values).map(([k,v])=>k+' '+v).join('，'))
+    }
+    return
+  }
   if (cmd === 'delivery') {
     const id=need(caseId,'项目编号')
     const unsupported=tokens.find(t=>t.kind==='option' && !['list','json','items','only-review','images'].includes(t.name))
@@ -316,7 +336,7 @@ async function main() {
       if (note && !v.json) console.log(note)
       if (v.fix) { const r = await fitFix(id, need(run, '运行编号'), sizes, scheme); if (r.status !== 'candidate') process.exitCode = 2; return done([r]) }
       const checks = v.against === undefined ? await fit(id, run, sizes, scheme, undefined, note) : await repeatFit(id, need(v.against,'对照案例'))
-      const results = checks.map(({ size, dir, findings, delta }) => {
+      const results = checks.map(({ size, dir, findings, delta, designAudit }) => {
         const verdict = fitVerdict(findings, run === undefined)
         if (verdict === '不通过') process.exitCode = 2
         else if (verdict !== '通过' || delta?.reason) process.exitCode ??= 3
@@ -327,8 +347,9 @@ async function main() {
             for (const text of comparisonExamples(delta)) console.log('    ' + text)
           }
           printFindings(findings)
+          printDesignAudit(designAudit,size)
         }
-        return { size, verdict, findings, delta }
+        return { size, verdict, findings, delta, designAudit }
       })
       if (v.json) console.log(JSON.stringify({ note, results }, null, 2))
       return

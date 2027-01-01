@@ -28,6 +28,8 @@ code{font: .9rem/1.6 Menlo,monospace;padding:5px 0}
 .location code{display:inline}
 .location{padding:6px 0}
 .cmd{padding:12px;background:var(--wash);border-left:3px solid var(--accent);user-select:all}
+.audit summary{cursor:pointer;font-weight:600;padding:10px 0}
+.audit summary:focus-visible{outline:2px solid var(--accent)}
 ol{padding-left:1.6em}
 li{border-bottom:1px solid var(--rule);padding:12px 0;break-inside:avoid}
 .shots{display:flex;align-items:start;gap:16px;flex-wrap:wrap;margin-top:20px}

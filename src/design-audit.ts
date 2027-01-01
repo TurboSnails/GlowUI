@@ -1,13 +1,17 @@
 // 核对出稿时同一屏的计算样式，不从按钮文案、颜色或 DOM 顺序猜测设计角色。
 import { lint, type DesignSystemState, type ResolvedColor, type ResolvedDimension } from '@google/design.md/linter'
-import { issueLocation, onScreen, type IssueLocation } from './check.ts'
+import { issueLocation, minimumContrast, onScreen, type IssueLocation } from './check.ts'
+import { colorMath, oklab } from './color-math.ts'
+import { DIRECTIONS } from './patch.ts'
 import { hex } from './designmd.ts'
 import type { Measurement, Node } from './measure.ts'
 
 type Status = 'review' | 'unknown' | 'match'
-type Row = { choices?: string[]; status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
+type Recommendation = { value: string; reason: string }
+type Row = { recommendation?: Recommendation; choices?: string[]; status: Status; label: string; actual: string; expected: string; count: number; locations: IssueLocation[] }
 export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string }
-export type AuditTargets = Map<Row, { node: Node; properties: string[] }[]>
+type AuditTarget = { node: Node; properties: string[] }
+export type AuditTargets = Map<Row, AuditTarget[]>
 const empty = (note: string): DesignAudit => ({ match: 0, review: 0, unknown: 0, rows: [], note })
 const sides = ['top','right','bottom','left']
 const corners = ['top-left','top-right','bottom-right','bottom-left']
@@ -20,12 +24,62 @@ const unique = <T>(items: T[]) => [...new Set(items)]
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase() ||
   (a.endsWith('px') && b.endsWith('px') && Math.abs(parseFloat(a) - parseFloat(b)) < 0.02)
 
+const {measure: contrastRatio} = colorMath()
+const limits = DIRECTIONS.find(d => d.id === 'overall')!.maxDelta
+
+function closest(candidates:{value:string; distance:number}[]) {
+  candidates.sort((a,b) => a.distance - b.distance)
+  const [best,second] = candidates
+  if (!best || (second && second.distance - best.distance < 1e-6)) return
+  return best.value
+}
+
+export type InkBackground={color:string|null;minimum:number}
+export function inkBackground(node:Node):InkBackground {
+  return {color:node.backdrop && actualColor(node.backdrop), minimum:minimumContrast(node)}
+}
+
+/** 初次推荐和切换预览时共用同一试色范围，复核时使用修正后的字号、字重和背景。 */
+export function recommendInk(actual:string, choices:string[], backgrounds:InkBackground[]) {
+  if (!backgrounds.length || !choices.length) return
+  const origin = oklab(actual)
+  return closest(choices.map(value => ({
+    value, distance: Math.hypot(...oklab(value).map((x,i) => x - origin[i])),
+  })).filter(x => x.distance <= 0.08 && backgrounds.every(b => b.color && contrastRatio(x.value,b.color) >= b.minimum)))
+}
+
+// 只为同组所有元素都可选的值排序。推荐不参与判定，也不改变可手选的规范值。
+function recommend(row: Row, hits: AuditTarget[]): Recommendation | undefined {
+  if (!row.choices || row.choices.length < 2) return
+  const property = hits[0].properties[0]
+  if (property === 'color') {
+    const value=recommendInk(row.actual,row.choices,hits.map(x=>inkBackground(x.node)))
+    return value ? {value,reason:'接近原色，当前各处对比度达标'} : undefined
+  }
+  // 背景可能覆盖多层子元素，不能只看自身的文字颜色。
+  const limit = limits[property]
+  if (limit === undefined) return
+  const value=closest(row.choices.map(value => ({
+    value, distance: Math.abs(parseFloat(value) - parseFloat(row.actual)),
+  })).filter(x => x.distance <= limit))
+  return value ? {value,reason:'最接近实测值'} : undefined
+}
+
 export function auditDesign(text: string, m: Measurement, targets?: AuditTargets): DesignAudit {
   if (!/^---[ \t]*\r?\n/.test(text.trimStart())) return empty('仅有文字说明时请人工核对。可在 DESIGN.md 开头添加 YAML 色板或排版规则。')
   try {
     const { designSystem, summary } = lint(text.trimStart())
-    const result = compare(designSystem, m, targets)
-    if (summary.errors) result.note = '规范有格式错误，仅列出可解析的项目。请核对 DESIGN.md。'
+    const hits: AuditTargets = targets ?? new Map()
+    const result = compare(designSystem, m, hits)
+    if (summary.errors) {
+      result.note = '规范有格式错误，仅列出可解析的项目。请核对 DESIGN.md。'
+      return result
+    }
+    for (const row of result.rows) {
+      if (row.status !== 'review') continue
+      const suggestion = recommend(row, hits.get(row)!)
+      if (suggestion) row.recommendation = suggestion
+    }
     return result
   } catch {
     // 验收属于补充信息，规范无法解析时仍保留生成好的画面。
@@ -33,7 +87,7 @@ export function auditDesign(text: string, m: Measurement, targets?: AuditTargets
   }
 }
 
-function compare(d: DesignSystemState, m: Measurement, targets?: AuditTargets): DesignAudit {
+function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets): DesignAudit {
   const total: DesignAudit = { match: 0, review: 0, unknown: 0, rows: [] }
   const groups = new Map<string, Row>()
   const length = (x: ResolvedDimension, em?: number) => {
@@ -70,13 +124,11 @@ function compare(d: DesignSystemState, m: Measurement, targets?: AuditTargets): 
         (values.includes(null) ? '（含无法换算的值）' : '')
       const row = record(n,label,actual ?? reason,expected,status)
       if (status !== 'review') return
-      // 保存可选值，完整的命中元素仅在修正前重新测量时收集，不受截图示例数限制。
+      // 完整命中只在内存里用于推荐和修正，不受截图示例数限制。
       const options = properties.length ? available.filter(v => properties[0] === 'font-weight' ? /^[1-9]00$/.test(v) : true) : []
       row.choices = row.choices?.filter(v => options.includes(v)) ?? options
-      if (targets) {
-        if (!targets.has(row)) targets.set(row, [])
-        targets.get(row)!.push({node:n, properties})
-      }
+      if (!targets.has(row)) targets.set(row, [])
+      targets.get(row)!.push({node:n, properties})
     }
     const component = n.designComponent && d.components.get(n.designComponent)
     const role = n.designTypography && d.typography.get(n.designTypography)

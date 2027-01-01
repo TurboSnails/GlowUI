@@ -68,7 +68,12 @@ export type Node = {
   readingControl?:{kind:'select'|'button'|'placeholder'|'value';horizontal:boolean;vertical:boolean;selection?:string}
   /** 文字下方最近的不透明纯色；遇到图片或渐变时为 null，不猜。 */
   backdrop: string | null
+  /** 提供文字底色的最近不透明元素。与文字自身的稳定 ID 可以不同。 */
+  backdropOwner?: string
   /** 仅用于设计规范核对，不加入补丁分组和样式变动判断。 */
+  sharedControl?: string
+  /** 控件内部唯一一处标签的节点序号，多处时为 -1。 */
+  sharedLabel?: number
   designComponent?: string
   designTypography?: string
   fontFamily?: string
@@ -123,7 +128,9 @@ export type ComparedField = {
   disabled?:boolean; writable?:boolean; required?:boolean; multiple?:boolean
 }
 
-export async function measure(page: Page, forReading = false, withPaths = false): Promise<Measurement> {
+// 阅读报告使用结构路径。修正预览也测量行距和控件，但要沿用出稿时的 CSS 选择器。
+export type ReadingMeasurement = boolean | 'preview'
+export async function measure(page: Page, forReading:ReadingMeasurement = false, withPaths = false): Promise<Measurement> {
   return (await measurePage(page,forReading,withPaths)).m
 }
 
@@ -132,14 +139,14 @@ export function measureComparison(page:Page) {
 }
 
 export type ComparedPage = {m:Measurement; imageNames?:ImageName[]; fields:ComparedField[]; submission:Submission; links:ComparedLink[]}
-export async function measurePage(page:Page,forReading:boolean,withPaths:boolean,mode?:'file'|'project'|'rewrite'):Promise<ComparedPage> {
+export async function measurePage(page:Page,forReading:ReadingMeasurement,withPaths:boolean,mode?:'file'|'project'|'rewrite'):Promise<ComparedPage> {
   // 过渡动画没走完时读到的是旧值，会把生效的改动误判为没生效。
   await pauseTransitions(page)
   await markScroller(page)
   // 淡入动画的第一帧是全透明的，这时测量会以为内容不见了。与截图的处理一致：有终点的走到终点，无限循环的回到静止状态。
   const animations=await page.evaluateHandle(settleAnimations)
   const widgets=mode && mode!=='rewrite' ? await page.evaluateHandle(ariaOptions).catch(async e=>{await animations.dispose(); throw e}) : null
-  const {identities,nativeKeys,anchors,...result}=await page.evaluate(([props, mainAttr, reading, paths, capture, aria, animated]: readonly [readonly string[], string, boolean, boolean, 'file'|'project'|'rewrite'|undefined, ReturnType<typeof ariaOptions>|null, ReturnType<typeof settleAnimations>]) => {
+  const {identities,nativeKeys,anchors,...result}=await page.evaluate(([props, mainAttr, reading, paths, capture, aria, animated]: readonly [readonly string[], string, ReadingMeasurement, boolean, 'file'|'project'|'rewrite'|undefined, ReturnType<typeof ariaOptions>|null, ReturnType<typeof settleAnimations>]) => {
     const comparing = capture==='rewrite' ? undefined : capture
     const main = document.querySelector(`[${mainAttr}]`), down = scrollY + (main?.scrollTop ?? 0)
     const round = (n: number) => Math.round(n * 10) / 10
@@ -148,7 +155,7 @@ export async function measurePage(page:Page,forReading:boolean,withPaths:boolean
     const box = (r: DOMRect) => ({ x: round(r.x + leftOffset), y: round(r.y + down), w: round(r.width), h: round(r.height) })
     // 框架自动生成的 id（如 React 的 _r_p_、rc-tabs-3）每次加载都会变，只用纯单词的 id。
     const stableId = (id: string) => /^[a-z]+([-_][a-z]+)*$/i.test(id) && id.length > 1
-    const selectorOf = (el: Element, structural = reading): string => {
+    const selectorOf = (el: Element, structural = reading===true): string => {
       const parts: string[] = []
       for (let e: Element | null = el; e && e !== document.documentElement; e = e.parentElement) {
         if (!structural && stableId(e.id) && document.querySelectorAll('#' + CSS.escape(e.id)).length === 1) { parts.unshift('#' + CSS.escape(e.id)); break }
@@ -158,15 +165,18 @@ export async function measurePage(page:Page,forReading:boolean,withPaths:boolean
       }
       return parts.join(' > ')
     }
-    const backdropOf = (el: Element): string | null => {
+    const measuredSelectors=new WeakMap<Element,string>()
+    const backdropOf = (el: Element) => {
+      let unknown=false
       for (let e: Element | null = el; e; e = e.parentElement) {
         const s = getComputedStyle(e)
-        if (s.backgroundImage !== 'none' || Number(s.opacity) < 1) return null
+        if (s.backgroundImage !== 'none' || Number(s.opacity) < 1) unknown=true
         const bg = rgb(s.backgroundColor), alpha = bg.match(/^rgba\(.*,\s*([\d.]+)\)$/)
-        if (!alpha) return bg
-        if (Number(alpha[1]) > 0) return null
+        // 透明叠层下仍要知道哪个底色受到了修改，但不猜合成后的对比度。
+        if (!alpha) return {backdrop:unknown?null:bg,backdropOwner:measuredSelectors.get(e)}
+        if (Number(alpha[1]) > 0) unknown=true
       }
-      return 'rgb(255, 255, 255)'
+      return {backdrop:unknown?null:'rgb(255, 255, 255)'}
     }
     const regionOf = (el: Element): string => {
       const r = el.closest('[data-region],header,nav,section,article,aside,footer,main')
@@ -577,6 +587,8 @@ export async function measurePage(page:Page,forReading:boolean,withPaths:boolean
         vertical:metrics.actualBoundingBoxAscent+metrics.actualBoundingBoxDescent>height+2}
     }
     const editors = new Set<HTMLElement>()
+    const sharedSelector='button,a[href],input,select,textarea,[role="button"],[role="link"],[role="tab"]'
+    const sharedControls=new Map<Element,number>()
     for (const el of document.body.querySelectorAll('*')) {
       if (aria && el.parentElement && aria.protectedRoots.has(el.parentElement)) aria.protectedRoots.add(el)
       if (['SCRIPT', 'STYLE', 'LINK', 'META', 'TITLE', 'TEMPLATE', 'NOSCRIPT'].includes(el.tagName)) continue
@@ -704,7 +716,8 @@ export async function measurePage(page:Page,forReading:boolean,withPaths:boolean
       const about = comparing ? undefined : [el, el.parentElement, el.parentElement?.parentElement].map((e) => (e && !folded.has(e) ? e.textContent ?? '' : '').replace(/\s+/g, ' ').trim()).find(Boolean)
       const bg = s.backgroundImage.match(/url\("?([^")]+)/)?.[1] ?? null
       // 项目核对仍用原选择器匹配已通过的 CSS，提示里的控件路径另取 structure。
-      const selector = selectorOf(el,reading || (comparing==='file' && protectedText!==undefined))
+      const selector = selectorOf(el,reading===true || (comparing==='file' && protectedText!==undefined))
+      measuredSelectors.set(el,selector)
       // 功能图由外围控件的名称检查负责，避免给同一个按钮重复报错。
       const graphic=paths && el.matches('img,svg,[role~="img" i]') &&
         !el.closest('button,a[href],summary,[role~="button" i],[role~="link" i]') &&
@@ -731,6 +744,16 @@ export async function measurePage(page:Page,forReading:boolean,withPaths:boolean
       if (comparing==='file') noteFlow(structure ?? selector,s)
       const effects=animated.get(el)
       if (effects && seen) motion.push({index:nodes.length,path:selectorOf(el,true),effects})
+      const shared=(el.classList.length || el.hasAttribute('data-design-component') || el.hasAttribute('data-design-typography')) && el.matches(sharedSelector)
+      if (shared) sharedControls.set(el,nodes.length)
+      else if (seen && own.length && shownText && sharedControls.size) {
+        const owner=el.parentElement?.closest(sharedSelector)
+        const index=owner && sharedControls.get(owner)
+        if (typeof index==='number') {
+          const control=nodes[index]
+          control.sharedLabel=control.sharedLabel===undefined && !control.text ? nodes.length : -1
+        }
+      }
       nodes.push({
         ...(structure ? {structure} : {}),
         ...(entry ? {tabEntry:entry} : {}),
@@ -738,6 +761,8 @@ export async function measurePage(page:Page,forReading:boolean,withPaths:boolean
         ...(control ? {control:true, descriptionTargets, errorTargets, groupTargets} : {}),
         ref: 'e' + nodes.length, selector, tag: el.tagName.toLowerCase(),
         region: regionOf(el), kind: kindOf(el),
+        sharedControl: shared && el.classList.length
+          ? JSON.stringify([el.getAttribute('role'),el.getAttribute('type')]) : undefined,
         designComponent: el.getAttribute('data-design-component') || undefined,
         designTypography: el.getAttribute('data-design-typography') || undefined,
         fontFamily: s.fontFamily, gapLayout: /flex|grid/.test(s.display),
@@ -748,7 +773,7 @@ export async function measurePage(page:Page,forReading:boolean,withPaths:boolean
         rect: box(r), ...(shownRect ? { shownRect } : {}), seen, pinned: pinned(el), textRect: textRect && box(textRect), shownText: shownText && box(shownText), clipped: round(Math.max(0, clipped)),
         ...(tightLines ? { tightLines } : {}),
         ...(readingControl ? {readingControl} : {}),
-        backdrop: own.length ? backdropOf(el) : null, state: aria?.protectedRoots.has(el) && !aria.fields.has(el) ? '' : stateOf(el), veil: veilOf(el), ...(el instanceof HTMLTableCellElement ? { col: el.cellIndex + 1 } : {}), ...(about && about.length <= 24 ? { about } : {}),
+        ...(own.length ? backdropOf(el) : {backdrop:null}), state: aria?.protectedRoots.has(el) && !aria.fields.has(el) ? '' : stateOf(el), veil: veilOf(el), ...(el instanceof HTMLTableCellElement ? { col: el.cellIndex + 1 } : {}), ...(about && about.length <= 24 ? { about } : {}),
         // margin: auto 会被报成实际占的像素，甚至是 0，看不出元素其实是被推过去的。
         style: Object.fromEntries(props.map((p) => [p, /^margin-(left|right)$/.test(p) && String(el.computedStyleMap().get(p)) === 'auto' ? 'auto' : rgb(s.getPropertyValue(p))])),
       })

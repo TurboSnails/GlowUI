@@ -1,0 +1,112 @@
+<style>
+.cross-page .status{font-size:14px;margin:12px 0 4px;font-weight:600}
+.cross-page details{border-top:1px solid var(--line)}
+.cross-page summary{padding:10px 0;font-size:14px;font-weight:600}
+.cross-page summary small{display:block;margin:4px 0 0 16px;color:var(--muted);font-size:13px;font-weight:400}
+.cross-page .samples{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr));gap:12px}
+.cross-page .sample{min-width:0}
+.cross-page .sample strong{display:block;font-size:14px}
+.cross-page .crop{position:relative;overflow:hidden;background:var(--hover);border:1px solid var(--line);border-radius:6px;margin:6px 0}
+.cross-page .crop img{position:absolute;margin:0;max-width:none;max-height:none}
+.cross-page dl{display:grid;gap:4px;margin:8px 0;font-size:13px;font-variant-numeric:tabular-nums}
+.cross-page dd{margin:0;font-weight:600}
+.cross-page dt{color:var(--muted)}
+.cross-page button{font-size:13px;padding:5px 9px}
+.cross-page .missing{margin-top:8px}
+</style>
+<script>
+// 只在用户请求时读取各版的样式快照。切换方案或撤回通过后丢弃旧的对照。
+function consistencyPanel(r) {
+  const pages=S.d.pages, focus=r ? S.page : null
+  const selected=pages.flatMap((p,page)=>{
+    const run=page===focus ? r.id : p.approved
+    return run ? [{page,path:p.path,run}] : []
+  })
+  const key=JSON.stringify([focus,selected])
+  if (S.consistency?.key!==key) delete S.consistency
+  if (selected.length<2) return null
+  const panel=el('section',{className:'cross-page'},el('h2',{},'跨页样式核对'),
+    el('p',{className:'note'},r ? '将当前方案与其他 '+(selected.length-1)+' 个已通过页面对照。' : '对照 '+selected.length+' 个已通过页面的主画面。','只读已保存的样式和截图，不用 AI。'))
+  const status=el('p',{className:'status',role:'status'})
+  const content=el('div',{})
+  const action=el('button',{type:'button',disabled:!!S.d.busy},'检查跨页样式')
+  const source=page=>selected.find(s=>s.page===page)
+  function sample(group,item) {
+    const ref=source(item.page)
+    const picture=()=>shotUrl('after',ref.run,ref.page)
+    const image=el('img',{src:picture(),loading:'lazy',alt:''})
+    const ratio=S.d.viewport.width/S.d.viewport.height
+    const crop=changeCrop([item.boxes[0]],ratio,2.1,2)
+    const frame=el('div',{className:'crop'},image)
+    frame.style.aspectRatio=String(ratio*crop.w/crop.h)
+    Object.assign(image.style,{width:10000/crop.w+'%',height:10000/crop.h+'%',left:-100*crop.x/crop.w+'%',top:-100*crop.y/crop.h+'%'})
+    const values=Object.entries(item.values)
+    const info=el('dl',{},values.flatMap(([k,v])=>[el('dt',{},k),el('dd',{},/^#[0-9a-f]{6}$/i.test(v) && sw(v),v)]))
+    const locations=item.boxes.map((box,i)=>({box,path:group.name+' 第 '+(i+1)+' 处'}))
+    const locate=locateIssue({message:ref.path+'，'+group.name,locations},picture)
+    const box=el('div',{className:'sample'},el('strong',{},ref.path),
+      el('div',{className:'note'},item.page===focus?'当前方案':'已通过',' · '+item.count+' 处',item.count>item.boxes.length?'（展示前 '+item.boxes.length+' 处）':''),frame,info,locate)
+    const current=group.samples.find(s=>s.page===focus)
+    const changes=current ? values.filter(([k,v])=>current.values[k]!==v) : []
+    if (changes.length) {
+      const use=el('button',{type:'button',disabled:!!S.d.busy,'aria-label':'填入修改意见，采用 '+ref.path+' 的'+group.name+'数值'},'填入修改意见')
+      use.onclick=()=>{
+        const f=draft()
+        const note='请核对'+group.name+'，保持功能和状态，参照已通过页面调整'+changes.map(([k,v])=>k+'为 '+v).join('、')+'。'
+        const next=[f.notes,note].filter(Boolean).join('\n')
+        if (next.length>5000) { status.textContent='修改意见超过 5000 字，请先精简。'; return }
+        f.notes=next
+        const field=$('side').querySelector('textarea[aria-label="修改意见"]')
+        field.value=next
+        field.focus()
+        field.setSelectionRange(next.length,next.length)
+      }
+      box.append(el('div',{className:'row'},use))
+    }
+    return box
+  }
+  function show(data) {
+    action.textContent='重新检查跨页样式'
+    const total=data.differences.length
+    status.textContent='已测 '+data.checked+'/'+selected.length+' 页，'+(data.compared ? '可比 '+data.compared+' 组，'+total+' 组有差异' : '没有可比的样式组')
+    content.replaceChildren(el('p',{className:'note'},'优先匹配组件和排版标注。未标注的控件按结构、类名和状态匹配，请确认用途是否相同。差异不影响通过状态。'))
+    if (data.ambiguous) content.append(el('p',{className:'note'},data.ambiguous+' 组在同页有多种取值，已跳过这些属性。'))
+    for (const skipped of data.skipped) {
+      const ref=source(skipped.page)
+      const line=el('div',{className:'note missing'},ref.path+' 未核对，'+skipped.reason+'。')
+      if (skipped.missing) line.append(el('button',{type:'button',disabled:!!S.d.busy,onclick:()=>{
+        delete S.consistency
+        post('restoreStyles',{page:ref.page,run:ref.run})
+      }},'重新打开此页补测'))
+      content.append(line)
+    }
+    data.differences.forEach((group,i)=>{
+      const items=group.samples.slice().sort((a,b)=>Number(b.page===focus)-Number(a.page===focus))
+      const labels=Object.keys(items[0].values).join('、')
+      const id='style|'+key+'|'+i
+      const row=el('details',{open:S.expanded.get(id) ?? i===0,'data-key':id},el('summary',{},group.name,el('small',{},items.length+' 页 · '+labels)),
+        el('div',{className:'samples'},items.map(x=>sample(group,x))))
+      content.append(row)
+    })
+  }
+  action.onclick=async()=>{
+    action.disabled=true
+    status.textContent='正在核对…'
+    content.replaceChildren()
+    delete S.consistency
+    try {
+      const res=await fetch('/api/consistency',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(r ? {page:focus,run:r.id} : {})})
+      const data=await res.json()
+      if (!panel.isConnected) return
+      if (!res.ok) throw new Error(data.error)
+      if (JSON.stringify(data.selected)!==JSON.stringify(selected)) throw new Error('页面选择已变化，请刷新后重试')
+      S.consistency={key,data}
+      show(data)
+    } catch (e) { status.textContent=e instanceof TypeError ? '无法读取对照，请重试' : e.message }
+    finally { action.disabled=false }
+  }
+  panel.append(el('div',{className:'row'},action),status,content)
+  if (S.consistency?.key===key) show(S.consistency.data)
+  return panel
+}
+</script>

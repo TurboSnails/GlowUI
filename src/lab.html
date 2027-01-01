@@ -436,7 +436,7 @@ input[type=range]{flex:1}
 <h2>看方案</h2>
 <div id="choices"></div><p id="runDesign" class="note" hidden></p><div id="failed"></div>
 <div id="result" hidden>
-<div class="row"><div id="views" class="seg"></div><button id="review">隐藏来源，给各版打分</button><a id="reviewLink" target="_blank" rel="noopener" hidden>打开打分页面</a></div>
+<div class="row"><div id="views" class="seg"></div><span id="compareOptions"></span><button id="review">隐藏来源，给各版打分</button><a id="reviewLink" target="_blank" rel="noopener" hidden>打开打分页面</a></div>
 <div id="preview" tabindex="0" role="region" aria-label="方案画面"></div>
 <div id="findings"></div>
 <div id="accept" class="row"><button id="use" class="primary">确认用这一版</button><span class="note">后续微调会从这版开始。</span></div>
@@ -513,12 +513,13 @@ let id, c, r, mode = 'new', kind = 'html', view = 'after', pending = false, busy
 let listSig, agentsSig, resultSig, retry, elements = [], selectedRun, jump
 
 function status() {
+  reportVariantProgress(busy)
   $('runDemo').disabled=$('exitDemo').disabled=!!(pending || busy)
   for (const id of ['repeatCheck','forgetCheck','importCheck']) $(id).disabled=!!(pending || busy)
   if ($('extendTabs')) $('extendTabs').disabled=!!(pending || busy)
   for (const control of document.querySelectorAll('.read-options input,.read-options select,.reading .read-head button')) control.disabled=!!(pending || busy)
   put('status', busy ? busy + '…' : pending ? '正在处理…' : notice)
-  show('stop', busy && busy !== '正在停止' && /初稿|微调|还原|修正设计偏差|检查尺寸|检查阅读|检查原字号|检查大字|检查文字间距|正在比较|正在查找改|比较键盘路径/.test(busy))
+  show('stop', busy && busy !== '正在停止' && /初稿|微调|还原|修正设计偏差|补齐检查|核对出稿时|检查尺寸|检查阅读|检查原字号|检查大字|检查文字间距|正在比较|正在查找改|比较键盘路径/.test(busy))
   show('retry', retry && !pending && !busy)
   show('retryCost', retry?.ai && !pending && !busy)
   $('bar').classList.toggle('bad', !busy && !pending && !!notice)
@@ -549,7 +550,7 @@ async function act(name, body = {}, done) {
     if (done) done(data)
     await refresh()
   } catch (e) {
-    if (/重试/.test(e.message)) retry = { ai:['design','rebuild','tune','retry'].includes(name), send:() => act(name, body, done) }
+    if (name!=='fillVariants' && /重试/.test(e.message)) retry = { ai:['design','rebuild','tune','retry'].includes(name), send:() => act(name, body, done) }
     error(e)
   } finally { pending = false; status() }
 }
@@ -1630,6 +1631,7 @@ function originalResults() {
   list.scrollTop = selected.offsetTop - list.offsetTop - 4
 }
 function results() {
+  closeVariantDialog()
   const original = ['html','url'].includes(c.kind)
   originalResults()
   $('nowReading').replaceChildren(...(original ? [readingPanel(c.reading), c.reading || c.fits.length ? saveChecks() : null].filter(Boolean) : []))
@@ -1648,11 +1650,22 @@ function results() {
   }
   $('failed').replaceChildren(...c.runs.filter(x => x.status === 'failed').map(x => el('div', {className:'row'}, x.name + '失败。' + x.error,
     x.retry ? [button('重试', () => act('retry', {run:x.id, agent:agent()}, made)), x.kind === 'merge' ? '不用 AI' : '消耗 AI 额度'] : '请重新勾选改动，再点组合')))
-  $('choices').replaceChildren(...ok.map(x => button(x.name + (x.screen > 1 ? ' · 第' + x.screen + '屏' : '') + (x.id === c.accepted ? ' · 已确认' : ''), () => {
+  function choose(x) {
     r = x; show('path',false); $('screen').value = r.screen
     results(); $('choices').querySelector('[aria-pressed=true]').focus()
-  }, x === r)))
-  show('continue',r?.changes.length); show('fit',r?.kind === 'design' || r?.changes.length)
+  }
+  $('choices').replaceChildren(...ok.map(x => button(x.name + (x.screen > 1 ? ' · 第' + x.screen + '屏' : '') + (x.id === c.accepted ? ' · 已确认' : ''), () => choose(x), x === r)))
+  const compare=variantButton(ok,r,c.design?.sha,c.viewport.width,{id},x=>{ view='after'; choose(x) },{
+    busy:()=>pending || busy,stop:()=>$('stop').click(),
+    run:async body=>{
+      await act('fillVariants',body)
+      if (notice) await refresh()
+      return {runs:c.runs.filter(x=>x.status!=='failed'),design:c.design?.sha,error:notice}
+    }
+  })
+  $('compareOptions').replaceChildren(...(compare ? [compare] : []))
+  show('compareOptions',!!compare)
+  show('continue',r?.changes.length); show('fit',r?.kind === 'design' || r?.mode === 'html' || r?.changes.length)
   loadElements()
   options()
   if (!r) return
@@ -1663,18 +1676,25 @@ function results() {
   show('accept',r.id !== c.accepted && r.status === 'candidate' && ['design','rebuild'].includes(r.kind))
   $('findings').replaceChildren(...checks(r, () => shot('after').src, () => shot('before').src))
   const originalRun = r.id
-  const audit = designAuditPanel(r, () => shot('after').src, picks =>
-    act('repairDesign', {run:originalRun,picks}, data => { auditPicks.delete(originalRun); made(data) }),
-    r.designSha !== c.design?.sha)
+  const audit = designAuditPanel(r, () => shot('after').src, {
+    repair:picks => act('repairDesign', {run:originalRun,picks}, data => { auditPicks.delete(originalRun); made(data) }),
+    stale:r.designSha !== c.design?.sha,
+    source:() => {
+      if (caseDesign.dirty()) throw new Error('请先保存或撤销设计规范的修改')
+      return {id,run:originalRun}
+    }
+  })
   if (audit) $('findings').append(audit)
   $('runReport').replaceChildren(saveChecks(r.id, r.changes.length > 0))
   $('runReading').replaceChildren(readingPanel(r.reading, r.id))
   preview(); changes()
   put('scanNote', r.fitNote ?? '')
-  const expanded = new Map([...$('fits').querySelectorAll('details')].map(d => [d.dataset.size,d.open]))
+  const expanded = new Map([...$('fits').querySelectorAll('details[data-size]')].map(d => [d.dataset.size,d.open]))
   const ordered = [...r.fits].sort((a,b) => fitRank(a) - fitRank(b) || parseInt(a.key, 10) - parseInt(b.key, 10))
   $('fits').replaceChildren(...ordered.map(x => el('details', { 'data-size':x.key, open:expanded.get(x.key) ?? (ordered.length <= 4 || x.verdict === '不通过') },
-    el('summary', {}, fitLabel(x) + '　' + verdict(x)), ...issues(x, x.shots ? () => shot('after', x.key).src : null),
+    el('summary', {}, fitLabel(x) + '　' + (x.designAudit ? '页面检查' : '') + verdict(x), fitDesignSummary(x.designAudit)),
+    fitDesignPanel(r,x.key,x.designAudit,x.shots ? () => shotUrl('after',x.key) : null),
+    ...issues(x, x.shots ? () => shotUrl('after', x.key) : null, () => x.shots ? () => shotUrl('before',x.key) : null),
     !x.shots ? null : r.kind === 'design' ? real(shot('after', x.key), parseInt(x.key, 10)) : pair(x.key))))
 }
 function workspace(data) {

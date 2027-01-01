@@ -229,6 +229,7 @@ function update(d) {
   }
   S.handled = d.done?.id
   S.d = d; S.sig = JSON.stringify(d); render()
+  if (!d.busy && S.finishFill) { S.finishFill(); delete S.finishFill }
 }
 function announce(d) {
   if (S.d && d.done && d.done.id !== S.done) {
@@ -441,7 +442,8 @@ function fitBox(btn, r) {
       const pic = img('after', r.id, label + '改后')
       pic.src += '&size=' + s.size + '&v=' + S.stamp
       pic.loading = 'lazy'
-      return el('details', {}, el('summary', {}, label, '　', status(s)),
+      return el('details', {'data-size':s.size}, el('summary', {}, label, '　', (s.designAudit ? '页面检查' : '') + status(s), fitDesignSummary(s.designAudit)),
+        fitDesignPanel(r,s.size,s.designAudit,s.shot ? () => pic.src : null),
         s.findings.map((f) => el('p', { className: 'finding ' + f.level }, el('b', {}, f.level === 'fail' ? '问题' : '留意'), f.message, locateIssue(f, s.shot ? () => pic.src : null))),
         s.shot && [pic, enlarge(pic)], !s.shot && el('p', { className: 'note' }, '没能拍到截图，请重新检查'))
     }),
@@ -585,14 +587,17 @@ function side() {
         out.push(el('section', {}, el('h2', {}, `${r.name}${ok ? '，已通过' : bad ? '，没通过检查' : ''}`),
           r.sources && el('p', { className:'note' }, '选自' + r.sources.map(s => s.name + ' 的 ' + s.count + ' 条改动').join('、')),
           recheckedBox(btn, r),
-          designAuditPanel(r, () => shotUrl('after',r.id),
-            picks => post('repairDesign',{page:S.page,run:r.id,picks}),r.designSha !== d.design?.sha,!!d.busy),
+          designAuditPanel(r, () => shotUrl('after',r.id), {
+            repair:picks => post('repairDesign',{page:S.page,run:r.id,picks}),
+            source:() => ({page:S.page,run:r.id}), stale:r.designSha !== d.design?.sha, blocked:!!d.busy
+          }),
           r.concept && el('p', { className: 'note', style: 'margin-bottom:8px' }, r.concept),
           r.findings.map((f) => el('p', { className: `finding ${f.level}` }, el('b', {}, f.level === 'fail' ? '不通过' : '留意'), f.message, locateIssue(f, () => img(f.locations?.[0]?.source==='previous' ? 'before' : 'after', r.id, '').src))),
           !r.findings.length && el('p', { className: 'finding pass' }, el('b', {}, '✓'), '文字和图片都在，没有新增裁切或重叠'),
           el('div', { className: 'row' }, ok ? btn('撤回通过', () => post('reopen', { page: S.page })) : el('button', { className: 'primary', disabled: Boolean(d.busy) || bad, onclick: () => post('approve', { page: S.page, run: r.id }) }, '就用这一版'),
             !bad && r.changes.length > 0 && btn('挑选改动', () => pickChanges(p.runs.filter(y => y.status === 'candidate' && y.changes.length), r)),
             !ok && d.pages.some((x) => x !== p && !x.approved && !x.runs.some((y) => y.recent)) && el('small', { className: 'note' }, '下一页出稿会用 AI 额度')), msg))
+        out.push(consistencyPanel(r))
         const f = draft()
         const submit = (from) => {
           const draftId = crypto.randomUUID()
@@ -624,10 +629,10 @@ function side() {
   $('side').className = at === 0 || (at === 1 && !d.pages.some((p) => p.ready)) ? 'wide' : ''
   $('work').hidden = $('side').className === 'wide'
   const box = $('side'), scroll = box.scrollTop
-  for (const item of box.querySelectorAll('details')) S.expanded.set(item.dataset.key, item.open)
+  for (const item of box.querySelectorAll('details[data-key]')) S.expanded.set(item.dataset.key, item.open)
   box.replaceChildren(...out.filter(Boolean))
   for (const item of box.querySelectorAll('details')) {
-    const key = [at, S.page, S.run, item.firstChild.textContent.split(' · ')[0]].join('|')
+    const key = item.dataset.key ?? [at, S.page, S.run, item.firstChild.textContent.split(' · ')[0]].join('|')
     item.dataset.key = key
     if (S.expanded.has(key)) item.open = S.expanded.get(key)
   }
@@ -806,6 +811,7 @@ function finish(btn, msg) {
     el('details', { ontoggle: async (e) => { if (e.target.open && S.patch?.of !== a.commit) { S.patch = { of: a.commit, text: (await (await fetch('/api/patch')).json()).text ?? '读取失败' }; S.open = true; render() } else S.open = e.target.open }, open: Boolean(S.open) }, el('summary', {}, '看代码改动'),
       el('pre', { className: 'diff' }, (S.patch?.of === a.commit ? S.patch.text : '读取中').split('\n').map((l) => el('span', { className: /^(diff|index|---|\+\+\+|@@)/.test(l) ? 'meta' : l[0] === '+' ? 'plus' : l[0] === '-' ? 'minus' : '' }, l + '\n')))),
     el('details', {}, el('summary', {}, '改了哪些文件'), el('ul', {}, a.files.map((f) => el('li', {}, el('code', {}, f)))), el('p', { className: 'note' }, a.note)), msg))
+  out.push(consistencyPanel())
   if (!d.root) out.push(exportBox(btn, run(), true))
   else out.push(el('section', {}, el('h2', {}, a ? '再改一次' : '全部通过，可以改到项目里了'),
     d.source.ok ? [el('p', { className: 'note' }, '会在一份独立副本里改源码，打开页面和设计稿比对，一致后提交到新分支。你正在用的分支和文件不会被动到。'),
@@ -883,6 +889,18 @@ function stage() {
   $('tools').replaceChildren(...[
     d.pages.length > 1 && seg(d.pages.map((x, i) => [i, x.path + (x.approved ? ' ✓' : '')]), S.page, (v) => { S.page = v; S.run = null; S.look = false; S.other_ = null }, '页面'),
     at >= 2 && p.runs.length > 0 && seg(p.runs.map((x) => [x.id, x.name + (x.sources ? '（组合）' : x.from >= 0 ? `（改自 ${p.runs[x.from].name.slice(3)}）` : '')]), S.run, (v) => { S.run = v; S.look = true; S.other_ = null }, '方案'),
+    at >= 2 && r && variantButton(p.runs,r,d.design?.sha,d.viewport.width,{page:S.page},v=>{
+      S.run=v.id; S.look=true; S.view='after'; S.other_=null; render()
+      $('tools').querySelector('[aria-label="方案"] [aria-pressed="true"]').focus()
+    },{
+      busy:()=>S.d.busy,stop:()=>post('stop'),
+      run:async body=>{
+        const index=S.page
+        const ok=await post('fillVariants',{page:index,...body})
+        if (ok && S.d.busy) await new Promise(resolve=>S.finishFill=resolve)
+        return {runs:S.d.pages[index]?.runs ?? [],design:S.d.design?.sha,error:ok?S.d.error:S.msg}
+      }
+    }),
     at >= 2 && r && seg([['after', '改后'], ['before', '改前'], ['both', '并排'], ['slide', '滑动对比'], ...(applied ? [['applied', '项目实际效果']] : [])], S.view, (v) => { S.view = v; S.other_ = null }, '画面'),
     at === 3 && S.look && el('button', { onclick: () => { S.look = false; S.run = page().approved; render() } }, '回到最后一步'),
   ].filter(Boolean))
@@ -906,6 +924,7 @@ function timer() {
 setInterval(timer, 1000)
 function progress() {
   const d = S.d, bar = $('bar'), busy = d.busy
+  reportVariantProgress(busy)
   const stopped = d.done?.title === '已停止'
   const key = [busy, d.error, current(), stopped].join('|')
   if (key === bar.dataset.key && !bar.hidden) return timer()
@@ -921,6 +940,7 @@ function progress() {
   timer()
 }
 function render() {
+  closeVariantDialog()
   const d = S.d
   if (S.round !== d.round) { S.round = d.round; S.picks = {}; S.other = {} }
   if (S.page >= d.pages.length) S.page = 0

@@ -53,7 +53,7 @@ export type Run = {
   agent?: { id: AgentId; version: string; model: string | null; usage: unknown; durationMs: number; exitCode: number | null }
   /** 保存出稿时的核对结果，后续修改规范不能改变历史结论。 */
   designAudit?: DesignAudit
-  designRepair?: { groups: number; count: number; previous: number }
+  designRepair?: { groups: number; count: number; previous: number; properties?: string[] }
   /** 发送的设计规范摘要。null 表示未附规范，旧记录没有这个字段。 */
   designSha?: string | null
   baselineSha?: string
@@ -68,7 +68,7 @@ export type Run = {
   blockedRequests?: string[]
   recheck?: Recheck
   fitNote?: string
-  fit?: { size: string; findings: Finding[]; shot: boolean }[]
+  fit?: ({ size: string; screen?: number } & Pick<FitRecord, 'findings'|'shot'|'designAudit'>)[]
 }
 
 export const ROOT = resolve(process.env.GLOWUI_HOME ?? process.cwd())
@@ -82,6 +82,7 @@ export const storedPath = (path: string) => {
 }
 
 export type FitRecord = {
+  designAudit?: DesignAudit
   findings: Finding[]; screen: number; checkedAt: number; shot: boolean; positions?: ChangePosition[][]
   issues?: Issue[]; controls?: Control[]; imageNames?:ImageName[]; settings?: string; delta?: FitComparison
 }

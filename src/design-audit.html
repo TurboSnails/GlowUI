@@ -1,4 +1,6 @@
 <style>
+.fit-audit-summary{display:inline-block;color:var(--muted);font-size:13px;margin-left:12px}
+.fit-audit-summary.attention{color:var(--accent);font-weight:600}
 .design-audit{margin:12px 0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
 .design-audit summary{cursor:pointer;padding:8px 0;font-weight:600}
 .design-audit summary span{display:inline-block;color:var(--muted);font-weight:500;font-size:13px;margin-left:10px}
@@ -8,6 +10,7 @@
 .design-audit .sample strong{font-size:14px}
 .design-audit .sample .locate{grid-column:2;grid-row:1/3;min-height:36px;margin:0}
 .design-audit .values{display:flex;gap:2px 14px;flex-wrap:wrap;grid-column:1;color:var(--muted)}
+.design-audit .values .recommended{color:var(--accent);font-weight:600}
 .design-audit .values i{display:inline-block;width:13px;height:13px;vertical-align:-2px;border:1px solid var(--line);border-radius:3px;margin:0 4px 0 0}
 .design-audit details{margin-top:4px}
 .design-audit .target{display:flex;align-items:center;gap:7px;min-height:32px;cursor:pointer}
@@ -18,12 +21,351 @@
 .design-audit .fix-actions{display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap;margin:8px 0}
 .design-audit .fix-actions .scope{margin:0}
 .design-audit .fix-result{margin:8px 0;font-weight:600}
+.design-audit .repair-preview{border-top:1px solid var(--line);margin:12px 0;padding-top:10px;container-type:inline-size}
+.design-audit .preview-head{display:flex;gap:6px 14px;align-items:center;justify-content:space-between;flex-wrap:wrap}
+.design-audit .preview-head button{font-size:13px;padding:4px 10px;color:var(--accent)}
+.design-audit .preview-size:not([hidden]){display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:14px;margin-bottom:6px}
+.design-audit .preview-size select{max-width:100%;font:inherit;min-height:36px;padding:4px 8px}
+.design-audit .preview-risk{border-left:3px solid var(--accent);padding-left:10px;margin:8px 0 12px;font-size:14px}
+.design-audit .preview-risk p{margin:4px 0}
+.design-audit .preview-risk button{min-height:36px;margin:4px 8px 0 0}
+.design-audit .trial-undo:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:4px 12px;margin:8px 0;font-size:14px}
+.design-audit .trial-undo button{min-height:36px;font-size:13px}
+.design-audit .preview-all{margin:8px 0 14px;font-size:14px}
+.design-audit .preview-all button{font-size:13px;min-height:36px;max-width:100%;white-space:normal}
+.design-audit .preview-all ul{margin:8px 0;padding:0;list-style:none}
+.design-audit .preview-all li{border-bottom:1px solid var(--line);padding:8px 0;display:flex;gap:4px 12px;align-items:center;flex-wrap:wrap}
+.design-audit .preview-all li>div{flex:1 1 220px;min-width:0}
+@container (min-width:480px){.design-audit .preview-all li>button{width:178px}}
+.design-audit .preview-all .risk{color:var(--accent);font-weight:600}
+.design-audit .preview-all .scope{margin:3px 0}
+.design-audit .has-batch .pair-choice{display:none}
+.design-audit .preview-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:6px}
+.design-audit .preview-frame{position:relative;overflow:hidden;outline:1px solid var(--line);border-radius:4px;margin:4px auto 0;aspect-ratio:var(--ratio);max-width:min(100%,calc(36dvh * var(--ratio)))}
+.design-audit .preview-frame img{position:absolute;display:block;margin:0;padding:0;border:0;border-radius:0;max-width:none;max-height:none}
+.design-audit .preview-pair b{font-size:13px;color:var(--muted)}
+.design-audit .preview-pair div:last-child>b{color:var(--accent)}
+@container (max-width:480px){.design-audit .preview-pair{grid-template-columns:minmax(0,1fr);gap:8px}}
 </style>
 <script>
 // 页面轮询、切换方案时保留用户展开的分组。每个运行的验收依据只取生成时的快照。
 const openedAudits = new Map()
 const auditPicks = new Map()
-function designAuditPanel(run, picture, repair, stale = false, blocked = false) {
+// 同一标签页最多跑一次预览。快速切换时，跳过排队中已过时的选择。
+let auditPreviewTask = Promise.resolve()
+async function readDesignResults(body,signal,receive) {
+  const response=await fetch('/api/previewAll',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal})
+  if (!response.ok) throw new Error((await response.json()).error)
+  const reader=response.body.pipeThrough(new TextDecoderStream()).getReader()
+  let buffer=''
+  while (true) {
+    const {value,done}=await reader.read()
+    if (done) break
+    const lines=(buffer+value).split('\n')
+    buffer=lines.pop()
+    for (const line of lines) if (line) receive(JSON.parse(line))
+  }
+}
+
+function previewSizeName(x) {
+  const r=x.reading
+  if (r) return '阅读 '+r.width+'×'+r.height+(r.dark?' 深色':' 浅色')+(r.screen>1?' 第'+r.screen+'屏':'')
+  return x.key.replace('x','×').replace('-dark','')+(x.key.endsWith('-dark')?' 深色':' 浅色')+
+    ((x.screen ?? 1)>1?' 第'+x.screen+'屏':'')
+}
+
+// 选项一变即丢弃旧结果。仅浏览不同画面时保留汇总，避免把局部建议当作全部画面的建议。
+function designBatch(region,records,source,show,offer,rows) {
+  const total=records.length+1, reading=records.some(x=>x.reading)
+  const unit=reading?' 组':' 个画面'
+  const title=records.length?'检查全部 '+total+unit:'试算其他规范值'
+  const start=el('button',{type:'button'},title)
+  const status=el('div',{role:'status',className:'scope',tabIndex:-1})
+  const list=el('ul',{}), advice=el('div',{})
+  const panel=el('div',{className:'preview-all',hidden:!records.length},start,
+    el('div',{className:'scope'},!records.length?'仅检查主画面。先试单项，需要时再试两项组合。':reading?'包含主画面、已查过的布局和阅读设置。每组阅读设置检查原字号、字号 200% 和加大间距。':'包含主画面和已查过的布局尺寸、配色。'),status,list,advice)
+  let active, picks
+  function reset(next) {
+    active?.abort()
+    active=null
+    picks=next
+    region.classList.remove('has-batch')
+    list.replaceChildren()
+    advice.replaceChildren()
+    status.textContent=''
+    start.textContent=title
+    if (!records.length) panel.hidden=true
+  }
+  function run() {
+    if (!picks) return
+    reset(picks)
+    panel.hidden=false
+    region.classList.add('has-batch')
+    const controller=active=new AbortController()
+    const current=()=>active===controller && region.isConnected
+    const seen=new Set()
+    let risks=0,failed=0,finished=false
+    start.textContent='停止检查'
+    status.textContent='正在准备检查…'
+    if (document.activeElement!==start) status.focus({preventScroll:true})
+    function receive(row) {
+      if (!current()) { controller.abort();return }
+      if (row.testingBackground) {
+        status.textContent='正在复核背景色 '+row.testingBackground.map(x=>x.value).join('、')+'，文字色保持不变。'
+        return
+      }
+      if (row.testingExtension) {
+        status.textContent='正在复核加选文字颜色的效果 '+row.step+' / '+row.limit+'，当前勾选不变。'
+        return
+      }
+      if (row.testingPair || row.testingMix) {
+        const names=(row.testingPair || row.testingMix).map(x=>rows[x.index].label+' '+x.value)
+        status.textContent=(row.testingMix?'正在复核排版和文字色 ':'正在试算组合 ')+row.step+' / '+row.limit+' · '+names.join(' + ')
+        return
+      }
+      if (row.testing) {
+        const {index,value}=row.testing
+        status.textContent='正在试算第 '+row.step+' 档（最多 '+row.limit+' 档） · '+rows[index].label+' '+value
+        return
+      }
+      if (row.done) {
+        if (seen.size!==total) throw new Error('返回的画面不完整，请重新检查。')
+        finished=true
+        if (!row.complete || failed) {
+          status.textContent='有 '+failed+unit+'无法复核，暂不推荐替代值。'
+          return
+        }
+        status.textContent='已检查 '+total+unit+'，'+(risks?risks+(reading?' 组需留意':' 个需留意'):'未发现预览风险')
+        function showContrast(plan) {
+          for (const {index,minimum,before,after} of plan.evidence) {
+            const color=plan.changes.find(x=>x.index===index).value
+            advice.append(el('p',{className:'scope'},'换用 '+color+' 后，最低对比度从 '+before+' 提高到 '+after+'，达到 '+minimum+':1。'))
+          }
+        }
+        if (row.background) {
+          advice.append(el('p',{className:'scope'},'保留文字色，只换背景。所查画面均未发现预览风险。'))
+          showContrast(row.background)
+          const choice=offer(row.background.changes,run)
+          if (choice) advice.append(choice)
+        } else if (row.backgroundBlocked && !row.relatedBlocked) {
+          advice.append(el('p',{className:'scope'},'未找到能通过全部检查的近似背景色，请核对各处文字和底色。'))
+        }
+        if (row.dimensions || row.extension || row.relatedBlocked) {
+          const {tried,choices=[],pair,pairsTried}=row.dimensions ?? {}
+          const mix=row.extension ?? (row.mixed?.changes.length ? row.mixed : null)
+          const counts=!tried?'':'单项试算 '+tried+' 次'+(pairsTried?'，组合试算 '+pairsTried+' 次':'')+
+            (row.mixed?'，联动试色 '+row.mixed.tried+' 次':'')+'。'
+          const layout=mix?.changes.filter(x=>!x.value.startsWith('#')).map(x=>rows[x.index].label+' '+x.value).join('、')
+          const summary=row.extension && row.background?'保留所选背景，加选以下文字颜色。所查画面均未发现预览风险。':
+            row.extension?(layout?'改为'+layout+' 后':'当前选择下')+'，文字对比度不足。加选以下文字颜色后，所查画面均未发现预览风险。':
+            mix?'只改为'+layout+' 时，文字对比度不足。一起换用以下规范色后，所查画面均未发现预览风险。':
+            pair?'以下两项一起调整后，所查画面均未发现预览风险。其他选择保持不变。':
+            choices.length?'单独替换以下任一项后，所查画面均未发现预览风险。试用后会重新检查。':
+            row.relatedBlocked?'文字对比度不足。加选关联文字色也未找到能通过全部检查的搭配，请核对各处背景。':
+            row.contrastBlocked?'部分排版值会使文字对比度不足，未找到通过所有检查的组合。请核对文字色和背景。':
+            '这次没有找到能消除预览风险的替代值，请核对容器宽度和排版。'
+          advice.append(el('p',{className:'scope'},counts+summary))
+          if (row.extension) for (const i of row.extension.added) {
+            advice.append(el('p',{className:'scope'},'尚未勾选 · '+rows[i].label+' '+rows[i].actual+'，将同时修改整组 '+rows[i].count+' 处。'))
+          }
+          if (mix) showContrast(mix)
+          for (const item of mix?[mix.changes]:pair?[pair]:choices) {
+            const choice=offer(item,run,row.extension?.added)
+            if (choice) advice.append(choice)
+          }
+        }
+        if (row.alternatives.length) {
+          advice.append(el('p',{className:'scope'},'以下文字色在全部画面的原字号下均达到对比度要求。试用后会重新检查全部画面。'))
+          for (const item of row.alternatives) {
+            const choice=offer(item,run)
+            if (choice) advice.append(choice)
+          }
+        }
+        for (const item of row.unresolved) advice.append(el('p',{className:'scope'},'原色 '+rows[item.index].actual+'，'+item.reason))
+        return
+      }
+      if (row.size===undefined && row.error) throw new Error(row.error)
+      const record=records.find(x=>x.key===row.size)
+      if ((!record && row.size!=='') || seen.has(row.size)) throw new Error('检查范围已变化，请重新选择方案。')
+      seen.add(row.size)
+      const name=record?previewSizeName(record):'主画面'
+      const detail=el('div',{})
+      if (row.error) failed++
+      else {
+        if (row.warnings.length) risks++
+        detail.append(el('div',{},(record?.reading?'原字号 · ':'')+'预计待核对 '+row.previous+' → '+row.review))
+        if (row.readings.length) detail.append(el('div',{className:'scope'},row.readings.join(' ')))
+      }
+      if (row.error || row.warnings.length) detail.append(el('div',{className:'risk'},row.error || row.warnings.join(' ')))
+      list.append(el('li',{},el('button',{type:'button',disabled:!!row.error,onclick:()=>show(row.size,row.mode)},row.size?'查看 '+name:'查看主画面'),detail))
+      status.textContent='已检查 '+seen.size+' / '+total+unit
+    }
+    auditPreviewTask=auditPreviewTask.then(async()=>{
+      if (!current()) return
+      try {
+        await readDesignResults({...source(),picks,sizes:records.map(x=>x.key)},controller.signal,receive)
+        if (!finished) throw new Error('检查中断，请重新检查。')
+      } catch(e) {
+        if (current()) {
+          advice.replaceChildren()
+          status.textContent=e instanceof TypeError?'连接已中断，请重新检查。':e.message
+        }
+      } finally {
+        if (current()) {active=null;start.textContent='重新'+title}
+      }
+    })
+  }
+  start.onclick=()=>{
+    if (!active) return run()
+    active.abort()
+    active=null
+    start.textContent='重新'+title
+    status.textContent='已停止，保留当前结果。'
+  }
+  return {panel,reset,run}
+}
+
+function designPreview(picture, source, run, menus, apply) {
+  const region = el('div',{className:'repair-preview',hidden:true})
+  const status = el('div',{className:'scope',role:'status',tabIndex:-1})
+  const content = el('div',{})
+  const expand = el('button',{type:'button',hidden:true},'整屏对照')
+  const layouts=run.fits ?? run.fit?.map(x=>({key:x.size,screen:x.screen,shots:x.shot,findings:x.findings})) ?? []
+  const settings=[run.reading,...(run.history ?? []).map(x=>x.report)].filter(Boolean).map(r=>({
+    key:'reading/'+r.width+'x'+r.height+(r.dark?'-dark':'-light')+'-p'+r.screen+'/'+r.checkedAt,reading:r
+  }))
+  const records=[...layouts,...settings]
+  const fits=records.filter(x=>x.reading || (x.shots && !x.findings.some(f=>f.rule==='too-wide' || f.rule==='unstable_page')))
+  const modes=el('select',{'aria-label':'修正预览阅读模式'},
+    el('option',{value:'normal'},'原字号'),el('option',{value:'large'},'字号 200%'),el('option',{value:'spacing'},'加大间距'))
+  const modeLabel=el('label',{className:'preview-size',hidden:true},'阅读模式',modes)
+  const sizes=el('select',{'aria-label':'修正预览画面'},el('option',{value:''},'主画面'),
+    fits.map(x=>el('option',{value:x.key},previewSizeName(x))))
+  const batch=designBatch(region,records,source,(key,mode)=>{
+    sizes.value=key
+    modes.value=mode ?? 'normal'
+    sizes.onchange()
+    status.focus()
+    status.scrollIntoView({block:'center'})
+  },offer,run.designAudit.rows)
+  const undoText=el('span',{}), undo=el('button',{type:'button'},'撤销试用')
+  const undoRow=el('div',{className:'trial-undo',hidden:true},undoText,undo)
+  region.append(batch.panel,undoRow)
+  if (fits.length) region.append(el('label',{className:'preview-size'},'预览画面',sizes))
+  if (settings.length) region.append(modeLabel)
+  region.append(el('div',{className:'preview-head'},status,expand),content)
+  let timer, revision = 0, selection
+  modes.onchange=sizes.onchange=()=>update(selection)
+  function offer(item,again,added=[]) {
+    const changes=Array.isArray(item)?item:[item]
+    const available=()=>changes.every(({index,value})=>{
+      const menu=menus.get(index)
+      const valid=added.includes(index) ? !selection?.some(p=>p.index===index) && value.startsWith('#') :
+        selection?.some(p=>p.index===index && p.value===menu?.value)
+      return valid && menu && !menu.disabled &&
+        [...menu.options].some(x=>x.value===value)
+    })
+    if (!available()) return null
+    const {index,value}=changes[0], row=run.designAudit.rows[index]
+    const label=added.length || changes.length>1?(added.length?'加选并试用 · ':'一起试用 · ')+changes.map(x=>{
+      const row=run.designAudit.rows[x.index]
+      return row.label+' '+(added.includes(x.index)?row.actual:menus.get(x.index).value)+' → '+x.value
+    }).join('，'):
+      row.label.endsWith('背景色')?'试用'+row.label+' '+menus.get(index).value+' → '+value:
+      value.startsWith('#')?'试用 '+value+'（原色 '+row.actual+'）':'试用'+row.label+' '+value+'（当前选择 '+menus.get(index).value+'，原值 '+row.actual+'）'
+    return el('button',{type:'button',onclick:()=>{
+      if (!available()) return
+      const previous=changes.map(({index})=>({index,value:menus.get(index).value,checked:!added.includes(index)}))
+      apply(changes)
+      undoText.textContent='已试用'+changes.map(({index,value})=>run.designAudit.rows[index].label+' '+value).join('、')
+      undoRow.hidden=false
+      undo.onclick=()=>{
+        apply(previous)
+        status.focus({preventScroll:true})
+      }
+      if (again) again()
+      else status.focus({preventScroll:true})
+    }},label)
+  }
+  function display({png,before,width,height,boxes,review,canTry,previous=run.designAudit.review,warnings=[],alternatives=[],readings=[]}) {
+    const src = {before:before?'data:image/png;base64,'+before:picture(), after:'data:image/png;base64,'+png}
+    const labels = {before:'修正前',after:'修正预览'}
+    const crop = boxes.length ? changeCrop(boxes,width/height) : {x:0,y:0,w:100,h:100}
+    const pair = el('div',{className:'preview-pair'})
+    for (const key of ['before','after']) {
+      const image = el('img',{src:src[key],alt:labels[key]+'截图'})
+      Object.assign(image.style,{width:10000/crop.w+'%',height:10000/crop.h+'%',left:-100*crop.x/crop.w+'%',top:-100*crop.y/crop.h+'%'})
+      const frame = el('div',{className:'preview-frame'},image)
+      frame.style.setProperty('--ratio',String(width*crop.w/(height*crop.h)))
+      pair.append(el('div',{},el('b',{},labels[key]),frame))
+    }
+    expand.hidden = false
+    const suffix=(sizes.value?' · '+sizes.selectedOptions[0].textContent:'')+(modeLabel.hidden?'':' · '+modes.selectedOptions[0].textContent)
+    expand.onclick = () => compareSize('修正前后对照'+suffix,width,key=>src[key],labels)
+    status.textContent = (modeLabel.hidden?'':'原字号 · ')+'预计待核对 ' + previous + ' → ' + review + '，尚未另存'
+    content.replaceChildren(pair)
+    if (readings.length) status.append(el('div',{},readings.join(' ')))
+    if (warnings.length) {
+      const risk=el('div',{className:'preview-risk'},el('p',{role:'alert'},warnings.join(' ')))
+      if (canTry && !region.classList.contains('has-batch')) {
+        if (!records.length) batch.panel.hidden=false
+        else risk.append(el('button',{type:'button',className:'pair-choice',onclick:batch.run},'在全部画面试算其他规范值'))
+      }
+      if (alternatives.length) risk.append(el('div',{className:'pair-choice'},el('p',{className:'scope'},sizes.value?
+        '按主画面和所选画面的背景试色，以下规范色均达到所需对比度。':'按修正后的背景、字号和字重重新试色。'),alternatives.map(x=>offer(x))))
+      content.prepend(risk)
+    }
+  }
+  function update(picks) {
+    if (picks!==selection) {
+      batch.reset(picks)
+      undoRow.hidden=true
+      undo.onclick=null
+    }
+    selection=picks
+    const size=sizes.value || undefined
+    modeLabel.hidden=!size?.startsWith('reading/')
+    const mode=modeLabel.hidden?undefined:modes.value
+    const id = ++revision
+    clearTimeout(timer)
+    expand.hidden = true
+    expand.onclick = null
+    content.replaceChildren()
+    region.hidden = !picks
+    if (!picks) return
+    status.textContent = '正在预览修正效果…'
+    const current = () => id === revision && region.isConnected
+    const load = async () => {
+      if (!current()) return
+      try {
+        const response = await fetch('/api/previewDesign',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...source(),picks,size,mode})})
+        const data = await response.json()
+        if (!response.ok) throw new Error(data.error)
+        if (current()) display(data)
+      } catch (e) {
+        if (!current()) return
+        status.textContent = '无法预览，' + (e instanceof TypeError ? '请检查与 GlowUI 的连接' : e.message)
+        content.replaceChildren(el('button',{type:'button',onclick:()=>update(picks)},'重新预览'))
+      }
+    }
+    timer = setTimeout(()=>{ auditPreviewTask = auditPreviewTask.then(load) },250)
+  }
+  return {region,update}
+}
+
+function fitDesignSummary(report) {
+  if (!report) return null
+  const title = report.review ? '规范待核对 ' + report.review :
+    report.unknown ? '规范无法判断 ' + report.unknown : report.match && !report.note ? '规范符合 ' + report.match : '规范需人工核对'
+  return el('span',{className:'fit-audit-summary'+(report.review ? ' attention' : '')},title)
+}
+
+function fitDesignPanel(run, size, designAudit, picture) {
+  if (!designAudit) return null
+  return designAuditPanel({id:run.id+'/'+size,designSha:run.designSha,designAudit},picture,{size})
+}
+
+function designAuditPanel(run, picture, {repair,source,stale = false,blocked = false,size} = {}) {
   const report = run?.designAudit
   if (!report) return null
   function section(key, heading, initial) {
@@ -44,7 +386,9 @@ function designAuditPanel(run, picture, repair, stale = false, blocked = false) 
     const {count,previous} = run.designRepair
     panel.append(el('p',{className:'fix-result'},'已按所选值另存 ' + count + ' 处修正，复查待核对项 ' + previous + ' → ' + report.review + '。'))
   }
-  panel.append(note('按出稿时的规范 ' + (run.designSha || '').slice(0,8) + ' 核对当前屏。'))
+  const scope = size ? ' ' + size.replace('x','×').replace('-dark',' 深色') + ' 的截图' : '当前屏'
+  if (count) panel.append(note('按出稿时的规范 ' + (run.designSha || '').slice(0,8) + ' 核对' + scope + '。' +
+    (size ? '仅供核对。只有主画面上的偏差可以勾选修正。' : '')))
   if (report.note) panel.append(note(report.note))
   if (!count) return panel
   panel.append(note('有角色标注时按对应定义核对，其余按全局取值或同字号规则核对。字体只查 CSS 首选项。每个元素的同类同值计一次。'))
@@ -66,17 +410,33 @@ function designAuditPanel(run, picture, repair, stale = false, blocked = false) 
     if (status === 'review' && stale) group.append(note('规范已更新。请在使用当前规范的方案上修正。'))
     const action = el('button',{type:'button',className:'primary'},'修正并复查')
     const hint = el('span',{role:'status',className:'scope'})
+    const menus=new Map(), fields=new Map()
+    // 同时更新全部选项，只触发一次预览，避免显示只改了一半的结果。
+    const preview = canPick && source ? designPreview(picture,source,run,menus,changes=>{
+      for (const {index,value,checked=true} of changes) {
+        const {box,target}=fields.get(index)
+        box.checked=checked
+        target.hidden=!checked
+        menus.get(index).value=value
+        if (checked) selected.set(index,value)
+        else selected.delete(index)
+      }
+      update()
+    }) : null
+    const picks = () => [...selected].map(([index,value]) => ({index,value}))
     const update = () => {
       let n = 0, missing = false
       for (const [i,v] of selected) { n += report.rows[i].count; missing ||= !v }
       hint.textContent = missing ? '请为已选偏差选择目标值' : n ? '已选 ' + n + ' 处，另存新方案，不用 AI' : '勾选要修正的偏差，另存新方案，不用 AI'
       action.disabled = blocked || missing || !n
+      preview?.update(action.disabled ? null : picks())
     }
     action.onclick = async () => {
       action.disabled = true
       const controls = group.querySelectorAll('.target input,.target-value select')
       for (const control of controls) control.disabled = true
-      try { await repair([...selected].map(([index,value]) => ({index,value}))) }
+      preview?.update(null)
+      try { await repair(picks()) }
       finally {
         if (action.isConnected) {
           for (const control of controls) control.disabled = blocked
@@ -94,6 +454,15 @@ function designAuditPanel(run, picture, repair, stale = false, blocked = false) 
       const sample = el('div', {className:'sample'}, title,
         el('div', {className:'values'}, value('实测', row.actual), value('规范', row.expected)),
         locateIssue({message, locations:row.locations}, picture))
+      const suggestion = row.recommendation
+      const recommended = row.choices?.includes(suggestion?.value) ? suggestion.value : ''
+      const tip = recommended && value(!size && row.label.endsWith('文字颜色')?'主画面推荐':'推荐',recommended)
+      if (tip && (canPick || size)) {
+        tip.className = 'recommended'
+        const reason=!size && row.label.endsWith('文字颜色')?'按原字号和背景试色':suggestion.reason
+        tip.append('（' + reason + '）')
+        sample.querySelector('.values').append(tip)
+      }
       if (canPick) {
         const index = report.rows.indexOf(row)
         const choices = row.choices ?? row.expected.split('、').filter(s => /^(?:#[0-9a-f]{6}|[\d.]+px|[1-9]00)$/i.test(s))
@@ -105,8 +474,15 @@ function designAuditPanel(run, picture, repair, stale = false, blocked = false) 
           field.append(title)
           const menu = el('select',{'aria-label':row.label + '的目标值',disabled:blocked},
             el('option',{value:''},'请选择目标值'),choices.map(v=>el('option',{value:v},v)))
-          menu.value = selected.get(index) || (choices.length === 1 ? choices[0] : '')
+          menus.set(index,menu)
+          if (tip) {
+            box.setAttribute('aria-description',tip.textContent)
+            menu.setAttribute('aria-description',tip.textContent)
+          }
+          // 用户清空目标值时保留空选项，轮询重绘也不能重新填入推荐。
+          menu.value = selected.get(index) ?? (choices.length === 1 ? choices[0] : recommended)
           const target = el('label',{className:'target-value',hidden:!box.checked},'修正为',menu)
+          fields.set(index,{box,target})
           if (choices.length > 1) sample.append(target)
           box.onchange = menu.onchange = () => {
             target.hidden = !box.checked
@@ -121,6 +497,7 @@ function designAuditPanel(run, picture, repair, stale = false, blocked = false) 
     if (selectable) {
       update()
       group.append(el('div',{className:'fix-actions'},action,hint))
+      if (preview) group.append(preview.region)
     }
     if (shown < report[status]) group.append(note('仅列最常见的 12 组，另有 ' + (report[status] - shown) + ' 项计入总数。'))
     panel.append(group)

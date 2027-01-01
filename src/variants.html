@@ -1,0 +1,174 @@
+<style>
+#variants{width:min(880px,96vw);max-height:94dvh;padding:0 20px 18px;border:1px solid var(--line);color:var(--text);background:var(--panel);border-radius:12px;overflow-wrap:anywhere}
+#variants::backdrop{background:#10181f77}
+#variants .v-head{display:flex;align-items:center;justify-content:space-between;position:sticky;top:0;background:var(--panel);padding:14px 0;gap:10px;z-index:1}
+#variants h2{font-size:18px;margin:0}
+#variants .v-pair{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}
+#variants select{width:100%;padding:6px;border-radius:6px;border:1px solid var(--line);font:inherit;background:var(--panel);color:var(--text)}
+#variants .v-verdict{margin:14px 0;padding:12px 16px;background:var(--bg);border-radius:8px}
+#variants .v-verdict strong{display:block;font-size:16px}
+#variants .v-fill{border-left:3px solid var(--accent);padding:0 12px;margin:12px 0 16px}
+#variants .v-fill button{margin:6px 0 0}
+#variants .v-fill small{display:block;color:var(--muted);font-size:13px}
+#variants .v-fill ul{margin:4px 0 6px;padding-left:18px}
+#variants .v-good strong{color:var(--ok)}
+#variants .v-verdict .locate{display:inline-block;margin:2px 0 2px 6px}
+#variants .locate{max-width:100%;white-space:normal}
+#variants p{margin:4px 0;font-size:14px}
+#variants .v-preview{text-align:center;min-width:0}
+#variants .v-preview img{width:100%;height:clamp(130px,27dvh,300px);max-width:100%;margin:0 0 8px;object-fit:contain;background:var(--bg);display:block;border:1px solid var(--line);border-radius:6px}
+#variants .v-preview button{max-width:100%}
+#variants .v-preview p{text-align:left}
+#variants .v-caption{color:var(--muted);font-size:13px;margin-top:10px}
+#variants table{table-layout:fixed;border-collapse:collapse;width:100%;margin:14px 0;text-align:left;font-size:14px}
+#variants td,#variants th{padding:10px 8px;border-bottom:1px solid var(--line);vertical-align:top;text-align:left}
+#variants th:first-child{width:30%}
+#variants thead{background:var(--hover)}
+#variants th button{display:block;margin:4px 0 0;font-size:13px;min-height:32px;padding:3px 8px}
+#variants summary{cursor:pointer;color:var(--muted);font-size:13px;padding:4px 0}
+#variants details{margin:0;padding:0;border:0}
+#variants details p{font-size:13px}
+#variants .v-bad{color:var(--bad);font-weight:600}
+@media(max-width:560px){
+  #variants{padding:0 10px 14px}
+  #variants .v-pair{gap:8px}
+  #variants .v-preview img{height:160px}
+  #variants td,#variants th{font-size:13px;padding:8px 4px}
+  #variants .v-verdict{padding:10px}
+}
+</style>
+<dialog id="variants" aria-labelledby="variantsTitle">
+  <div class="v-head"><h2 id="variantsTitle">方案对照</h2><button type="button" autofocus onclick="$('variants').close()">关闭</button></div>
+  <div id="variantChoices" class="v-pair"></div>
+  <div id="variantContent"></div>
+</dialog>
+<script>
+/* compareVariants */
+/* variantGaps */
+let variantProgress
+function reportVariantProgress(label) {
+  if (variantProgress && label) variantProgress.textContent=label
+}
+function closeVariantDialog() {
+  if (!$('variants').open || variantProgress) return
+  if ($('proof').open) $('proof').close()
+  $('variants').close()
+}
+function variantButton(runs,selected,design,width,params,choose,task) {
+  if (runs.length<2 || !selected) return null
+  const trigger=el('button',{type:'button','aria-haspopup':'dialog'},'对照方案')
+  trigger.onclick=()=>{
+    const dlg=$('variants')
+    if (variantProgress) {dlg.showModal();return}
+    const compatible=x=>x!==selected && x.screen===selected.screen && x.basis===selected.basis && x.designSha===selected.designSha && x.recent!==false
+    const peer=runs.find(x=>compatible(x) && x.id===selected.parent) ?? runs.findLast(compatible) ?? runs.findLast(x=>x!==selected)
+    const pair=[selected,peer].sort((a,b)=>runs.indexOf(a)-runs.indexOf(b))
+    const name=x=>x.name.split(' · ')[0]
+    const label=x=>x.name+(x.screen>1?' · 第 '+x.screen+' 屏':'')+(x.recent===false?' · 旧要求':'')
+    const pickers=pair.map((x,i)=>{
+      const select=el('select',{'aria-label':i?'右侧方案':'左侧方案'},runs.map(v=>el('option',{value:v.id,textContent:label(v),selected:v===x})))
+      select.onchange=()=>{
+        const next=runs.find(v=>v.id===select.value)
+        if (next===pair[1-i]) pair[1-i]=pair[i]
+        pair[i]=next
+        draw()
+      }
+      return select
+    })
+    $('variantChoices').replaceChildren(...pickers)
+    function draw(feedback) {
+      pickers.forEach((s,i)=>{s.value=pair[i].id})
+      const result=compareVariants(pair[0],pair[1],design)
+      function position(i,example,shortcut=false) {
+        if (!example?.locations?.some(p=>p.box)) return null
+        const message=name(pair[i])+' · '+example.scope+' · '+example.text
+        const button=locateIssue({message,locations:example.locations},()=>url(i,{size:example.size}))
+        if (shortcut) {
+          button.textContent='看'+name(pair[i])+' 的示例'
+          button.setAttribute('aria-label',button.textContent+'，'+example.scope+'，'+example.text)
+        }
+        return button
+      }
+      const verdict=el('div',{className:'v-verdict'+(result.choice!=null?' v-good':''),role:'status',tabIndex:-1},el('strong',{},result.title))
+      for (const reason of result.reasons) verdict.append(el('p',{},reason))
+      if (!result.reasons.length) result.evidence.forEach((items,i)=>{
+        if (!items.length) return
+        const prefix=result.choice===i?'':name(pair[i])+'的'
+        for (const item of items.slice(0,2)) verdict.append(el('p',{},prefix+item.text+'。',position(1-i,item.example,true)))
+        if (items.length>2) verdict.append(el('p',{},name(pair[i])+'另有 '+(items.length-2)+' 项优势，详见下表。'))
+      })
+      const gaps=result.canFill ? variantGaps(pair[0],pair[1]) : []
+      const supplement=el('div',{})
+      if (feedback) supplement.append(el('p',{className:feedback.error?'v-bad':'',role:feedback.error?'alert':'note'},feedback.text))
+      if (gaps.length) {
+        const fill=el('button',{type:'button',disabled:!!task.busy()},'一键补齐检查（'+gaps.length+' 组）')
+        const list=el('ul',{},gaps.map(g=>el('li',{},name(pair.find(x=>x.id===g.run))+' · '+g.label)))
+        const plan=gaps.length<=3 ? list : el('details',{},el('summary',{},'查看 '+gaps.length+' 组补查条件'),list)
+        supplement.className='v-fill'
+        supplement.append(plan,el('small',{},'会重新打开页面，只补缺少的组，保留已检查的结果。不用 AI。'),fill)
+        fill.onclick=async()=>{
+          if (variantProgress || task.busy()) return
+          const message=el('p',{role:'status'},'正在准备补查…')
+          const stop=el('button',{type:'button',onclick:()=>{stop.disabled=true; task.stop()}},'停止补查')
+          variantProgress=message
+          pickers.forEach(s=>s.disabled=true)
+          $('variantContent').replaceChildren(el('div',{className:'v-verdict'},message,stop))
+          stop.focus()
+          let data
+          try { data=await task.run({runs:pair.map(x=>x.id),keys:gaps.map(g=>g.key)}) }
+          catch (e) { data={error:e.message} }
+          finally { variantProgress=null }
+          if (!dlg.open || !message.isConnected) return
+          pickers.forEach(s=>s.disabled=false)
+          if (data.runs) {
+            const fresh=pair.map(x=>data.runs.find(v=>v.id===x.id))
+            if (fresh.some(x=>!x)) {dlg.close();return}
+            runs=data.runs
+            design=data.design
+            pair.splice(0,2,...fresh)
+          }
+          draw(data.error ? {text:data.error,error:true} : {text:'已补查 '+gaps.length+' 组，已更新对照。'})
+          dlg.scrollTop=0
+          $('variantContent').querySelector('[role=status]').focus({preventScroll:true})
+        }
+      }
+      const url=(i,shot={})=>{
+        const q=new URLSearchParams({...params,kind:shot.mode?'reading':'after',run:pair[i].id})
+        for (const key of ['mode','record','t','size']) if (shot[key]!=null) q.set(key,shot[key])
+        return '/img?'+q
+      }
+      const previews=el('div',{className:'v-pair'},pair.map((x,i)=>{
+        const img=el('img',{alt:name(x)+'主画面',onerror:()=>{
+          verdict.className='v-verdict'
+          verdict.textContent='主画面截图不可用，请重新检查后再比较。'
+        },src:url(i)})
+        const open=el('button',{type:'button',onclick:()=>{dlg.close();choose(x)}},'查看'+name(x))
+        return el('div',{className:'v-preview'},img,open,x.concept ? el('p',{},x.concept) : null)
+      }))
+      const body=el('tbody',{})
+      const table=el('table',{'aria-label':'两版检查结果'},el('thead',{},el('tr',{},el('th',{scope:'col'},'检查项'),
+        pair.map(x=>el('th',{scope:'col'},name(x))))),body)
+      for (const {scope,cells} of result.rows) {
+        const heading=el('th',{scope:'row'},scope)
+        if (cells.every(x=>x?.shot)) {
+          const compare=el('button',{type:'button','aria-haspopup':'dialog','aria-label':'滑动对照'+scope},'滑动对照')
+          compare.onclick=()=>compareSize(scope+' · '+pair.map(name).join(' 与 '),cells[0].shot.width ?? width,
+            kind=>kind==='expected'?url(0,cells[0].shot):url(1,cells[1].shot),{expected:name(pair[0]),actual:name(pair[1])})
+          heading.append(compare)
+        }
+        body.append(el('tr',{},heading,cells.map((cell,i)=>{
+          const detail=cell?.examples.length ? el('details',{},el('summary',{},'查看记录'),cell.examples.map(item=>el('p',{},item.text,position(i,item)))) : null
+          return el('td',{className:cell?.blocked?'v-bad':''},cell?.summary ?? '未检查',detail)
+        })))
+      }
+      const mainOnly=result.rows.every(row=>row.scope.startsWith('主画面'))
+      const hint=el('p',{className:'v-caption'},(mainOnly?'目前只对照主画面。':'')+'只比较问题类型、严重程度和规范偏差，不评价审美。查看方案不会改变确认状态。')
+      $('variantContent').replaceChildren(verdict,supplement,previews,hint,table)
+    }
+    draw()
+    dlg.showModal()
+    dlg.scrollTop=0
+  }
+  return trigger
+}
+</script>

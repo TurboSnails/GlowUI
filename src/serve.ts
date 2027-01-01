@@ -2,6 +2,7 @@
 import { publicReadingField } from './reading.ts'
 import { colorMath } from './color-math.ts'
 import { locationLabels } from './check.ts'
+import { compareVariants, variantGaps } from './variants.ts'
 import { changeCrop } from './change-crop.ts'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { existsSync, readFileSync } from 'node:fs'
@@ -15,8 +16,10 @@ export function workbenchPage(name:'home'|'lab'|'studio'|'review') {
 }
 
 export function inspectionPage(name: 'lab' | 'studio' | 'review') {
-  const part = ['locations', 'change-view', ...(name === 'review' ? [] : ['image-slider', 'color-preview', 'reading', 'report', 'design-audit']), ...(name === 'studio' ? ['combination'] : [])].map(file => readFileSync(new URL(`./${file}.html`, import.meta.url), 'utf8')).join('\n')
+  const part = ['locations', 'change-view', ...(name === 'review' ? [] : ['image-slider', 'color-preview', 'reading', 'report', 'design-audit', 'variants']), ...(name === 'studio' ? ['combination','consistency'] : [])].map(file => readFileSync(new URL(`./${file}.html`, import.meta.url), 'utf8')).join('\n')
   const tools = part.replace('/* changeCrop */', () => changeCrop.toString())
+    .replace('/* variantGaps */', () => variantGaps.toString())
+    .replace('/* compareVariants */', () => compareVariants.toString())
     .replace('/* colorMath */', () => colorMath.toString())
     .replace('/* locationLabels */', () => JSON.stringify(locationLabels))
   return workbenchPage(name)
@@ -37,6 +40,19 @@ async function body(req: IncomingMessage, limit = 1e6): Promise<any> {
 }
 
 export type Served = { port: number; url: string; /** 最近一次有网页来访的时间。 */ seen: () => number; close: () => void }
+
+/** 较长的只读检查逐条返回小型 JSON，不在服务器上保留结果。 */
+export class JsonStream {
+  run:(send:(value:unknown)=>void, disconnected:()=>boolean)=>Promise<void>
+  constructor(run:JsonStream['run']) {this.run=run}
+  async write(res:ServerResponse) {
+    res.writeHead(200,{'content-type':'application/x-ndjson; charset=utf-8','cache-control':'no-store'})
+    const send=(value:unknown)=>{if (!res.destroyed) res.write(JSON.stringify(value,publicReadingField)+'\n')}
+    try {await this.run(send,()=>res.destroyed)}
+    catch {send({error:'检查中断，请重新检查。'})}
+    finally {res.end()}
+  }
+}
 /** page 是首页的 HTML；get 处理其余 GET，处理了就返回 true；actions 对应 POST /api/<名字>，返回值作为应答。 */
 export async function serve(o: { port: number; limit?: number; page: string | Buffer; get: (url: URL, res: ServerResponse) => boolean | Promise<boolean>; actions: Record<string, (b: any) => unknown> }): Promise<Served> {
   let seen = performance.now()
@@ -52,7 +68,11 @@ export async function serve(o: { port: number; limit?: number; page: string | Bu
       if (req.method === 'GET' && url.pathname === '/') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'content-security-policy': "default-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'" }); return void res.end(o.page) }
       if (req.method === 'GET' && await o.get(url, res)) return
       const act = req.method === 'POST' ? url.pathname.match(/^\/api\/(\w+)$/)?.[1] : undefined
-      if (act && Object.hasOwn(o.actions, act)) return json(res, 200, await o.actions[act]!(await body(req, o.limit)) ?? {})
+      if (act && Object.hasOwn(o.actions, act)) {
+        const result=await o.actions[act]!(await body(req, o.limit))
+        if (result instanceof JsonStream) return result.write(res)
+        return json(res,200,result ?? {})
+      }
       return json(res, 404, { error: '没有这个地址' })
     } catch (e) { return json(res, 400, { error: (e as Error).message }) }
   })

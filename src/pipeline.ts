@@ -1,8 +1,10 @@
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { extname, join } from 'node:path'
-import { auditDesign } from './design-audit.ts'
-import { designPatch, designPicks, verifyDesignPatch } from './design-repair.ts'
+import { auditDesign, type DesignAudit } from './design-audit.ts'
+import { designPatch, designPicks, inkTrial, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick } from './design-repair.ts'
+import type { VariantGap } from './variants.ts'
+import { saveStyles } from './consistency.ts'
 import { changeBoxes } from './positions.ts'
 import { compareKeyboard, walkKeyboard } from './keyboard.ts'
 import { motionFindings, type MotionSample } from './motion.ts'
@@ -23,11 +25,11 @@ import { viaOpenUI } from './openui.ts'
 import { linkFindings, noteVariableLinks } from './link-comparison.ts'
 import { fieldFindings } from './form-comparison.ts'
 import { noteVariableSubmissions } from './form-submission.ts'
-import { markScroller, measure, measurePage, screens, scrollPage, type ComparedPage, type Measurement } from './measure.ts'
+import { markScroller, measure, measurePage, screens, scrollPage, type ComparedPage, type Measurement, type ReadingMeasurement } from './measure.ts'
 import { DIRECTIONS, groupNodes, mergeChanges, parseChanges, parseUnmet, resolveChanges, toCss, currentValue, type Direction, type ResolvedChange } from './patch.ts'
-import { watchedColors, type Recheck } from './recheck.ts'
+import { readingPreviewRisks, watchedColors, type Recheck } from './recheck.ts'
 import { readingContrast } from './reading-contrast.ts'
-import { adjustText, readingDir, readingFindings, readingModes, readingSchemes, saveReading, type ReadingReport } from './reading.ts'
+import { adjustText, loadReading, readingHistory, readingEvidence, readingKey, readingDir, readingFiles, readingFindings, readingModes, readingSchemes, saveReading, type ReadingReport } from './reading.ts'
 import { baselineHtml, caseDir, fitDir, loadCase, loadRun, newRun, runDir, saveExchange, saveRun, sha256, storedPath, writeJson, type Case, type FitRecord, type Run } from './store.ts'
 
 const BIN: Record<AgentId, string> = { claude: 'claude', codex: 'codex', cursor: 'cursor-agent' }
@@ -36,7 +38,7 @@ export function agentVersion(a: AgentId): string {
 }
 
 type Comparison = 'project'|'rewrite'
-type Shot = ComparedPage & { pointer: PointerBlock[]; controls?: Control[]; png: Buffer; blocked: string[]; lockedSelectors: string[]; audit: AuditItem[]; focus: Finding[]; doubts: Finding[]; plain: Measurement | null; /** 最后停在哪个地址，可能被页面自己跳转过。 */ at: string }
+type Shot = ComparedPage & { dark:boolean; pointer: PointerBlock[]; controls?: Control[]; png: Buffer; blocked: string[]; lockedSelectors: string[]; audit: AuditItem[]; focus: Finding[]; doubts: Finding[]; plain: Measurement | null; /** 最后停在哪个地址，可能被页面自己跳转过。 */ at: string }
 
 /** 页面自己在变，差异无法归因给补丁。 */
 class Unstable extends Error {
@@ -71,8 +73,8 @@ async function toScreen(page: Page, c: Case): Promise<void> {
 }
 
 /** 测量。上方的同类元素变高会把整屏推下去，所以先以本屏第一段文字对齐滚动位置，再看屏内的相对位移。 */
-async function measureAt(page: Page, ref?: Measurement, o: { reading?: boolean; withPaths?: boolean; compare?: Comparison } = {}): Promise<ComparedPage> {
-  const read = () => measurePage(page, !!o.reading, !!o.withPaths, o.compare)
+async function measureAt(page: Page, ref?: Measurement, o: { reading?: ReadingMeasurement; withPaths?: boolean; compare?: Comparison } = {}): Promise<ComparedPage> {
+  const read = () => measurePage(page, o.reading ?? false, !!o.withPaths, o.compare)
   const shot = await read(), { m } = shot
   if (!ref?.top) return shot
   const by = new Map(m.nodes.map((n) => [n.selector, n]))
@@ -117,12 +119,12 @@ const calm = (page: Page) => page.evaluate(async () => {
 })
 
 /** 渲染基线，或基线 + CSS 补丁，或一份完整的候选 HTML。 */
-async function render(b: Browser, c: Case, o: { css?: string; changes?: ResolvedChange[]; html?: string; locked?: string[]; audit?: boolean; keyboard?: boolean; controls?: boolean; withPaths?: boolean; compare?: Comparison; ref?: ComparedPage } = {}): Promise<Shot> {
+async function render(b: Browser, c: Case, o: { css?: string; changes?: ResolvedChange[]; html?: string; locked?: string[]; audit?: boolean; reading?: boolean; keyboard?: boolean; controls?: boolean; withPaths?: boolean; compare?: Comparison; ref?: ComparedPage } = {}): Promise<Shot> {
   const { page, blocked } = await open(b, c, o.html, o.ref, o.compare)
   const css = o.css ?? (o.changes && toCss(o.changes, true))
   const style = css ? await page.addStyleTag({ content: css }) : null, live = c.source.kind === 'url' && !o.html
   if (style && live) await calm(page)
-  const snapshot = await measureAt(page, o.ref?.m, { withPaths: o.withPaths || o.controls, compare: o.compare })
+  const snapshot = await measureAt(page, o.ref?.m, { reading:o.reading?'preview':false, withPaths: o.withPaths || o.controls, compare: o.compare })
   const { m } = snapshot
   const audit = o.audit ? await auditPage(page,m) : [], unsure = o.audit && !css ? await doubts(page, c, m) : []
   const pointer = o.audit ? await pointerBlocks(page) : []
@@ -150,7 +152,7 @@ async function render(b: Browser, c: Case, o: { css?: string; changes?: Resolved
   }
   try {
     const focus = o.keyboard && o.html ? compareKeyboard(await walkKeyboard(page)).findings : []
-    return { ...snapshot, png, blocked, pointer, controls, imageNames, lockedSelectors, audit:distinctAudit(audit,controls), focus, doubts: unsure, plain, at }
+    return { ...snapshot, dark:c.colorScheme==='dark', png, blocked, pointer, controls, imageNames, lockedSelectors, audit:distinctAudit(audit,controls), focus, doubts: unsure, plain, at }
   } finally { await page.context().close() }
 }
 
@@ -225,8 +227,31 @@ export function findDirection(c: Case, id: string): Direction {
   return d
 }
 
+// 保存到私有运行目录，后续换尺寸不依赖用户正在编辑的规范，也不从提示词反推。
+function recordDesign(run: Run, spec: string, m: Measurement) {
+  writeFileSync(storedPath(join(runDir(run.case,run.id),'DESIGN.md')),spec)
+  run.designSha = sha256(spec)
+  run.designAudit = auditDesign(spec,m)
+}
+
+function designForFit(c: Case, run?: Run, legacyDesign?: () => string) {
+  if (!run?.designSha) return
+  try {
+    const file = storedPath(join(runDir(c.id,run.id),'DESIGN.md'))
+    const spec = existsSync(file) ? readFileSync(file,'utf8') : legacyDesign?.() ?? briefDesign(c)
+    if (spec && sha256(spec) === run.designSha) return spec
+  } catch {
+    // 无法核实快照时仍应完成这次的布局检查。
+  }
+}
+
+function fitAudit(run: Run, spec: string | undefined, m: Measurement): DesignAudit | undefined {
+  if (spec) return auditDesign(spec,m)
+  if (run.designSha) return {review:0,match:0,unknown:0,rows:[],note:'无法核实出稿时的规范，此尺寸未进行规范验收。'}
+}
+
 function finish(run: Run, base: Shot, next: Shot, findings: Finding[], design?: string): Run {
-  if (design) run.designAudit = auditDesign(design, next.m)
+  if (design) recordDesign(run,design,next.m)
   const dir = runDir(run.case, run.id)
   writeFileSync(join(dir, 'before.png'), base.png)
   writeFileSync(join(dir, 'after.png'), next.png)
@@ -234,7 +259,10 @@ function finish(run: Run, base: Shot, next: Shot, findings: Finding[], design?: 
   const m = next.m, sx = next.png.readUInt32BE(16) / m.width, sy = next.png.readUInt32BE(20) / m.height
   writeJson(join(dir, 'elements.json'), m.nodes.filter((n) => onScreen(m, n)).map(({ selector, text, tag, rect: r }) =>
     ({ selector, text, tag, x: r.x * sx, y: (r.y - m.top) * sy, w: r.w * sx, h: r.h * sy })))
-  if (run.changes.length) writeJson(join(dir, 'positions.json'), changeBoxes(run, base.m, next.m))
+  if (run.changes.length) {
+    writeJson(join(dir, 'positions.json'), changeBoxes(run, base.m, next.m))
+    if (/^https?:/.test(next.at)) saveStyles(run,next.m,next.png,next.dark)
+  }
   const d = diffPng(base.png, next.png)
   if (d) writeFileSync(join(dir, 'diff.png'), d.png)
   if (d && run.kind !== 'rebuild') findings.push(...unexplained(base.m, next.m, d.ratio))
@@ -412,8 +440,90 @@ async function repairedHtml(b: Browser, html: string, changes: ResolvedChange[])
   } finally { await page.context().close() }
 }
 
-/** 以原方案重新实测，全组选项都能应用才另存。初稿直接生成新的静态页面，不替换已确认的基线。 */
-export async function repairDesign(parent: Run, spec: string, input: unknown, stopped?: () => boolean): Promise<Run> {
+function previewTarget(c:Case,parent:Run,size:unknown) {
+  const match=typeof size==='string' && /^([1-9]\d{0,3})x([1-9]\d{0,3})(-dark)?$/.exec(size)
+  if (!match) throw new Error('请选择已检查的尺寸')
+  const viewport={width:Number(match[1]),height:Number(match[2]),scale:c.viewport.scale}
+  checkSize(viewport,viewport.scale)
+  const file=(name:string)=>storedPath(join(fitDir(c.id,parent.id),match[0],name))
+  const saved=file('result.json')
+  const record:FitRecord|undefined=existsSync(saved)?JSON.parse(readFileSync(saved,'utf8')):undefined
+  if (!record?.shot || !Number.isSafeInteger(record.screen) || record.screen<1 ||
+    record.findings.some(f=>f.rule==='unstable_page' || f.rule==='too-wide') || !existsSync(file('after.png')))
+    throw new Error('这个尺寸没有可用的检查截图，请重新检查')
+  const target:Case={...c,viewport,screen:record.screen,colorScheme:match[3]?'dark':'light'}
+  return {target,expected:sha256(readFileSync(file('after.png')))}
+}
+
+type ReadingTarget={report:ReadingReport;archive:string|null}
+type PreviewSize={key:string;screen?:number;shots:boolean;checkedAt?:number;reading?:ReadingTarget}
+function savedReadingTargets(parent:Run):PreviewSize[] {
+  const latest=loadReading(parent.case,parent.id)
+  if (!latest) return []
+  const older=readingHistory(readingDir(parent.case,parent.id))
+  return [{report:latest,key:null},...older].map(({report,key})=>({
+    key:'reading/'+readingKey(report)+'/'+report.checkedAt,reading:{report,archive:key},
+    screen:report.screen,checkedAt:report.checkedAt,shots:true
+  }))
+}
+
+// 只看相对原稿的变化，会把“少裁了一点”误判成合适的候选值。
+function fitsForTrial(m:Measurement) {
+  return m.scrollWidth<=m.width && !m.nodes.some(n=>cutOff(n)>1 || n.tightLines ||
+    n.readingControl?.horizontal || n.readingControl?.vertical) && !designOverlaps(m).length
+}
+
+async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:ReadingTarget,
+  html:string|undefined,candidate:string|undefined,changes:ResolvedChange[],stopped?:()=>boolean) {
+  const {width,height,screen,dark}=report
+  const target:Case={...c,screen,viewport:{width,height,scale:c.viewport.scale},colorScheme:dark?'dark':'light'}
+  const before=await sampleReading(b,target,{html,changes:parent.changes,stopped,preview:true})
+  if (stopped?.()) throw new Error('已停止')
+  const dir=readingDir(parent.case,parent.id)
+  function verify() {
+    for (const mode of ['normal',...readingModes] as const) {
+      const file=readingEvidence(dir,mode,archive,String(report.checkedAt))
+      const hash=sha256(readFileSync(file)), saved=report.imageHashes?.[mode]
+      if ((saved && saved!==hash) || sha256(before.screenshots.get(mode)!)!==hash)
+        throw new Error('当前画面与阅读截图不同，请重新检查阅读设置')
+    }
+  }
+  verify()
+  const after=await sampleReading(b,target,{html:candidate,changes,stopped,preview:true})
+  if (stopped?.()) throw new Error('已停止')
+  verify()
+  const frame=(sample:typeof before,mode:string)=>({m:sample.measurements.get(mode)!,png:sample.screenshots.get(mode)!})
+  return {from:frame(before,'normal'),next:frame(after,'normal'),risks:readingPreviewRisks(before.report,after.report),
+    readingFits:()=>readingModes.every(mode=>fitsForTrial(after.measurements.get(mode)!)),
+    display:(mode:string)=>({from:frame(before,mode),next:frame(after,mode)})}
+}
+type PreviewSource={parent:Run;spec:string;sizes:PreviewSize[]}
+type PreviewBatch={sizes:PreviewSize[];send:(item:unknown)=>void;fresh:()=>boolean}
+
+/** 与展示给用户的所有记录逐项对齐。缺图的记录也要报告，不能悄悄缩小推荐范围。 */
+export function previewAll(source:()=>PreviewSource,input:unknown,keys:unknown,busy:()=>boolean,explain:(msg:string)=>string) {
+  const current=()=>{
+    const {parent,spec,sizes}=source()
+    return {parent,spec,sizes:[...sizes,...savedReadingTargets(parent)]}
+  }
+  const {parent,spec,sizes}=current()
+  const signature=({parent,spec,sizes}:PreviewSource)=>JSON.stringify([parent.id,parent.designSha,spec,
+    sizes.map(x=>[x.key,x.screen,x.shots,x.checkedAt])])
+  const initial=signature({parent,spec,sizes})
+  const known=new Set(sizes.map(x=>x.key))
+  if (!Array.isArray(keys) || keys.length!==sizes.length || new Set(keys).size!==sizes.length ||
+    keys.some(key=>!known.has(key))) throw new Error('检查范围已变化，请重新选择方案')
+  const picks=designPicks(parent.designAudit,input)
+  return async(send:PreviewBatch['send'],disconnected:()=>boolean)=>{
+    const batch={sizes,send,fresh:()=>signature(current())===initial}
+    try {await renderDesignRepair(parent,spec,picks,{preview:true,stopped:()=>busy() || disconnected(),batch})}
+    catch (e) {send({error:explain((e as Error).message)})}
+  }
+}
+
+// 预览和另存都要重新定位、核对原图并实测修正结果。只有正式另存才执行完整的安全检查。
+async function renderDesignRepair(parent: Run, spec: string, input: unknown,
+  {preview,stopped,size,mode,batch}:{preview:boolean;stopped?:()=>boolean;size?:unknown;mode?:unknown;batch?:PreviewBatch}) {
   const caseId = parent.case, original = loadCase(caseId)
   const c = { ...original, screen: parent.screen ?? original.screen ?? 1 }
   const draft = parent.kind === 'design', rewrite = parent.mode === 'html'
@@ -422,54 +532,232 @@ export async function repairDesign(parent: Run, spec: string, input: unknown, st
     throw new Error('请选择有设计规范验收结果的方案')
   if (!spec || sha256(spec) !== parent.designSha) throw new Error('设计规范已更新，请按新规范出稿后再修正')
   const picks = designPicks(parent.designAudit, input)
+  const reading=typeof size==='string' && size.startsWith('reading/') ? savedReadingTargets(parent).find(x=>x.key===size)?.reading : undefined
+  if (mode!==undefined && (!reading || (mode!=='normal' && mode!=='large' && mode!=='spacing')))
+    throw new Error('请选择已检查的阅读设置')
+  const extra=preview && !reading && size!==undefined ? previewTarget(c,parent,size) : undefined
   const path = (name: string) => storedPath(join(runDir(caseId,parent.id),name))
   const html = whole ? readFileSync(path('candidate.html'),'utf8') : undefined
   const expected = sha256(readFileSync(path('after.png')))
   return withBrowser(async b => {
     const compare = rewrite ? 'rewrite' : undefined
-    const base = draft ? await render(b,c,{html,locked:c.locked,audit:true,controls:true}) : await renderBase(b,c,{compare})
+    const base = draft ? await render(b,c,{html,reading:preview,locked:c.locked,audit:!preview,controls:!preview})
+      : preview ? await render(b,c,{compare}) : await renderBase(b,c,{compare})
+    if (stopped?.()) throw new Error('已停止')
     if (!draft && parent.baselineSha !== sha256(base.png)) throw new Error('原页面已变化，请在最新页面上重新出稿')
-    const from = draft ? base : rewrite ? await render(b,c,{html,locked:c.locked,compare})
-      : await render(b,c,{changes:parent.changes,locked:c.locked,ref:base})
+    const from = draft ? base : rewrite ? await render(b,c,{html,reading:preview,locked:c.locked,compare})
+      : await render(b,c,{changes:parent.changes,reading:preview,locked:c.locked,ref:base})
     if (sha256(from.png) !== expected) throw new Error('当前画面与方案截图不同，请重新出稿后再修正')
-    const patch = designPatch(spec,from.m,from.lockedSelectors,parent.designAudit!,picks)
-    if (stopped?.()) throw new Error('已停止')
-    const changes = whole ? [] : mergeChanges(parent.changes,patch.changes)
-    const candidate = whole ? await repairedHtml(b,html!,patch.changes) : undefined
-    const next = whole
-      ? await render(b,c,{html:candidate,audit:true,keyboard:draft,controls:draft,compare})
-      : await render(b,c,{changes,audit:true,ref:base})
-    if (stopped?.()) throw new Error('已停止')
-    verifyDesignPatch(next.m,patch.changes)
-    if (!whole && !splitEffective(next.m,changes).live.length)
-      throw new Error('修正后与原页面一致，无需另存，请直接使用原页面')
-    const run = newRun(caseId,draft ? 'design' : rewrite ? 'tune' : 'merge')
-    run.parent = parent.id
-    run.designSha = parent.designSha
-    run.designRepair = patch.summary
-    if (parent.screen) run.screen = parent.screen
-    if (whole) writeFileSync(join(runDir(caseId,run.id),'candidate.html'),candidate!)
-    if (draft) {
-      run.direction = '规范修正'
-      writeFileSync(join(runDir(caseId,run.id),'after.png'),next.png)
-      run.blockedRequests = next.blocked
-      run.findings = condense([...designFindings(next), ...verify(c,base,next)])
-      run.status = run.findings.some(f => f.level === 'fail') ? 'rejected' : 'candidate'
-      run.designAudit = auditDesign(spec,next.m)
-    } else if (rewrite) {
-      run.mode = 'html'
-      run.direction = parent.direction
-      run.baselineSha = parent.baselineSha
-      const properties = findDirection(c,parent.direction!).properties.concat(patch.changes.map(x => x.property))
-      finish(run,base,next,rewriteFindings(c,base,next,properties),spec)
-    } else {
-      run.changes = changes
-      run.baselineSha = parent.baselineSha
-      finish(run,base,next,[...prune(run,next),...verify(c,base,next)],spec)
+    const apply=async(picks:ReturnType<typeof designPicks>)=>{
+      const patch = designPatch(spec,from.m,from.lockedSelectors,parent.designAudit!,picks)
+      if (stopped?.()) throw new Error('已停止')
+      const changes = whole ? [] : mergeChanges(parent.changes,patch.changes)
+      const candidate = whole ? await repairedHtml(b,html!,patch.changes) : undefined
+      const next = whole
+        ? await render(b,c,{html:candidate,reading:preview,audit:!preview,keyboard:draft && !preview,controls:draft && !preview,compare})
+        : await render(b,c,{changes,reading:preview,audit:!preview,ref:base})
+      if (stopped?.()) throw new Error('已停止')
+      verifyDesignPatch(next.m,patch.changes)
+      if (!whole && !splitEffective(next.m,changes).live.length)
+        throw new Error('修正后与原页面一致，无需另存，请直接使用原页面')
+      return {patch,changes,candidate,next}
     }
-    saveRun(run)
-    return run
+    type Attempt=Awaited<ReturnType<typeof apply>>
+    const selected=await apply(picks)
+    const result={caseId,c,draft,rewrite,whole,base,from,...selected,main:selected.next.m}
+    // 同一份主画面补丁重放到已查过的尺寸。不能用该尺寸的验收行号重新选元素。
+    const replay=async({target,expected}:ReturnType<typeof previewTarget>,{candidate,changes}:Attempt)=>{
+      const ref=whole?undefined:await render(b,target)
+      if (stopped?.()) throw new Error('已停止')
+      const before=await render(b,target,whole?{html,compare,reading:true}:{changes:parent.changes,ref,reading:true})
+      if (stopped?.()) throw new Error('已停止')
+      if (sha256(before.png)!==expected) throw new Error('当前画面与该尺寸的截图不同，请重新检查该尺寸')
+      const after=await render(b,target,whole?{html:candidate,compare,reading:true}:{changes,ref,reading:true})
+      if (stopped?.()) throw new Error('已停止')
+      return {from:before,next:after}
+    }
+    const read=(item:ReadingTarget,{candidate,changes}:Attempt)=>replayReading(b,c,parent,item,html,candidate,changes,stopped)
+    if (reading) {
+      const view=await read(reading,selected)
+      return {...result,reading:{...view,display:view.display(mode ?? 'normal')}}
+    }
+    if (extra) return {...result,...await replay(extra,selected)}
+    if (batch) {
+      const trial=inkTrial(selected.patch)
+      type View={from:{m:Measurement};next:{m:Measurement};readingFits?:()=>boolean;risks?:ReturnType<typeof readingPreviewRisks>}
+      const viewAt=async(item:PreviewSize,attempt:Attempt):Promise<View>=>{
+        if (item.reading) return read(item.reading,attempt)
+        if (!item.shots) throw new Error('缺少截图')
+        const target=previewTarget(c,parent,item.key)
+        if (target.target.screen!==(item.screen ?? 1)) throw new Error('屏次已变化')
+        return replay(target,attempt)
+      }
+      const scores=new Map<string,Pick<DesignAudit,'review'|'unknown'>>()
+      let complete=true, layoutRisk=false
+      // 试算和当前选择共用风险判定。每档独立重放，不能把试算背景混入所选文字色的推荐。
+      const assess=(size:string,{from,next,readingFits,risks=[]}:View,attempt:Attempt,colors=trial)=>{
+        const {warnings,readings,layoutRisk:layout,onlyContrast}=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors)
+        const previous=auditDesign(spec,from.m), current=auditDesign(spec,next.m)
+        if (attempt!==selected) {
+          const score=scores.get(size)
+          if (!score || current.review>Math.min(score.review,previous.review) || current.unknown>Math.min(score.unknown,previous.unknown) ||
+              !fitsForTrial(next.m) || (readingFits && !readingFits())) return 'reject'
+          if (!warnings.length && !risks.length) return 'pass'
+          // 原字号的对比度告警可以继续试色。放大或加大间距后的阅读问题必须先解决。
+          return onlyContrast && risks.every(r=>r.mode==='normal') ? 'contrast' : 'reject'
+        }
+        if (current.review>previous.review) warnings.push('规范待核对项增加。')
+        if (current.unknown>previous.unknown) warnings.push('无法判断的规范项增加。')
+        warnings.push(...risks.map(x=>x.message))
+        scores.set(size,{review:current.review,unknown:current.unknown})
+        layoutRisk ||= layout || risks.some(r=>r.mode!=='normal')
+        batch.send({size,previous:previous.review,review:current.review,warnings,readings,mode:risks[0]?.mode})
+      }
+      assess('',result,selected)
+      for (const item of batch.sizes) {
+        if (stopped?.()) throw new Error('已停止')
+        try {
+          assess(item.key,await viewAt(item,selected),selected)
+        } catch(e) {
+          if (stopped?.()) throw new Error('已停止')
+          complete=false
+          const error=(e as Error).message.includes('截图不同')?'当前画面与截图不同，请重新检查这个尺寸。':'无法复核，请重新检查这个尺寸。'
+          batch.send({size:item.key,error:item.reading ? error.replace('这个尺寸','阅读设置') : error})
+        }
+      }
+      const ensureFresh=()=>{
+        if (stopped?.()) throw new Error('已停止')
+        if (!batch.fresh()) throw new Error('规范或检查记录已变化，请刷新页面后重新检查。')
+      }
+      const pending:{changes:DesignPick[];colors:typeof trial;added:number[]}[]=[]
+      const chosen=new Set(picks.map(p=>p.index))
+      let relatedRisk=false
+      function planColors(replacements:DesignPick[],colors:typeof trial) {
+        const {alternatives,unresolved}=colors.result(true)
+        relatedRisk ||= [...alternatives,...unresolved].some(p=>!chosen.has(p.index))
+        if (!alternatives.length || unresolved.length) return
+        const added=alternatives.filter(p=>!chosen.has(p.index)).map(p=>p.index)
+        if (!replacements.length && !added.length) return
+        pending.push({changes:[...replacements,...alternatives],colors,added})
+      }
+      if (complete && !layoutRisk) planColors([],trial)
+      let contrastBlocked=false
+      const testValues=async(replacements:DesignPick[],allowColor:boolean)=>{
+        try {
+          const values=picks.map(p=>replacements.find(r=>r.index===p.index) ?? p)
+          // 额外颜色只用于临时复核。用户选择和另存请求均保持原样。
+          values.push(...replacements.filter(r=>!chosen.has(r.index)))
+          const attempt=await apply(designPicks(parent.designAudit,values))
+          const colors=inkTrial(attempt.patch)
+          let needsColor=false
+          function accepts(key:string,view:View) {
+            const status=assess(key,view,attempt,colors)
+            if (status==='contrast' && allowColor) {
+              contrastBlocked=true
+              needsColor=true
+              return attempt.patch.inks.length>0 || attempt.patch.relatedInks.length>0
+            }
+            return status==='pass'
+          }
+          if (!accepts('',{from,next:attempt.next})) return
+          for (const item of batch.sizes) {
+            if (stopped?.()) throw new Error('已停止')
+            if (!accepts(item.key,await viewAt(item,attempt))) return
+          }
+          if (!needsColor) return colors
+          planColors(replacements,colors)
+        } catch {
+          if (stopped?.()) throw new Error('已停止')
+        }
+      }
+      // 只替换已勾选的背景，保留所有文字色。候选必须再通过整页实测。
+      const surfaceChanges=complete && !layoutRisk ? trial.backgroundChanges() : []
+      let background
+      if (surfaceChanges.length) {
+        ensureFresh()
+        batch.send({testingBackground:surfaceChanges})
+        const verified=await testValues(surfaceChanges,false)
+        if (verified) background={changes:surfaceChanges,evidence:trial.evidence(verified.minima,true)}
+      }
+      const groups=selected.patch.numbers
+      const dimensions=complete && layoutRisk && groups.length ? await tryDimensions(groups,async(replacements,step,limit)=>{
+        ensureFresh()
+        batch.send(replacements.length===1 ? {testing:replacements[0],step,limit} : {testingPair:replacements,step,limit})
+        return !!await testValues(replacements,true)
+      },selected.patch.numberTargets) : undefined
+      // 优先保留原勾选范围。即使无需调整排版，加选颜色也要从原稿重放，任何警告都不再放行。
+      let mixed, extension
+      if (pending.length && !dimensions?.choices.length && !dimensions?.pair) {
+        const plan=pending.sort((a,b)=>a.added.length-b.added.length || a.changes.length-b.changes.length).slice(0,trialLimit)
+        for (const [i,{changes,colors,added}] of plan.entries()) {
+          ensureFresh()
+          batch.send({...(added.length?{testingExtension:true}:{testingMix:changes}),step:i+1,limit:plan.length})
+          const verified=await testValues(changes,false)
+          if (added.length) {
+            if (verified) extension={added,changes,evidence:colors.evidence(verified.minima)}
+          } else {
+            mixed={tried:i+1,changes:verified?changes:[],evidence:verified?colors.evidence(verified.minima):[]}
+          }
+          if (verified) break
+        }
+      }
+      ensureFresh()
+      const relatedBlocked=relatedRisk && !background && !extension && !mixed?.changes.length && !dimensions?.choices.length && !dimensions?.pair
+      const backgroundBlocked=complete && !layoutRisk && trial.canTryBackground() && !background && !extension
+      batch.send({done:true,complete,dimensions,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,...(complete?trial.result():{alternatives:[],unresolved:[]})})
+    }
+    return result
   })
+}
+
+export async function previewDesign(parent: Run, spec: string, input: unknown, stopped?: () => boolean, size?:unknown, mode?:unknown) {
+  const result=await renderDesignRepair(parent,spec,input,{preview:true,stopped,size,mode})
+  const {patch,main}=result
+  const reading='reading' in result ? result.reading : undefined
+  const {from,next}=reading ?? result
+  // 放大与间距只用于展示和阅读风险比较。规范与文字色始终以原字号画面为准。
+  const view=reading?.display ?? result
+  const feedback=previewFeedback(from.m,next.m,main,patch)
+  if (reading) feedback.warnings.push(...reading.risks.map(x=>x.message))
+  const selected = new Set(patch.changes.flatMap(change => change.selectors))
+  const boxes = [view.from.m,view.next.m].flatMap(m => m.nodes.filter(n => selected.has(n.selector))
+    .map(n => issueLocation(m,n,n.shownRect ?? n.rect).box).filter(box => box !== undefined))
+  const canTry=(patch.numbers.length>0 && (feedback.layoutRisk || !!reading?.risks.some(r=>r.mode!=='normal'))) ||
+    (feedback.canTryColor && feedback.onlyContrast)
+  return {canTry,png:view.next.png.toString('base64'), width:view.next.m.width, height:view.next.m.height, boxes, review:auditDesign(spec,next.m).review,
+    ...(size===undefined?{}:{before:view.from.png.toString('base64'),previous:auditDesign(spec,from.m).review}),...feedback}
+}
+
+/** 以原方案重新实测，全组选项都能应用才另存。初稿直接生成新的静态页面，不替换已确认的基线。 */
+export async function repairDesign(parent: Run, spec: string, input: unknown, stopped?: () => boolean): Promise<Run> {
+  const {caseId,c,draft,rewrite,whole,base,patch,changes,candidate,next} = await renderDesignRepair(parent,spec,input,{preview:false,stopped})
+  const run = newRun(caseId,draft ? 'design' : rewrite ? 'tune' : 'merge')
+  run.parent = parent.id
+  run.designSha = parent.designSha
+  run.designRepair = patch.summary
+  if (parent.screen) run.screen = parent.screen
+  if (whole) writeFileSync(join(runDir(caseId,run.id),'candidate.html'),candidate!)
+  if (draft) {
+    run.direction = '规范修正'
+    writeFileSync(join(runDir(caseId,run.id),'after.png'),next.png)
+    run.blockedRequests = next.blocked
+    run.findings = condense([...designFindings(next), ...verify(c,base,next)])
+    run.status = run.findings.some(f => f.level === 'fail') ? 'rejected' : 'candidate'
+    recordDesign(run,spec,next.m)
+  } else if (rewrite) {
+    run.mode = 'html'
+    run.direction = parent.direction
+    run.baselineSha = parent.baselineSha
+    run.designRepair.properties = [...new Set([...(parent.designRepair?.properties ?? []), ...patch.changes.map(x => x.property)])]
+    const properties = findDirection(c,parent.direction!).properties.concat(run.designRepair.properties)
+    finish(run,base,next,rewriteFindings(c,base,next,properties),spec)
+  } else {
+    run.changes = changes
+    run.baselineSha = parent.baselineSha
+    finish(run,base,next,[...prune(run,next),...verify(c,base,next)],spec)
+  }
+  saveRun(run)
+  return run
 }
 
 /** 从多个候选里挑选改动合成新版本。不混入原候选的评分。 */
@@ -516,6 +804,22 @@ export async function snapshot(caseId: string): Promise<{ m: Measurement; png: B
 export async function rendered(caseId: string, changes: ResolvedChange[]): Promise<Measurement> {
   const c = loadCase(caseId)
   return withBrowser(async (b) => { const base = await renderBase(b, c); return (await render(b, c, { changes, ref: base })).m })
+}
+
+// 旧稿补测必须与已保存的原图逐字节一致。禁止拿当前页面替换历史证据。
+export async function restoreStyles(run:Run, stopped:()=>boolean) {
+  const c=loadCase(run.case)
+  if (c.source.kind!=='url' || !run.changes.length) throw new Error('请选择有样式改动的项目方案')
+  const dir=runDir(run.case,run.id)
+  await withBrowser(async b=>{
+    const target={...c,screen:run.screen ?? c.screen}
+    const base=await renderBase(b,target)
+    const next=await render(b,target,{changes:run.changes,ref:base})
+    if (stopped()) throw new Error('已停止')
+    if (!next.png.equals(readFileSync(storedPath(join(dir,'after.png'))))) throw new Error('补测画面与原方案不同，未保存样式，请重新出稿后再核对')
+    if (existsSync(storedPath(join(dir,'shared-styles.json')))) throw new Error('已有样式记录，请重新检查')
+    saveStyles(run,next.m,next.png,next.dark)
+  })
 }
 
 /** 把已通过页面的改动带到另一个页面：同一个组件（类名路径、状态、原值都相同）用同样的改法。没有共用组件时返回 null。 */
@@ -612,7 +916,7 @@ function designFindings(next: Shot) {
   return condense(findings)
 }
 
-type ReadingOptions = { size?: Size; dark?: boolean; screen?: number; progress?: (s: string) => void }
+type ReadingOptions = { supplement?: boolean; size?: Size; dark?: boolean; screen?: number; progress?: (s: string) => void }
 
 /** 每组落盘后再开始下一组。项目页重试同一批检查时跳过已保存的配色。 */
 export function readingBatch(caseId: string, runId: string | undefined, { scheme, ...options }: ReadingOptions & { scheme?: unknown }) {
@@ -638,7 +942,7 @@ export async function reading(caseId: string, runId?: string, options: ReadingOp
   const html = run && (run.kind === 'design' || run.kind === 'rebuild' || run.mode === 'html')
     ? readFileSync(join(runDir(caseId, run.id), 'candidate.html'), 'utf8') : undefined
   if (run && html === undefined && !run.changes.length) throw new Error('这一版没有可检查的改动')
-  return captureReading(c, readingDir(caseId, runId), options.progress, {html, run, plan:run?.recheck})
+  return captureReading(c, readingDir(caseId, runId), options.progress, {html, run, plan:run?.recheck, supplement:options.supplement})
 }
 
 /** 在副本实际运行的页面上复查，绝不在已改过的源码上再打一次方案补丁。 */
@@ -656,49 +960,65 @@ function checkSize({ width, height }: Size, scale: number) {
       width > 8192 || height > 8192 || width * height * scale ** 2 > 32e6) throw new Error('检查尺寸无效或过大，请调整宽高')
 }
 
-async function captureReading(c: Case, dir: string, progress: ((s: string) => void) | undefined,
-  {html,run,plan}:{html?:string;run?:Run;plan?:Recheck}): Promise<ReadingReport> {
+// 预览和正式检查共用同一套浏览器测量。预览不保存报告，也不生成本地文字比对密钥。
+async function sampleReading(b:Browser,c:Case,
+  {html,changes,progress,plan,stamp,stopped,preview}:{preview?:boolean;html?:string;changes?:ResolvedChange[];progress?:ReadingOptions['progress'];plan?:Recheck;stamp?:boolean;stopped?:()=>boolean}) {
+  const reading=preview?'preview':true
+  const measurements=new Map<string,Measurement>()
   const { width, height, scale } = c.viewport
   checkSize(c.viewport, scale)
   const screenshots = new Map<string, Buffer>()
   const tests: ReadingReport['tests'] = []
-  const contrast: NonNullable<ReadingReport['contrast']> = {findings:[]}
-  await withBrowser(async b => {
-    const { page } = await open(b, c, html)
-    try {
-      const live = !html && c.source.kind === 'url'
-      if (run && html === undefined) {
-        await page.addStyleTag({ content: toCss(run.changes, true) })
+  let contrast: ReadingReport['contrast']
+  const { page } = await open(b, c, html)
+  try {
+    const live = !html && c.source.kind === 'url'
+    if (changes && html === undefined) {
+      await page.addStyleTag({ content: toCss(changes, true) })
+      if (live) await calm(page)
+    }
+    const base = await measure(page, reading), basePointer = await pointerBlocks(page)
+    measurements.set('normal',base)
+    screenshots.set('normal', await page.screenshot({ animations: 'disabled' }))
+    progress?.('正在检查原字号对比度')
+    const watched=watchedColors(plan,{width,height,screen:c.screen ?? 1,dark:c.colorScheme==='dark'})
+    contrast=await readingContrast(page, base, watched, stamp || watched.length ? c.id : undefined)
+    for (const mode of readingModes) {
+      if (stopped?.()) throw new Error('已停止')
+      progress?.(mode === 'large' ? '正在检查大字' : '正在检查文字间距')
+      const reset = await adjustText(page, mode)
+      try {
         if (live) await calm(page)
+        const { m: next } = await measureAt(page, base, { reading })
+        const blocked = pointerFindings(await pointerBlocks(page),basePointer)
+        tests.push({ mode, findings: [...readingFindings(base, next, mode), ...condense(blocked)] })
+        measurements.set(mode,next)
+        screenshots.set(mode, await page.screenshot({ animations: 'disabled' }))
+      } finally {
+        await reset.evaluate(restore => restore())
+        await reset.dispose()
       }
-      const base = await measure(page, true), basePointer = await pointerBlocks(page)
-      screenshots.set('normal', await page.screenshot({ animations: 'disabled' }))
-      progress?.('正在检查原字号对比度')
-      const watched=watchedColors(plan,{width,height,screen:c.screen ?? 1,dark:c.colorScheme==='dark'})
-      Object.assign(contrast,await readingContrast(page, base, watched, run || watched.length ? c.id : undefined))
-      for (const mode of readingModes) {
-        progress?.(mode === 'large' ? '正在检查大字' : '正在检查文字间距')
-        const reset = await adjustText(page, mode)
-        try {
-          if (live) await calm(page)
-          const { m: next } = await measureAt(page, base, { reading: true })
-          const blocked = pointerFindings(await pointerBlocks(page),basePointer)
-          tests.push({ mode, findings: [...readingFindings(base, next, mode), ...condense(blocked)] })
-          screenshots.set(mode, await page.screenshot({ animations: 'disabled' }))
-        } finally {
-          await reset.evaluate(restore => restore())
-          await reset.dispose()
-        }
-        if (live) await calm(page)
-        await scrollPage(page, base.top)
-        if (check(base, await measure(page, true), STILL).length) throw new Error('恢复字号后页面已变化，无法可靠比较，请等页面稳定后重试')
-      }
-    } finally { await page.context().close() }
-  })
+      if (live) await calm(page)
+      await scrollPage(page, base.top)
+      if (check(base, await measure(page, reading), STILL).length) throw new Error('恢复字号后页面已变化，无法可靠比较，请等页面稳定后重试')
+    }
+  } finally { await page.context().close() }
+  const report: ReadingReport = { width, height, screen: c.screen ?? 1, dark: c.colorScheme === 'dark', checkedAt: Date.now(), tests, contrast }
+  return {report,screenshots,measurements}
+}
+
+async function captureReading(c: Case, dir: string, progress: ((s: string) => void) | undefined,
+  {html,run,plan,supplement}:{html?:string;run?:Run;plan?:Recheck;supplement?:boolean}): Promise<ReadingReport> {
+  const {report,screenshots}=await withBrowser(b=>sampleReading(b,c,{html,changes:run?.changes,progress,plan,stamp:!!run}))
   progress?.('正在保存阅读检查')
-  // 保存时计算一次，选择配色记录时不用为判断画面是否相同而重新读取全部图片。
-  const imageHashes = Object.fromEntries([...screenshots].map(([mode, png]) => [mode, sha256(png)]))
-  const report: ReadingReport = { width, height, screen: c.screen ?? 1, dark: c.colorScheme === 'dark', checkedAt: Date.now(), tests, imageHashes, contrast }
+  report.imageHashes = Object.fromEntries([...screenshots].map(([mode, png]) => [mode, sha256(png)]))
+  if (supplement && run) {
+    const latest=loadReading(run.case,run.id), key=readingKey(report)
+    if (!latest && readingFiles.some(file=>existsSync(storedPath(join(dir,file)))))
+      throw new Error('已有阅读截图缺少检查记录，请先手动核对这一版')
+    if ((latest && readingKey(latest)===key) || existsSync(storedPath(join(dir,'history',key))))
+      throw new Error('已有这组阅读记录，请重新对照方案')
+  }
   saveReading(dir, report, screenshots)
   return report
 }
@@ -710,8 +1030,9 @@ function fitSource(caseId: string, runId?: string) {
     return { c }
   }
   const run = loadRun(caseId, runId)
-  const html = run.kind === 'design' && run.status !== 'failed' ? readFileSync(join(runDir(caseId, runId), 'candidate.html'), 'utf8') : undefined
-  if (!html && !run.changes.length) throw new Error(`${runId} 没有可核对的初稿或属性补丁`)
+  const whole = run.kind === 'design' || run.mode === 'html'
+  const html = whole && run.status !== 'failed' ? readFileSync(storedPath(join(runDir(caseId, runId), 'candidate.html')), 'utf8') : undefined
+  if (!html && !run.changes.length) throw new Error(`${runId} 没有可核对的整页方案或属性补丁`)
   return { run, c, html }
 }
 
@@ -752,6 +1073,8 @@ function originalFindings(base: Shot) {
 
 type FitProgress = (done: number, total: number) => void
 type FitOptions = {
+  supplement?: VariantGap
+  legacyDesign?: () => string
   runId?: string
   colorScheme?: Case['colorScheme']
   progress?: FitProgress
@@ -768,12 +1091,13 @@ export function repeatFit(caseId: string, against: string, progress?: FitProgres
 }
 
 /** 原网页、初稿或一组改动换个尺寸或深浅色再核对。不调用模型，也不改动原运行的结论。 */
-export function fit(caseId: string, runId: string | undefined, sizes: Size[], colorScheme?: Case['colorScheme'], progress?: FitProgress, note?: string) {
-  return runFit(caseId, sizes, {runId, colorScheme, progress, note})
+export function fit(caseId: string, runId: string | undefined, sizes: Size[], colorScheme?: Case['colorScheme'], progress?: FitProgress, note?: string, legacyDesign?: () => string) {
+  return runFit(caseId, sizes, {runId, colorScheme, progress, note, legacyDesign})
 }
 
-async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progress, note, baseline}: FitOptions) {
+async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progress, note, baseline, legacyDesign, supplement}: FitOptions) {
   const { run, c: c0, html } = fitSource(caseId, runId)
+  const spec = designForFit(c0,run,legacyDesign)
   const root = fitDir(caseId, runId), scan = storedPath(join(root, 'scan.json'))
   const manifest = !run && storedPath(join(root, 'batch.json'))
   const scheme = colorScheme ?? c0.colorScheme
@@ -784,20 +1108,29 @@ async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progre
     return { size, dir, target: { ...c0, viewport: { ...s, scale: c0.viewport.scale }, colorScheme: scheme } }
   })
   const results: SizeShot[] = await withBrowser((b) => batches(targets, async ({ size, dir, target }) => {
-    const c = run ? await follow(b, target, run) : target
-    if (html) {
+    const c = supplement ? {...target,screen:supplement.screen} : run ? await follow(b, target, run) : target
+    if (html && run?.kind === 'design') {
       const next = await renderDesign(b, c, html)
-      return { size, screen: c.screen, findings: next.findings, dir, after: next.png }
+      return { size, screen: c.screen, findings: next.findings, dir, after: next.png, designAudit: fitAudit(run,spec,next.m) }
     }
     try {
-      const base = await renderBase(b, c, { controls: !run })
+      const compare = html ? 'rewrite' : undefined
+      const base = await renderBase(b, c, { controls: !run, compare })
       if (!run) return { size, screen: c.screen, controls: base.controls, imageNames:base.imageNames, ...originalFindings(base), dir, after: base.png }
-      const next = await render(b, c, { changes: run.changes, audit: true, ref: base })
+      if (supplement) {
+        const file=storedPath(join(fitDir(caseId,supplement.source),size,'before.png'))
+        if (!existsSync(file) || !readFileSync(file).equals(base.png))
+          throw new Error('这一尺寸的原页面与另一版出稿时不同，请重新检查两版')
+      }
+      const next = await render(b, c, html ? { html, audit: true, compare } : { changes: run.changes, audit: true, ref: base })
+      const checks = html
+        ? rewriteFindings(c,base,next,findDirection(c,run.direction!).properties.concat(run.designRepair?.properties ?? []))
+        : verify(c,base,next)
       const { dead } = splitEffective(next.m, run.changes)
       // 原页面在这个尺寸下就已经不正常，改动合不合格都说明不了什么。
       const wide = misfit(base.m) ? [{ rule: 'too-wide', level: 'warn' as const, message: `原页面在这个尺寸下就不是完整布局，核对结论不可靠。${c.source.kind === 'html' ? '快照和导入的页面不会重新运行脚本，由脚本决定的布局不会跟着变；请按这个尺寸另建案例' : '请先看 before.png'}` }] : []
-      const findings = condense([...wide, ...verify(c, base, next), ...(dead.length ? [{ rule: 'patch-ineffective', level: 'warn' as const, message: `${dead.length} 条改动在这个尺寸下没有生效或元素不存在` }] : [])])
-      return { size, screen: c.screen, findings, dir, before: base.png, after: next.png, positions: changeBoxes(run, base.m, next.m) }
+      const findings = condense([...wide, ...checks, ...(dead.length ? [{ rule: 'patch-ineffective', level: 'warn' as const, message: `${dead.length} 条改动在这个尺寸下没有生效或元素不存在` }] : [])])
+      return { size, screen: c.screen, findings, dir, before: base.png, after: next.png, designAudit: fitAudit(run,spec,next.m), positions: html ? undefined : changeBoxes(run, base.m, next.m) }
     } catch (e) { if (e instanceof Unstable) return { size, screen: c.screen, findings: [{ rule: 'unstable_page', level: 'fail' as const, message: e.message }], dir }; throw e }
   }, progress))
   // 停止或加载失败时，保留上一次检查的截图和结论，避免新旧混用。
@@ -822,6 +1155,19 @@ async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progre
     if (baseline) lastBatch(baseline.id, baseline.latest)
   }
   const checkedAt = Date.now()
+  if (supplement) {
+    if (!results[0]?.after) throw new Error('页面不稳定，未能补查这一尺寸')
+    const dir=storedPath(results[0].dir)
+    if (existsSync(dir)) throw new Error('此尺寸已有文件，请重新检查这一版')
+    // 截图和记录一起就绪后才发布，写入失败时下次仍可补查。
+    mkdirSync(root,{recursive:true})
+    const tmp=mkdtempSync(join(root,'.saving-'))
+    try {
+      const [item]=saveFitResults([{...results[0],dir:tmp}],checkedAt)
+      renameSync(tmp,dir)
+      return [{...item,dir}]
+    } finally {rmSync(tmp,{recursive:true,force:true})}
+  }
   const saved = saveFitResults(results, checkedAt)
   if (manifest && saved.length) writeJson(manifest, { checkedAt, sizes:saved.map(row => row.size) })
   if (note) writeJson(scan, note)
@@ -829,24 +1175,58 @@ async function runFit(caseId: string, sizes: Size[], {runId, colorScheme, progre
   return saved
 }
 
-type SizeShot = Pick<FitRecord, 'findings'|'positions'|'settings'|'issues'|'delta'|'controls'|'imageNames'> & {
+type SizeShot = Pick<FitRecord, 'designAudit'|'findings'|'positions'|'settings'|'issues'|'delta'|'controls'|'imageNames'> & {
   size: string; screen?: number; dir: string; before?: Buffer; after?: Buffer
 }
 function saveFitResults(results: SizeShot[], checkedAt = Date.now()) {
-  return results.map(({ size, screen, findings, dir, before, after, positions, issues, settings, delta, controls, imageNames }) => {
+  return results.map(({ size, screen, findings, dir, before, after, designAudit, positions, issues, settings, delta, controls, imageNames }) => {
     mkdirSync(dir, { recursive: true })
     for (const [file, png] of [['before.png',before],['after.png',after]] as const) {
       if (png) writeFileSync(join(dir, file), png)
       else rmSync(join(dir, file), { force: true })
     }
-    writeJson(join(dir, 'result.json'), { findings, screen: screen ?? 1, checkedAt, shot: Boolean(after), positions, issues, settings, delta, controls, imageNames } satisfies FitRecord)
-    return { size, findings, dir, delta }
+    writeJson(join(dir, 'result.json'), { findings, screen: screen ?? 1, checkedAt, shot: Boolean(after), designAudit, positions, issues, settings, delta, controls, imageNames } satisfies FitRecord)
+    return { size, screen:screen ?? 1, findings, dir, delta, designAudit }
   })
 }
 
+/** 逐组补齐两版之间的缺项。每组单独保存，停止或重试不改已完成的组。 */
+export async function fillVariantChecks(caseId:string, gaps:VariantGap[], progress:(label:string)=>void,
+  project?:{design:()=>string; checkedSize:(key:string)=>Size|undefined}) {
+  const c=loadCase(caseId)
+  const first=loadRun(caseId,gaps[0].run)
+  if (first.kind!=='design') {
+    progress('正在核对出稿时的原页面')
+    const base=await withBrowser(b=>renderBase(b,{...c,screen:first.screen ?? c.screen}))
+    if (sha256(base.png)!==first.baselineSha) throw new Error('原页面与出稿时不同，未补查，请按最新页面重新出稿')
+  }
+  for (const [i,job] of gaps.entries()) {
+    const step=()=>progress('正在补齐检查 '+(i+1)+'/'+gaps.length+' · '+job.label)
+    step()
+    const {width,height,dark,screen}=job
+    const run=loadRun(caseId,job.run)
+    if (run.case!==caseId || run.id!==job.run || run.status==='failed' || run.replaced) throw new Error('方案已变更，请重新对照')
+    if (job.kind==='reading') {
+      storedPath(join(runDir(caseId,run.id),'candidate.html'))
+      await reading(caseId,run.id,{size:{width,height},screen,dark,progress:step,supplement:true})
+    } else {
+      const key=width+'x'+height+(dark?'-dark':'')
+      if (project && (!project.checkedSize(key) || run.fit?.some(s=>s.size===key))) throw new Error('检查尺寸已变更，请重新对照')
+      const [item]=await runFit(caseId,[{width,height}],{runId:run.id,colorScheme:dark?'dark':'light',
+        progress:step,supplement:job,legacyDesign:project?.design})
+      if (project) {
+        const {size,findings,designAudit}=item
+        run.fit=[...run.fit ?? [],{size,findings,designAudit,shot:true,...(screen>1?{screen}:{})}]
+        saveRun(run)
+      }
+    }
+  }
+}
+
 /** 找出在任一尺寸下越界的改动并撤掉，存成新版本；原运行不变。 */
-export async function fitFix(caseId: string, runId: string, sizes: { width: number; height: number }[], colorScheme?: Case['colorScheme']): Promise<Run> {
+export async function fitFix(caseId: string, runId: string, sizes: { width: number; height: number }[], colorScheme?: Case['colorScheme'], legacyDesign?: () => string): Promise<Run> {
   const from = loadRun(caseId, runId), c0 = loadCase(caseId)
+  const spec = designForFit(c0,from,legacyDesign)
   if (!from.changes.length) throw new Error(`${runId} 没有可撤回的属性补丁，请去掉 --fix`)
   for (const size of sizes) checkSize(size, c0.viewport.scale)
   const run = newRun(caseId, 'merge')
@@ -864,6 +1244,7 @@ export async function fitFix(caseId: string, runId: string, sizes: { width: numb
     const keep = (c: Case, findings: Finding[], before?: Shot, after?: Shot) => {
       const size = name(c) + (c.colorScheme === 'dark' ? '-dark' : '')
       shots.push({ size, screen: c.screen, dir: join(runDir(caseId, run.id), 'fit', size), findings, before: before?.png, after: after?.png,
+        designAudit: after && spec ? auditDesign(spec,after.m) : undefined,
         positions: before && after ? changeBoxes(run, before.m, after.m) : undefined })
     }
     all.forEach((c, i) => {
@@ -890,9 +1271,9 @@ export async function fitFix(caseId: string, runId: string, sizes: { width: numb
     }
     // 通过修正稿后，源码核对仍需覆盖发现问题的尺寸。使用这次修正后的截图和结论。
     saveFitResults(shots)
-    run.fit = shots.map(({ size, findings, after }) => ({ size, findings, shot: Boolean(after) }))
+    run.fit = shots.map(({ size, screen, findings, after, designAudit }) => ({ size, ...(screen && screen>1 ? {screen}:{}), findings, designAudit, shot: Boolean(after) }))
     run.baselineSha = sha256(bases[0]!.png)
-    finish(run, bases[0]!, last[0]!, [...notes, ...removed, ...verify(all[0]!, bases[0]!, last[0]!)])
+    finish(run, bases[0]!, last[0]!, [...notes, ...removed, ...verify(all[0]!, bases[0]!, last[0]!)],spec)
     saveRun(run)
     return run
   })
@@ -958,7 +1339,7 @@ export async function design(caseId: string, o: { agent: AgentId; model?: string
       writeFileSync(join(runDir(caseId, run.id), 'candidate.html'), html)
       writeFileSync(join(runDir(caseId, run.id), 'after.png'), next.png)
       run.blockedRequests = next.blocked
-      if (spec) run.designAudit = auditDesign(spec, next.m)
+      if (spec) recordDesign(run,spec,next.m)
       run.findings = next.findings
       run.status = run.findings.some((f) => f.level === 'fail') ? 'rejected' : 'candidate'
     } catch (e) { return failed(run, 'parse_failed', (e as Error).message) }

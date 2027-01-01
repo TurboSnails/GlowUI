@@ -116,6 +116,29 @@ export function compareReading(design: ReadingReport, actual: ReadingReport, pla
   return { ...actual, tests, ...(contrast ? {contrast} : {}), ...(colorChecks?.length ? {colorChecks} : {}), design: {checkedAt: design.checkedAt, images: [], imageHashes:design.imageHashes} }
 }
 
+// 预览只返回分模式的风险类别，不传位置、页面文案或本地比对标记。
+export function readingPreviewRisks(before:ReadingReport, after:ReadingReport) {
+  const result=compareReading(before,after)
+  function describe(test: {findings:Finding[]} & Compared) {
+    const groups=new Map<string,Set<string>>()
+    for (const [i,f] of test.findings.entries()) {
+      const state=test.comparison?.matches[i]?.state
+      const change=state==='actual'?'新增':state==='worse'?'加重':state==='same'?'仍有':state==='less'?'减轻':'请核对'
+      const label=rules[f.rule] ?? (f.rule==='contrast-review'?'对比度无法判断':f.rule==='no-text'?'未找到可测文字':'阅读风险')
+      if (!groups.has(change)) groups.set(change,new Set())
+      groups.get(change)!.add(label)
+    }
+    return [...groups].map(([change,labels])=>{
+      const issues=[...labels].join('、')
+      return change==='加重' || change==='减轻' ? issues+'有所'+change : change+issues
+    }).join('，')
+  }
+  return [
+    {mode:'normal',label:'原字号',risk:result.contrast && describe(result.contrast)},
+    ...result.tests.map(test=>({mode:test.mode,label:test.mode==='large'?'字号 200%':'加大间距',risk:describe(test)}))
+  ].filter(item=>item.risk).map(({mode,label,risk})=>({mode,message:label+' · '+risk+'。'}))
+}
+
 function conditions(run: Run, report?: ReadingReport, history: ReadingReport[] = []) {
   const map = new Map<string, { findings: Finding[]; label: string; checkedAt?: number; observed?: ObservedColor[] }>()
   for (const item of run.fit ?? []) {

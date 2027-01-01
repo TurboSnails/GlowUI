@@ -1,4 +1,5 @@
 // 单页工具：列表只看记录名，打开一份才读它的方案。
+import { variantBasis, variantPlan } from './variants.ts'
 import { positions } from './positions.ts'
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -14,7 +15,7 @@ import { changelog, exportRun } from './export.ts'
 import { saveReport } from './report.ts'
 import { saveScript } from './freeze.ts'
 import { BOOST, DIRECTIONS, toCss } from './patch.ts'
-import { accept, design, fit, fitFix, merge, planFit, readingBatch, rebuild, repairDesign, repeatFit, snapshot, tune } from './pipeline.ts'
+import { accept, design, fillVariantChecks, fit, fitFix, merge, planFit, readingBatch, rebuild, previewAll, previewDesign, repairDesign, repeatFit, snapshot, tune } from './pipeline.ts'
 import { readingDir, readingFiles, readingEvidence, readingHistory, type ReadingReport } from './reading.ts'
 import { loadReview, serve as review } from './review.ts'
 import { comparisonChecklist } from './comparison-checklist.ts'
@@ -22,7 +23,7 @@ import { comparisonView, visualReport } from './visual-report.ts'
 import { readComparisonFile, verifiedRecord } from './comparison-recheck.ts'
 import { compareFiles, compareSizes, type Report } from './scene.ts'
 import { optionExamples } from './select-options.ts'
-import { image, inspectionPage, json, serve } from './serve.ts'
+import { image, inspectionPage, json, JsonStream, serve } from './serve.ts'
 import { fitDir, savedFit, storedPath, caseDir, loadCase, loadRun, ROOT, runDir, runsDir, saveCase, sha256, writeJson, type Case, type Run } from './store.ts'
 
 const idPattern = /^[a-z0-9][a-z0-9_-]{0,63}$/i
@@ -331,12 +332,13 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       const delta = old ? { text:comparisonText(old), examples:comparisonExamples(old), checkedAt:old.checkedAt, source:old.source,
         shot:old.shot && existsSync(db.safe(join(dir,key,'before.png'))), reason:old.reason,
         added:old.added.count, kept:old.kept.count, absent:old.absent.count } : undefined
-      return [{ key, verdict:fitVerdict(f, !r), findings:findings(f), shots, fix, checkedAt:result.checkedAt, delta }]
+      return [{ key, ...(result.screen && result.screen>1?{screen:result.screen}:{}), verdict:fitVerdict(f, !r), findings:findings(f), shots, fix, checkedAt:result.checkedAt,
+        designAudit: r && 'designAudit' in result ? result.designAudit : undefined, delta }]
     }) : []
   }
   const view = (id: string) => {
     const c = db.get(id), src = c.source, dir = caseDir(id), { accepted, hints } = details(id)
-    const list = db.runs(id).filter((r) => !r.replaced), dirs = directions(c)
+    const list = db.runs(id).filter((r) => !r.replaced), dirs = directions(c), basis=variantBasis()
     return {
       id, title: c.title, kind: src.kind, viewport: c.viewport, dark: c.colorScheme === 'dark', private: dir === join(ROOT, 'private', id),
       now: existsSync(nowFile(id)), ...reports(id), ready: ready(c), accepted, hints, directions: dirs, url: src.kind === 'url' ? src.url : undefined,
@@ -346,7 +348,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       brief: src.kind === 'brief' ? db.read(join(dir, src.path), () => readFileSync(join(dir, src.path), 'utf8')) : undefined,
       reference: src.kind === 'image' || src.kind === 'brief' && !!src.reference,
       runs: list.map((r, i) => ({
-        id: r.id, kind: r.kind, status: r.status, designSha: r.designSha, designAudit: r.designAudit, designRepair: r.designRepair, screen: r.screen ?? 1, parent: r.parent,
+        id: r.id, basis:basis(r), kind: r.kind, mode: r.mode, status: r.status, designSha: r.designSha, designAudit: r.designAudit, designRepair: r.designRepair, screen: r.screen ?? 1, parent: r.parent,
         name: `方案 ${i + 1} · ` + (r.designRepair ? '规范修正' : r.kind === 'design' ? r.direction || '初稿' : r.kind === 'rebuild' ? '还原' : r.kind === 'merge' ? '组合' : dirs.find((x) => x.id === r.direction)?.title ?? '微调') + (r.mode === 'html' ? r.generator === 'openui' ? ' · OpenUI' : ' · 整页重写' : ''),
         retry: r.status === 'failed' && (r.kind !== 'merge' || existsSync(retryFile(r))),
         before: r.status !== 'failed' && existsSync(db.safe(join(runDir(id, r.id), 'before.png'))),
@@ -356,6 +358,12 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     }
   }
 
+  const repairSource = (b: any) => {
+    const c = db.get(b.id), r = db.run(c.id,b.run)
+    if (c.source.kind !== 'brief') return fail('请选择从需求设计的方案')
+    db.safe(join(caseDir(c.id),'baseline.html'))
+    return {r,spec:checkDesign(c.id,r.designSha)}
+  }
   const actions = {
     stop,
     create: (b: any) => work('正在保存页面', () => temporary(async (dir) => {
@@ -477,11 +485,22 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
       progress('正在整理比较结果')
       return {...describe(result),checklist:comparisonChecklist(result),recheck:result.recheck,visual:result.visual && visualReport(result,embed)}
     })),
+    previewAll: (b:any)=>{
+      if (closed || busy) return fail('正在处理，请稍等')
+      const source=()=>{
+        const {r,spec}=repairSource(b)
+        return {parent:r,spec,sizes:fits(r.case,r)}
+      }
+      return new JsonStream(previewAll(source,b.picks,b.sizes,()=>closed || !!busy,message))
+    },
+    previewDesign: async (b: any) => {
+      if (closed || busy) return fail('正在处理，请稍等')
+      const {r,spec} = repairSource(b)
+      try { return await previewDesign(r,spec,b.picks,()=>closed || !!busy,b.size,b.mode) }
+      catch (e) { return fail(message((e as Error).message)) }
+    },
     repairDesign: (b: any) => work('正在修正设计偏差', async () => {
-      const c = db.get(b.id), r = db.run(c.id,b.run)
-      if (c.source.kind !== 'brief') return fail('请选择从需求设计的方案')
-      db.safe(join(caseDir(c.id),'baseline.html'))
-      const spec = checkDesign(c.id,r.designSha)
+      const {r,spec} = repairSource(b)
       const fixed = await repairDesign(r,spec,b.picks,() => busy === '正在停止' || closed)
       return { run:fixed.id }
     }),
@@ -527,6 +546,15 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         return {partial:message((e as Error).message)}
       }
     }),
+    fillVariants: (b:any) => work('正在补齐检查',async()=>{
+      const page=view(b.id)
+      const plan=variantPlan(page.runs,page.design?.sha,b)
+      db.safe(join(caseDir(page.id),'baseline.html'))
+      await fillVariantChecks(page.id,plan,label=>{
+        if (busy==='正在停止' || closed) throw new Error('已停止')
+        busy=label
+      })
+    }),
     repeatFit: (b: any) => work('正在检查尺寸', async () => {
       const c = db.get(b.id), source = db.get(b.against)
       if (b.run !== undefined || !Number.isSafeInteger(b.checkedAt) || !['html','url'].includes(source.source.kind)) return fail('请重新选择对照记录')
@@ -537,8 +565,8 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
     }),
     fit: (b: any) => work('正在检查尺寸', async () => {
       const c = db.get(b.id), r = b.run === undefined ? undefined : db.run(c.id, b.run)
-      if (r && (r.status === 'failed' || (!r.changes.length && r.kind !== 'design'))) return fail('请选择初稿或有改动的方案')
-      if (r?.kind === 'design') db.safe(join(runDir(c.id, r.id), 'candidate.html'))
+      if (r && (r.status === 'failed' || (!r.changes.length && r.kind !== 'design' && r.mode !== 'html'))) return fail('请选择整页方案或有改动的方案')
+      if (r && r.kind !== 'design' && (c.source.kind === 'brief' || c.source.kind === 'image')) db.safe(join(caseDir(c.id),'baseline.html'))
       const scan = b.breakpoints === true
       if (!Array.isArray(b.sizes) || (!b.sizes.length && !scan) || b.sizes.length > 4) return fail('请选一到四个尺寸，或勾选布局切换检查')
       const requested = [...new Set<unknown>(b.sizes)].map((s) => size(s, c.viewport.scale))
@@ -670,7 +698,7 @@ export async function lab(port: number, home?: string): Promise<{ url: string; b
         const model = r.kind === 'tune' ? db.data<{ model?: string }>(retryFile(r))?.model : undefined
         return generate(r.kind, { id: c.id, agent: b.agent, designSha: b.designSha, notes: r.notes, concepts: [r.direction ?? ''], directions: [r.direction], screen: r.screen, parent: r.parent, scope: r.scope, mode: r.mode, model }, r)
       },
-    }).map(([k, f]) => [k, later(f)])),
+    }).map(([k, f]) => [k, k === 'previewDesign' || k === 'previewAll' ? f : later(f)])),
     async get(url, res) {
       const q = url.searchParams, id = q.get('id')
       if (url.pathname === '/api/state') {

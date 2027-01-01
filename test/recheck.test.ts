@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { compareReading, recheckPlan, recheckResult, revisionChoices, revisionNotes } from '../src/recheck.ts'
+import { compareReading, readingPreviewRisks, recheckPlan, recheckResult, revisionChoices, revisionNotes } from '../src/recheck.ts'
 import type { Run } from '../src/store.ts'
 import type { ReadingReport } from '../src/reading.ts'
 import type { Finding } from '../src/check.ts'
@@ -288,4 +288,18 @@ test('交付时按同一阅读条件核对指定色、通过稿、实际页。�
   plan.pending={sizes:[],readings:[plan.reading!]}
   assert.equal(status(design),'unknown')
   assert.doesNotMatch(revisionNotes(plan),/private|first/)
+})
+
+test('阅读修正预览区分加重、原有和新增问题，不带出页面信息',()=>{
+  const {report}=sample(), next=structuredClone(report)
+  next.tests[0].findings[0].message='“private-text” 被裁切 14px'
+  next.tests[1].findings.push(problem)
+  assert.deepEqual(readingPreviewRisks(report,next),[
+    {mode:'large',message:'字号 200% · 文字裁切有所加重。'},
+    {mode:'spacing',message:'加大间距 · 新增横向溢出。'}
+  ])
+  assert.deepEqual(readingPreviewRisks(report,report),[{mode:'large',message:'字号 200% · 仍有文字裁切。'}])
+  next.tests[0].findings=[]
+  next.tests[1].findings=[]
+  assert.deepEqual(readingPreviewRisks(report,next),[])
 })

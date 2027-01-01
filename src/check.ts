@@ -63,6 +63,10 @@ export function luminance(color: string): number | null {
   if (!m || (m[4] !== undefined && Number(m[4]) < 1)) return null
   return light([Number(m[1]),Number(m[2]),Number(m[3])])
 }
+export function minimumContrast(node: Node) {
+  const size = Number.parseFloat(node.style['font-size'])
+  return size >= 24 || (size >= 18.66 && Number(node.style['font-weight']) >= 700) ? 3 : 4.5
+}
 export function contrast(node: Node): number | null {
   if (!node.backdrop) return null
   const a = luminance(node.style['color']!), b = luminance(node.backdrop)
@@ -236,8 +240,7 @@ export function check(base: Measurement, next: Measurement, opt: CheckOptions = 
       if (b.textRect && n.textRect && Math.round(n.textRect.h / lh(n)) > Math.max(1, Math.round(b.textRect.h / lh(b)))) add('text-wrap', 'warn', `新增折行：“${n.text}”`, n)
       const cb = contrast(b), cn = contrast(n)
       if (cb !== null && cn !== null) {
-        // WCAG AA：24px 以上，或 18.66px 以上的粗体，只要求 3:1。
-        const size = Number.parseFloat(n.style['font-size']!), need = size >= 24 || (size >= 18.66 && Number(n.style['font-weight']) >= 700) ? 3 : 4.5
+        const need = minimumContrast(n)
         if (cb >= need && cn < need) add('contrast-lost', 'warn', `对比度跌破 ${need}：${cb.toFixed(2)} → ${cn.toFixed(2)}：“${n.text}”`, n)
         else if (cn < need && cn < cb - 0.1) add('contrast', 'warn', `对比度下降 ${cb.toFixed(2)} → ${cn.toFixed(2)}：“${n.text}”`, n)
       }

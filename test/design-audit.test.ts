@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { withBrowser } from '../src/browser.ts'
-import { designPatch, designPicks, verifyDesignPatch } from '../src/design-repair.ts'
+import { designPatch, designPicks, inkTrial, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
 import { toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
 import { auditDesign } from '../src/design-audit.ts'
@@ -113,4 +113,285 @@ test('长列表合并相同偏差并保留总数，渐变、半透明与无法�
       assert.ok(auditDesign(spec,{...m,nodes:[]}).note)
     } finally { await p.close() }
   })
+})
+
+test('数值推荐只选微调范围内唯一最近的一档，保留角色、等距和手动项', async () => {
+  await withBrowser(async b => {
+    const p = await b.newPage()
+    try {
+      await p.setContent(`<style>html{font-size:16px}body{margin:0}p{margin:0;padding:13px 12px;font:19px Arial;border-radius:5px}</style>
+        <p>订单</p><p data-design-typography="body" style="font-size:23px;padding:60px;border-radius:3px 0">价格</p>`)
+      const m = await measure(p)
+      const report = auditDesign(spec, m)
+      const row = (actual:string) => report.rows.find(x => x.status==='review' && x.actual===actual)!
+      assert.equal(row('13px').recommendation?.value,'16px')
+      assert.equal(row('19px').recommendation?.value,'16px')
+      assert.equal(row('5px').recommendation?.value,'4px')
+      assert.deepEqual(row('23px').choices,['16px'])
+      assert.equal(row('12px').recommendation,undefined)
+      assert.equal(row('60px').recommendation,undefined)
+      assert.equal(row('3px').recommendation,undefined)
+      assert.ok(report.rows.filter(x => x.status!=='review').every(x => !x.recommendation))
+      const manual = designPicks(report,[{index:report.rows.indexOf(row('13px')),value:'8px'}])
+      assert.equal(designPatch(spec,m,[],report,manual).changes[0]!.value,'8px')
+    } finally { await p.close() }
+  })
+})
+
+test('文字色按整组实测背景和字号筛选色板，包含第七处及无法判断的背景', async () => {
+  const rules = '---\nname: Ink\ncolors:\n  ink: "#666666"\n  muted: "#797979"\n  paper: "#ffffff"\n---\n# Ink'
+  await withBrowser(async b => {
+    const p = await b.newPage()
+    try {
+      await p.setContent('<style>span{color:#787878;font-size:16px}</style>'+'<span>金额</span>'.repeat(7))
+      const ink = async () => auditDesign(rules, await measure(p)).rows.find(x=>x.label==='文字颜色')!
+      assert.equal((await ink()).recommendation?.value,'#666666')
+      await p.addStyleTag({content:'span{font-size:24px}'})
+      assert.equal((await ink()).recommendation?.value,'#797979')
+      await p.addStyleTag({content:'span:last-child{background:#777}'})
+      assert.equal((await ink()).recommendation,undefined)
+      await p.addStyleTag({content:'span:last-child{background:linear-gradient(red,blue)}'})
+      assert.equal((await ink()).recommendation,undefined)
+      await p.addStyleTag({content:'span{color:#000}span:last-child{background:white}'})
+      assert.equal((await ink()).recommendation,undefined)
+    } finally { await p.close() }
+  })
+})
+
+test('色板按视觉色差排序，多档背景色保留手动选择', async () => {
+  const rules = '---\nname: Blue\ncolors:\n  teal: "#407080"\n  blue: "#406098"\n---\n# Blue'
+  await withBrowser(async b => {
+    const p = await b.newPage()
+    try {
+      await p.setContent('<p style="color:#406080;background:white">订单</p>')
+      const report = auditDesign(rules,await measure(p))
+      // RGB 数值上绿色通道相差 16，蓝色通道相差 24，转到 Oklab 后第二档更近。
+      assert.equal(report.rows.find(x => x.label==='文字颜色')!.recommendation?.value,'#406098')
+      const background = report.rows.find(x => x.label==='背景色')!
+      assert.equal(background.recommendation,undefined)
+      assert.deepEqual(background.choices,['#407080','#406098'])
+    } finally { await p.close() }
+  })
+})
+
+test('背景试算按实际底色来源分组，保留独立徽标，透明叠层和渐变不猜色',async()=>{
+  const rules='---\nname: Ticket\ncolors:\n  paper: "#FFFFFF"\n  fog: "#EEEEEE"\n  ink: "#686868"\n  dark: "#222222"\n---\n# Ticket'
+  await withBrowser(async b=>{
+    const p=await b.newPage()
+    try {
+      for (const overlay of ['#222','rgba(0,0,0,.25)','linear-gradient(black,white)']) {
+        await p.setContent('<style>button{background:#fcfcfc;font:16px/1.5 sans-serif}span{color:#747474}b{background:'+overlay+';color:#fff}</style><button id="receipt"><span id="caption">详情</span><b id="badge">3</b></button>')
+        const m=await measure(p), report=auditDesign(rules,m)
+        const index=report.rows.findIndex(r=>r.actual==='#FCFCFC')
+        const picks=[{index,value:'#EEEEEE'}]
+        const patch=designPatch(rules,m,[],report,picks)
+        assert.deepEqual(patch.changes.map(c=>c.property),['background-color'])
+        await p.addStyleTag({content:toCss(patch.changes,true)})
+        const next=await measure(p), trial=inkTrial(patch)
+        const caption=next.nodes.find(n=>n.selector==='#caption')!, badge=next.nodes.find(n=>n.selector==='#badge')!
+        assert.equal(caption.backdropOwner,'#receipt')
+        const result=previewFeedback(m,next,next,patch,trial)
+        assert.doesNotMatch(JSON.stringify(result),/receipt|caption|badge|详情/)
+        if (overlay==='#222') {
+          assert.equal(badge.backdropOwner,'#badge')
+          assert.deepEqual(trial.backgroundChanges(),[{index,value:'#FFFFFF'}])
+          assert.equal(result.onlyContrast,true)
+        } else {
+          assert.equal(badge.backdropOwner,'#receipt')
+          assert.equal(badge.backdrop,null)
+          assert.match(result.warnings.join(''),/无法判断/)
+          assert.equal(result.onlyContrast,false)
+          assert.deepEqual(trial.backgroundChanges(),[])
+        }
+      }
+    } finally {await p.close()}
+  })
+})
+
+test('背景试算不能让同组另一处原本合格的文字跌破门槛',async()=>{
+  const rules='---\nname: Ticket\ncolors:\n  middle: "#767676"\n  dark: "#707070"\n---\n# Ticket'
+  await withBrowser(async b=>{
+    const p=await b.newPage()
+    try {
+      await p.setContent('<style>p{background:#747474;color:black;font:16px/1.5 sans-serif}p+p{color:#f8f8f8}</style><p>订单</p><p>取件</p>')
+      const m=await measure(p), report=auditDesign(rules,m)
+      const index=report.rows.findIndex(r=>r.actual==='#747474')
+      assert.equal(report.rows[index].count,2)
+      const patch=designPatch(rules,m,[],report,[{index,value:'#707070'}])
+      const trial=inkTrial(patch)
+      await p.addStyleTag({content:toCss(patch.changes,true)})
+      const next=await measure(p)
+      const feedback=previewFeedback(m,next,next,patch,trial)
+      assert.match(feedback.warnings.join(''),/4\.24:1/)
+      assert.match(feedback.readings.join('')+feedback.warnings.join(''),/4\.5:1/)
+      assert.deepEqual(trial.backgroundChanges(),[])
+    } finally {await p.close()}
+  })
+})
+
+test('加选文字颜色遵守组件指定色，保护同组锁定项、旧报告和未勾选的补丁范围',async()=>{
+  const rules='---\nname: Queue\ncolors:\n  ink: "#737373"\n  alternative: "#767676"\ntypography:\n  body:\n    fontSize: 22px\ncomponents:\n  receipt:\n    textColor: "{colors.ink}"\n---\n# Queue'
+  await withBrowser(async b=>{
+    const p=await b.newPage()
+    try {
+      await p.setContent('<style>p{font:24.25px/38px sans-serif;margin:0;color:#888}p+p{font-size:22px}</style><p data-design-component="receipt">号码</p><p data-design-component="receipt">取件处</p><p>备注</p>')
+      const m=await measure(p), report=auditDesign(rules,m)
+      const picks=designPicks(report,[{index:report.rows.findIndex(x=>x.label==='字号'),value:'22px'}])
+      const patch=designPatch(rules,m,[],report,picks)
+      const index=report.rows.findIndex(x=>x.label==='receipt · 文字颜色')
+      assert.deepEqual(patch.changes.map(c=>c.property),['font-size'])
+      assert.equal(patch.summary.count,1)
+      assert.deepEqual(patch.relatedInks.map(x=>x.index),[index])
+      const [group]=patch.relatedInks
+      assert.equal(group.selectors.length,2)
+      assert.deepEqual(group.choices,['#737373'])
+      assert.deepEqual(designPatch(rules,m,[group.selectors[1]],report,picks).relatedInks,[])
+      await p.addStyleTag({content:toCss(patch.changes,true)})
+      const next=await measure(p), trial=inkTrial(patch)
+      previewFeedback(m,next,next,patch,trial)
+      assert.deepEqual(trial.result().alternatives,[])
+      assert.deepEqual(trial.result(true).alternatives,[{index,value:'#737373'}])
+      report.rows[index].count++
+      assert.deepEqual(designPatch(rules,m,[],report,picks).relatedInks,[])
+      report.rows[index].count--
+      delete report.rows[index].choices
+      assert.deepEqual(designPatch(rules,m,[],report,picks).relatedInks,[])
+    } finally {await p.close()}
+  })
+})
+
+test('加选文字颜色的对比度说明排除未修改组的既有低对比度位置',async()=>{
+  const rules='---\nname: Receipt\ncolors:\n  ink: "#727272"\n  muted: "#878787"\ntypography:\n  body:\n    fontSize: 22px\n---\n# Receipt'
+  await withBrowser(async b=>{
+    const p=await b.newPage()
+    try {
+      await p.setContent('<style>p{font:24.25px/38px sans-serif;color:#888;margin:0}p+p{color:#707070}p:last-child{font-size:22px;background:#bbb}</style><p>取号</p><p>订单</p><p>无需重复取号</p>')
+      const m=await measure(p), report=auditDesign(rules,m)
+      const font={index:report.rows.findIndex(x=>x.label==='字号'),value:'22px'}
+      const ink={index:report.rows.findIndex(x=>x.actual==='#888888'),value:'#727272'}
+      const patch=designPatch(rules,m,[],report,[font])
+      assert.equal(patch.relatedInks.length,2)
+      const trial=inkTrial(patch)
+      await p.addStyleTag({content:toCss(patch.changes,true)})
+      const next=await measure(p)
+      previewFeedback(m,next,next,patch,trial)
+      assert.deepEqual(trial.result(true).alternatives,[ink])
+      const fixed=designPatch(rules,m,[],report,[font,ink]), verified=inkTrial(fixed)
+      await p.addStyleTag({content:toCss(fixed.changes,true)})
+      const after=await measure(p)
+      assert.deepEqual(previewFeedback(m,after,after,fixed,verified).warnings,[])
+      assert.deepEqual(trial.evidence(verified.minima),[{index:ink.index,minimum:4.5,before:'3.54:1',after:'4.81:1'}])
+    } finally {await p.close()}
+  })
+})
+
+test('试色考虑同时缩小的字号，无法复核所有目标时不提供替代色',async()=>{
+  const rules='---\nname: Ink\ncolors:\n  ink: "#666666"\n  muted: "#797979"\ntypography:\n  body:\n    fontSize: 16px\n---\n# Ink'
+  await withBrowser(async b=>{
+    const p=await b.newPage()
+    try {
+      await p.setContent('<style>p{color:#787878;font-size:24px}</style><p>取件时间</p><p>请出示凭证</p>')
+      const before=await measure(p), report=auditDesign(rules,before)
+      const index=report.rows.findIndex(x=>x.label==='文字颜色')
+      assert.equal(report.rows[index].recommendation?.value,'#797979')
+      const picks=[{index,value:'#797979'},{index:report.rows.findIndex(x=>x.label==='字号'),value:'16px'}]
+      const patch=designPatch(rules,before,[],report,picks)
+      await p.addStyleTag({content:toCss(patch.changes,true)})
+      const main=await measure(p)
+      const result=previewFeedback(before,main,main,patch)
+      // 缩小第一段会带动第二段上移。单看缩小后的静态画面，才只剩对比度风险。
+      assert.match(result.warnings.join(''),/布局出现其他变化/)
+      assert.equal(result.onlyContrast,false)
+      assert.equal(previewFeedback(main,main,main,patch).onlyContrast,true)
+      assert.match(result.warnings.join(''),/低于 4\.5/)
+      assert.deepEqual(result.alternatives,[{index,value:'#666666'}])
+      const last=p.locator('p').last()
+      await last.evaluate(el=>(el as HTMLElement).style.setProperty('color','#999','important'))
+      const mismatch=previewFeedback(main,await measure(p),main,patch)
+      assert.equal(mismatch.onlyContrast,false)
+      assert.match(mismatch.warnings.join(''),/未达到修正值/)
+      assert.deepEqual(mismatch.alternatives,[])
+      await last.evaluate(el=>(el as HTMLElement).style.removeProperty('color'))
+      await p.addStyleTag({content:'p:last-child{background:linear-gradient(red,blue)}'})
+      const unsure=previewFeedback(main,await measure(p),main,patch)
+      assert.equal(unsure.onlyContrast,false)
+      assert.match(unsure.warnings.join(''),/无法判断/)
+      assert.deepEqual(unsure.alternatives,[])
+      await p.addStyleTag({content:'p:last-child{display:none}'})
+      const partial=previewFeedback(main,await measure(p),main,patch)
+      assert.equal(partial.onlyContrast,false)
+      assert.match(partial.warnings.join(''),/不可见/)
+      assert.deepEqual(partial.alternatives,[])
+    } finally {await p.close()}
+  })
+})
+
+test('窄屏预览标出新增裁切，不泄露文字，也不把原有裁切计为新增',async()=>{
+  const rules='---\nname: Width\ntypography:\n  title:\n    fontSize: 24px\n---\n# Width'
+  await withBrowser(async b=>{
+    const p=await b.newPage({viewport:{width:820,height:640}})
+    try {
+      await p.setContent('<style>p{font:16px/30px monospace;overflow:hidden;white-space:nowrap}@media(max-width:400px){p{width:120px}}</style><p>1234567890</p>')
+      const before=await measure(p), report=auditDesign(rules,before)
+      const patch=designPatch(rules,before,[],report,[{index:report.rows.findIndex(x=>x.label==='字号'),value:'24px'}])
+      const css=toCss(patch.changes,true)
+      const style=await p.addStyleTag({content:css})
+      const main=await measure(p)
+      assert.deepEqual(previewFeedback(before,main,main,patch).warnings,[])
+      await style.evaluate(el=>(el as Element).remove())
+      await p.setViewportSize({width:320,height:740})
+      const phone=await measure(p)
+      await p.addStyleTag({content:css})
+      const next=await measure(p)
+      const warnings=previewFeedback(phone,next,main,patch).warnings
+      assert.match(warnings.join(''),/裁切增加/)
+      assert.doesNotMatch(warnings.join(''),/1234567890/)
+      assert.deepEqual(previewFeedback(next,next,main,patch).warnings,[])
+    } finally {await p.close()}
+  })
+})
+
+test('试算轮流尝试不同属性，每组第一个合适值即停止，最多试六档',async()=>{
+  const groups=[0,1,2].map(index=>[8,9,10,11,12].map(px=>({index,value:px+'px'})))
+  const visited:string[]=[]
+  const result=await tryDimensions(groups,async([{index,value}],step,limit)=>{
+    visited.push(index+'-'+value)
+    assert.equal(step,visited.length)
+    assert.equal(limit,6)
+    return index===1 || value==='10px'
+  })
+  assert.deepEqual(visited,['0-8px','1-8px','2-8px','0-9px','2-9px','0-10px'])
+  assert.deepEqual(result,{tried:6,choices:[{index:1,value:'8px'},{index:0,value:'10px'}]})
+  await assert.rejects(tryDimensions(groups,async()=>{throw new Error('已停止')}),/已停止/)
+})
+
+test('两项联动先试同一控件上的选项，按距离换档，首个通过的组合即停',async()=>{
+  const groups=[[12],[16,14],[8,4]].map((values,index)=>values.map(n=>({index,value:n+'px'})))
+  const targets=new Map([[0,new Set(['#other'])],[1,new Set(['#buy > span'])],[2,new Set(['#buy'])]])
+  const tested:string[]=[]
+  const match=await tryDimensions(groups,async(picks)=>{
+    if (picks.length===1) return false
+    tested.push(picks.map(p=>p.index+'='+p.value).join(','))
+    return picks[0].index===1 && picks[1].value==='4px'
+  },targets)
+  assert.deepEqual(tested,['1=16px,2=8px','0=12px,1=16px','0=12px,2=8px','1=16px,2=4px'])
+  assert.deepEqual(match,{choices:[],tried:5,pairsTried:4,pair:[groups[1][0],groups[2][1]]})
+})
+
+test('两项联动分别限制单项和组合次数，不重复或组合同一项，失败及中断不产生建议',async()=>{
+  const groups=[0,1,2].map(index=>Array.from({length:40},(_,i)=>({index,value:i+'px'})))
+  const seen=new Set()
+  const result=await tryDimensions(groups,async(picks,step,limit)=>{
+    assert.equal(limit,6)
+    assert.ok(step>=1 && step<=limit)
+    assert.equal(new Set(picks.map(p=>p.index)).size,picks.length)
+    seen.add(JSON.stringify(picks))
+    return false
+  })
+  assert.equal(seen.size,12)
+  assert.deepEqual(result,{tried:6,pairsTried:6,choices:[]})
+  await assert.rejects(tryDimensions(groups,async picks=>{
+    if (picks.length===2) throw new Error('已停止')
+    return false
+  }),/已停止/)
 })

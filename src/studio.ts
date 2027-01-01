@@ -1,4 +1,6 @@
 // 优化现成项目的网页界面：填要求、回答问题、看设计稿、通过、改到项目里，都在一页完成。
+import { variantBasis, variantPlan } from './variants.ts'
+import { projectStyles } from './consistency.ts'
 import { optionExamples } from './select-options.ts'
 import { positions } from './positions.ts'
 import { execFile, spawn } from 'node:child_process'
@@ -12,7 +14,7 @@ import { probeMessage } from './doctor.ts'
 import type { Login } from './browser.ts'
 import type { Running } from './devserver.ts'
 import { answer, approve, connect, describe, designFile, designIssues, designText, discover, draft, foundFile, interview, loadProject, loginFile, look, pageRuns, pointTo, projectDir, projectSizes, evidenceDir, saveProject, shotFile, stale, type PageState, type Project } from './project.ts'
-import { image, inspectionPage, json, serve } from './serve.ts'
+import { image, inspectionPage, json, JsonStream, serve } from './serve.ts'
 import { exportRun } from './export.ts'
 import { saveReport } from './report.ts'
 import { toCss } from './patch.ts'
@@ -20,7 +22,7 @@ import type { Finding } from './check.ts'
 import { plannedReadings, readingLabel, recheckPlan, recheckResult, revisionChoices, revisionNotes, type PendingChecks, type Recheck } from './recheck.ts'
 import { loadReading, readingDir, readingEvidence, readingHistory, readingImage, readingKey, type ReadingReport } from './reading.ts'
 import { combinationPlan, selectedReadings, sourceKey } from './combination.ts'
-import { fit, fitFix, planFit, reading, readingBatch, repairDesign, merge as mergeStyles } from './pipeline.ts'
+import { fillVariantChecks, fit, fitFix, restoreStyles, planFit, reading, readingBatch, previewAll, previewDesign, repairDesign, merge as mergeStyles } from './pipeline.ts'
 import { loadCase, runDir, storedPath, saveRun, sha256, type Run } from './store.ts'
 
 const index = (i: unknown, length: number) => {
@@ -128,17 +130,23 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       done = { id: Date.now(), title, ...result }; busy = null; awake?.kill()
     })
   }
+  // 重开本地项目时，预览与后续操作可能同时需要启动开发服务器。
+  let opening: Promise<Running> | undefined
+  const openSite = () => opening ??= connect(p).then(async running => {
+    if (closing) { await running.stop(); throw new Error('已停止') }
+    return running
+  }).finally(()=>{ opening = undefined })
   const prepare = async () => {
     if (site && !await fetch(site.url, { signal: AbortSignal.timeout(1000), redirect: 'manual' }).then((r) => { void r.body?.cancel(); return true }, () => false)) {
       await site.stop(); site = null
     }
-    if (!site) { say(p.url ? '正在连接项目' : '正在启动项目'); site = await connect(p) }
+    if (!site) { say(p.url ? '正在连接项目' : '正在启动项目'); site = await openSite() }
     pointTo(p, site.url)
     say('正在查看页面现在的样子')
     await look(p)
   }
   const find = async () => {
-    if (!site) { say(p.url ? '正在连接项目' : '正在启动项目'); site = await connect(p) }
+    if (!site) { say(p.url ? '正在连接项目' : '正在启动项目'); site = await openSite() }
     await discover(p, site.url, say)
   }
   const ask = async (last = false) => {
@@ -178,9 +186,9 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       if (halted || closing) throw new Error('已停止')
       if (progress) progress()
       else busy = `正在检查其他尺寸，已完成 ${done}/${total}`
-    })
-    return results.map(({ size, findings, dir }) => ({
-      size, findings: findings.map(f => ({ ...f, message: message(f.message, p.agent) })),
+    }, undefined, () => designText(p))
+    return results.map(({ size, screen, findings, dir, designAudit }) => ({
+      size, ...(screen>1?{screen}:{}), designAudit, findings: findings.map(f => ({ ...f, message: message(f.message, p.agent) })),
       shot: !findings.some(f => f.rule === 'unstable_page') && existsSync(join(dir, 'after.png')),
     }))
   }
@@ -299,9 +307,10 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       design: spec === undefined ? null : { text: spec, sha: sha256(spec), issues: designIssues(p) },
       pages: p.pages.map((x) => {
         const all = pageRuns(x), runs = visibleRuns(all, x.approved)
+        const basis=variantBasis()
         return {
           path: x.path, hints: x.hints.map((h) => message(h, p.agent)), ready: Boolean(x.ready), approved: x.approved ?? null,
-          runs: runs.map((r, i) => ({ id: r.id, concept: r.concept, designSha: r.designSha, designAudit: r.designAudit, designRepair: r.designRepair, recent: recent(r), name: runName(i),
+          runs: runs.map((r, i) => ({ id: r.id, basis:basis(r), screen:r.screen ?? 1, concept: r.concept, designSha: r.designSha, designAudit: r.designAudit, designRepair: r.designRepair, recent: recent(r), name: runName(i),
             sources: r.combination?.map(source => {
               const pos = runs.findIndex(y => y.id === source.run)
               return { name: pos < 0 ? '早期方案' : runName(pos), count: source.indexes.length }
@@ -351,8 +360,61 @@ export async function studio(id: string, port: number, home?: string): Promise<S
       if (failed) return failed.retry()
       work('正在重试', async () => { if (!p.pages.length || !p.want) return find(); if (!site || p.pages.some((x) => !x.ready)) await prepare(); if (!p.settled && !p.questions.length) await ask(); else if (p.settled) await first() })
     },
+    async fillVariants(b) {
+      if (busy) throw new Error('正在处理，请稍等')
+      const page=index(b.page,p.pages.length), x=at(page)
+      const plan=async(resume:boolean)=>{
+        const data=await view()
+        return variantPlan(data.pages[page].runs,data.design?.sha,b,resume)
+      }
+      let pending:Awaited<ReturnType<typeof plan>>|undefined=await plan(false)
+      work('正在补齐检查',async()=>{
+        const gaps=pending ?? await plan(true)
+        pending=undefined
+        if (!site) { site=await openSite(); pointTo(p,site.url) }
+        await fillVariantChecks(x.case,gaps,readProgress,{design:()=>designText(p),checkedSize})
+      },false)
+    },
+    consistency(b) {
+      if (b.page===undefined && b.run===undefined) return projectStyles(p)
+      const x=at(b.page)
+      const run=visibleRuns(pageRuns(x),x.approved).find(r=>r.case===x.case && r.id===b.run)
+      if (!run) throw new Error('请选择可查看的方案')
+      return projectStyles(p,{page:index(b.page,p.pages.length),run})
+    },
+    restoreStyles(b) {
+      const x=at(b.page)
+      const run=visibleRuns(pageRuns(x),x.approved).find(r=>r.case===x.case && r.id===b.run)
+      if (!run || existsSync(storedPath(join(dir(run),'shared-styles.json')))) throw new Error('请先重新检查跨页样式')
+      work('正在补测 '+x.path+' 的样式',async()=>{
+        if (!site) { site=await openSite(); pointTo(p,site.url) }
+        await restoreStyles(run,()=>closing || halted)
+      },false)
+    },
     combination(b) {
       return combination(at(b.page), b.picks).preview
+    },
+    async previewAll(b) {
+      if (busy) throw new Error('正在处理，请稍等')
+      const source=()=>{
+        const parent=getRun(at(b.page),b.run)
+        const sizes=(parent.fit ?? []).map(x=>({key:x.size,screen:x.screen,shots:!!x.shot && !!checkedSize(x.size)}))
+        return {parent,spec:designText(p),sizes}
+      }
+      const run=previewAll(source,b.picks,b.sizes,()=>closing || !!busy,m=>message(m,p.agent))
+      if (!site && !p.url) {site=await openSite();pointTo(p,site.url)}
+      return new JsonStream(run)
+    },
+    async previewDesign(b) {
+      if (busy) throw new Error('正在处理，请稍等')
+      const r = getRun(at(b.page), b.run)
+      if (b.size!==undefined && (typeof b.size!=='string' || (!b.size.startsWith('reading/') && (!checkedSize(b.size) || !r.fit?.some(x=>x.size===b.size && x.shot)))))
+        throw new Error('请选择已检查的尺寸')
+      if (!site && !p.url) {
+        site = await openSite()
+        pointTo(p,site.url)
+      }
+      return previewDesign(r,designText(p),b.picks,()=>closing || !!busy,b.size,b.mode)
     },
     repairDesign(b) {
       const r = getRun(at(b.page), b.run)
@@ -452,7 +514,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
         const failures = [...revisionChoices(r, report)].filter(([, f]) => f.level === 'fail').map(([key]) => key)
         const plan = revision(r, failures.slice(0, 12))
         const checked = savedSizes(plan.sizes)
-        const fixed = await fitFix(r.case, r.id, checked)
+        const fixed = await fitFix(r.case, r.id, checked, undefined, () => designText(p))
         if (fixed.status === 'failed') throw new Error(fixed.error?.message ?? '没有修好，请重试')
         if (fixed.status === 'candidate') await recheck(fixed, plan, {sizesAlreadyChecked:true})
         return { fixed: fixed.id }
@@ -489,6 +551,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     reopen(b) { if (busy) throw new Error('请稍等'); delete at(b.page).approved; failed = undefined; error = null; saveProject(p) },
     // 自动启动不对时，由用户给出命令或已经在运行的地址。
     setup(b) {
+      if (opening) throw new Error('正在启动项目，请稍等')
       const url = String(b.url ?? '').trim(), command = String(b.command ?? '').trim()
       if (url && (!/^https?:\/\//i.test(url) && url.includes('://') || /[\x00-\x1f\\]/.test(url))) throw new Error('请填写以 http 或 https 开头的地址')
       if (!p.root && !url) throw new Error('这个项目只有网址，不能留空')
@@ -508,7 +571,7 @@ export async function studio(id: string, port: number, home?: string): Promise<S
     login() {
       if (login) return
       work('正在打开登录窗口', async () => {
-        if (!site) site = await connect(p)
+        if (!site) site = await openSite()
         if (halted) return
         login = await openLogin(p, site.url + (p.pages[0]?.path ?? '/'))
       }, false)

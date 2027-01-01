@@ -176,7 +176,8 @@ test('换尺寸核对：窄屏合格的改动在宽屏挤坏时能发现，且�
   writeFileSync(join(dir, 'source.html'), '<!doctype html><title>t</title><style>*{margin:0}body{font:16px/24px sans-serif}@media(min-width:700px){h1{width:4em;height:24px;font-size:16px;overflow:hidden;white-space:nowrap}}h1{font-size:16px}</style><h1>四个汉字</h1><h2>副标题</h2><p>正文</p>')
   saveCase({ id, title: id, source: { kind: 'html', path: 'source.html' }, viewport: { width: 390, height: 400, scale: 1 }, locked: [], platform: 'web' }, dir)
   plan({ h1: { 'letter-spacing': '1px' }, h2: { 'font-weight': '500' } })
-  const run = await tune(id, { direction: 'type', agent: 'claude' })
+  const design = '---\nname: Shop\ntypography:\n  body:\n    fontSize: 16px\n---\n# Private note'
+  const run = await tune(id, { direction: 'type', agent: 'claude', design })
   assert.equal(run.status, 'candidate', JSON.stringify([run.error, run.findings]))
   const [narrow, wide] = await fit(id, run.id, [{ width: 360, height: 400 }, { width: 1000, height: 400 }])
   assert.ok(!narrow!.findings.some((f) => f.level === 'fail'), JSON.stringify(narrow))
@@ -186,6 +187,37 @@ test('换尺寸核对：窄屏合格的改动在宽屏挤坏时能发现，且�
   assert.equal(fixed.status, 'candidate', JSON.stringify([fixed.error, fixed.findings]))
   assert.deepEqual(fixed.changes.map((x) => x.property), ['font-weight'])
   assert.equal(fixed.parent, run.id)
+  assert.ok(narrow.designAudit!.review > 0)
+  assert.equal(fixed.designSha,run.designSha)
+  assert.equal(fixed.fit!.length,2)
+  assert.ok(fixed.fit!.every(x=>x.designAudit!.review > 0))
+  const cli = (...args:string[]) => spawnSync(process.execPath, ['src/cli.ts','fit',id,fixed.id,'--size','360x400',...args], {encoding:'utf8'})
+  const result = cli('--json')
+  assert.equal(result.status,0,result.stderr)
+  assert.deepEqual(JSON.parse(result.stdout).results[0].designAudit,fixed.fit![0].designAudit)
+  assert.doesNotMatch(result.stdout,/Private note/)
+  assert.match(cli().stdout,/设计规范验收（360x400）.*待核对 1/)
+})
+
+test('补齐检查遇到遗留截图会停下，不会覆盖缺少报告的阅读或布局文件',async()=>{
+  const {newRun,runDir,saveRun}=await import('../src/store.ts')
+  const {fillVariantChecks}=await import('../src/pipeline.ts')
+  const id='orphan-checks'
+  saveCase({id,title:id,source:{kind:'brief',path:'brief.md'},viewport:{width:390,height:844,scale:1},locked:[],platform:'web'})
+  const run=newRun(id,'design'), dir=runDir(id,run.id)
+  run.status='candidate'
+  saveRun(run)
+  writeFileSync(join(dir,'candidate.html'),'<!doctype html><title>订单</title><main>等待取货</main>')
+  for (const kind of ['fit','reading'] as const) {
+    const folder=kind==='fit'?join(dir,'fit','320x740'):join(dir,'reading')
+    const shot=join(folder,kind==='fit'?'after.png':'normal.png')
+    mkdirSync(folder,{recursive:true})
+    writeFileSync(shot,'原来的截图')
+    const gap={kind,run:run.id,source:'peer',key:kind,label:kind,width:320,height:740,screen:1,dark:false}
+    await assert.rejects(fillVariantChecks(id,[gap],()=>{}),kind==='fit'?/此尺寸已有文件/:/已有阅读截图缺少检查记录/)
+    assert.deepEqual(readdirSync(folder),[kind==='fit'?'after.png':'normal.png'])
+    assert.equal(readFileSync(shot,'utf8'),'原来的截图')
+  }
 })
 
 test('肉眼看不出的改动给出提示，明显的不提示', async () => {
