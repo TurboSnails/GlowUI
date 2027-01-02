@@ -49,16 +49,16 @@ function compareSize(title, width, src, labels={expected:'设计稿',actual:'实
     if (viewer.isConnected) viewer.replaceChildren(el('p',{role:'alert'},'截图已更新或无法读取，请关闭后刷新记录。'))
   }
   const images=Object.entries(labels).map(([kind,alt])=>el('img',{src:src(kind),alt,onerror:missing}))
-  let overview=issue?.buttons && issue.boxes?.length===2 && trialCrop(issue.boxes,width,issue.height,true)
+  let overview=issue?.buttons && issue.boxes?.length===2 && trialCrop(issue.boxes,width,issue.height,true,192)
   let spots=issue?.differences && changeSpots(issue.differences.boxes,width,issue.height,issue.spacings)
   if (issue?.shift) {
     const boxes=issue.shift.points.map(p=>p.box)
-    const together=overview && trialCrop([...issue.boxes,...boxes],width,issue.height,true)
+    const together=overview && trialCrop([...issue.boxes,...boxes],width,issue.height,true,192)
     if (together && together.w<=overview.w*1.5 && together.h<=overview.h*1.5) overview=together
     const focus=trialCrop(boxes,width,issue.height,true)
     if (focus) {
       spots ??=[]
-      spots.unshift({position:issue.shift.neighbor?'位移增加的组外元素':'位移超限的元素',crop:{...focus,shift:true},count:0})
+      spots.unshift({position:issue.shift.preserved?'复核的组外元素':issue.shift.neighbor?'位移增加的组外元素':'位移超限的元素',crop:{...focus,shift:true},count:0})
     }
   }
   if (overview && spots) spots.unshift({position:'整组按钮',crop:overview,count:0})
@@ -98,9 +98,9 @@ function buttonMarkers(marks,frames,controls) {
   toggle.onchange=()=>layers.forEach(layer=>layer.hidden=!toggle.checked)
   return label
 }
-function shiftMarkers({points,limit,neighbor},frames,controls) {
+function shiftMarkers({points,limit,neighbor,preserved},frames,controls) {
   const toggle=el('input',{type:'checkbox',checked:true})
-  const label=el('label',{className:'proof-toggle'},toggle,neighbor?'标出位移增加的组外元素':'标出位移超限的元素')
+  const label=el('label',{className:'proof-toggle'},toggle,preserved?'标出复核的组外元素':neighbor?'标出位移增加的组外元素':'标出位移超限的元素')
   controls.append(label)
   const distance=(n,positive,negative)=>{
     const px=Math.abs(n),nearest=Math.round(px*100)/100
@@ -216,10 +216,10 @@ function changeSpots(boxes,width,height,spacings=[]) {
   return spots.sort((a,b)=>Number(!!b.crop.spacing)-Number(!!a.crop.spacing))
 }
 // 按问题或变化位置取景，靠边时平移窗口。用 CSS 像素留白，避免长截图把小控件缩得太小。
-function trialCrop(boxes,width,height,group=false) {
+function trialCrop(boxes,width,height,group=false,minWidth=96) {
   const left=Math.min(...boxes.map(b=>b.x))*width/100,top=Math.min(...boxes.map(b=>b.y))*height/100
   const right=Math.max(...boxes.map(b=>b.x+b.w))*width/100,bottom=Math.max(...boxes.map(b=>b.y+b.h))*height/100
-  const w=Math.min(width,Math.max(96,right-left+48,bottom-top+32))
+  const w=Math.min(width,Math.max(minWidth,right-left+48,bottom-top+32))
   const h=Math.min(height,Math.max(56,bottom-top+32,w/2))
   if (group?w===width && h===height:w>=width*.9 || h>w*1.5) return
   const x=Math.max(0,Math.min(width-w,(left+right-w)/2))

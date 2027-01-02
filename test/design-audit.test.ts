@@ -1602,3 +1602,78 @@ test('密集的间距档位先试占用更小的组合，保留最大档，锁�
     } finally {await page.close()}
   })
 })
+
+test('局部方案按拥挤关系交替选取，保留成对调整，遇到换位、锁定或旧记录时校验范围',()=>{
+  const slots=[0,1,2,3,4,5]
+  const locations=slots.map(i=>({path:'nav > button:nth-of-type('+(i+1)+')'}))
+  const report:DesignAudit={match:2,review:0,unknown:0,rows:[
+    {status:'match',label:'排列间距（列）',actual:'8px',expected:'8px',count:1,locations:[{path:'nav'}],gapAxis:'column-gap'},
+    {status:'match',label:'按钮内边距（左右）',actual:'0px',expected:'1px、2px',count:6,locations,buttonFor:0,choices:['1px','2px']}
+  ]}
+  const pair=(i:number,j:number,shortfall?:number)=>({
+    rule:'pointer-crowded',level:'warn' as const,message:'误触',locations:[locations[i],locations[j]],
+    gapRisk:{path:'nav',axis:'column-gap',minimum:8+(shortfall ?? 2),shortfall}
+  })
+  // 按钮实际顺序 1、3、2、4。每一对只需其中一端增加 2px。
+  const edges=[pair(0,2,2),pair(2,1,2),pair(1,3,2)]
+  const choose=(findings:typeof edges)=>withGapAlerts(report,[{findings}],[])!
+  const current=choose(edges),row=current.rows[1]
+  assert.deepEqual(row.buttonAlternative,{value:'2px',slots:[1,2]})
+  assert.deepEqual(row.buttonAlternates,[[2,3],[0,1]].map(slots=>({value:'2px',slots})))
+  assert.deepEqual(choose([...edges,...edges].reverse()).rows[1].buttonAlternates,row.buttonAlternates)
+  const pick={index:1,buttonScope:'0,1,2,3',value:'2px',buttonSubset:'2,3'}
+  assert.deepEqual(designPicks(current,[pick]),[pick])
+  for (const bad of [{...pick,buttonSubset:'1,3'},{...pick,value:'1px'},{...pick,buttonLocked:'2'}])
+    assert.throws(()=>designPicks(current,[bad]),/按钮.*变化/)
+  for (const extra of [pair(0,1,2),pair(0,2),pair(0,2,3)]) {
+    const next=choose([...edges,extra])
+    assert.equal(next.rows[1].buttonAlternates,undefined)
+    assert.throws(()=>designPicks(next,[pick]),/按钮.*变化/)
+  }
+  // 独立的一对两端都要保留。单端翻倍后总增量高于整组时，不能再试。
+  const more=[pair(0,2,1),pair(2,1,1),pair(1,3,1),pair(4,5,1)]
+  assert.deepEqual(choose(more).rows[1].buttonAlternates?.map(x=>x.slots),[[2,3,4,5],[0,1,4,5]])
+  assert.equal(choose([...edges,pair(4,5,2)]).rows[1].buttonAlternates,undefined)
+
+  // 五个编号不连续的按钮，共 10 种配对。穷举跨画面可能合并出的拥挤关系。
+  const ids=[0,1,2,4,5]
+  const links=ids.flatMap((a,i)=>ids.slice(i+1).map(b=>[a,b]))
+  for (let mask=0;mask<1<<links.length;mask++) {
+    const grouped=links.filter((_,i)=>mask & (1<<i))
+    const current=choose(grouped.map(([i,j])=>pair(i,j,1)))
+    const row=current.rows[1],plans=row.buttonAlternates ?? []
+    assert.ok(plans.length<=2)
+    const seen=new Set([row.buttonAlternative?.slots.join(',')])
+    for (const {slots,value} of plans) {
+      const buttonScope=row.buttonSlots!.join(','),buttonSubset=slots.join(',')
+      assert.ok(!seen.has(buttonSubset))
+      seen.add(buttonSubset)
+      assert.ok(slots.length<row.count && slots.length*parseFloat(value)<=row.count*parseFloat(row.gapProbe!))
+      assert.ok(grouped.every(([a,b])=>slots.includes(a) || slots.includes(b)))
+      const selection=[{index:1,value,buttonScope,buttonSubset}]
+      assert.deepEqual(designPicks(current,selection),selection)
+    }
+  }
+})
+
+test('两个规范字号与实测值等距时提供试算入口，保留手选和角色限制，不把其他属性当成字号',async()=>{
+  await withBrowser(async browser=>{
+    const page=await browser.newPage()
+    try {
+      await page.setContent('<style>html{font-size:16px}p{font-size:20px;padding:12px}</style><p>取书码</p><p data-design-typography="title">来店时间</p>')
+      const m=await measure(page)
+      const rows=auditDesign(spec,m).rows
+      const size=rows.find(r=>r.label==='字号')!
+      assert.equal(size.recommendation,undefined)
+      assert.deepEqual(size.fontProbe,['24px','16px'])
+      assert.deepEqual(size.choices,['16px','24px'])
+      assert.ok(rows.filter(r=>r!==size).every(r=>!r.fontProbe))
+      const probe=(value:string)=>auditDesign(spec.replace('24px',value),m).rows.find(r=>r.label==='字号')!
+      assert.equal(probe('23px').fontProbe,undefined)
+      assert.equal(probe('23px').recommendation?.value,'23px')
+      assert.equal(probe('20px').fontProbe,undefined)
+      const outside=auditDesign(spec.replace('1rem','1px').replace('24px','39px'),m)
+      assert.ok(outside.rows.every(r=>!r.fontProbe))
+    } finally {await page.close()}
+  })
+})

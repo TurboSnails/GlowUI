@@ -7,7 +7,7 @@ import { buttonFallback, deferralPlans, designPatch, designPicks, gapMinimums, i
 import type { VariantGap } from './variants.ts'
 import { saveStyles } from './consistency.ts'
 import { provenSelectors, saveThemeProof, themeName, type ThemeProof } from './theme-proof.ts'
-import { changeBoxes, trackNeighbors, trackShift, type ShiftProof } from './positions.ts'
+import { changeBoxes, trackNeighbors, trackShift, type NeighborReading, type ShiftProof } from './positions.ts'
 import { compareKeyboard, walkKeyboard } from './keyboard.ts'
 import { motionFindings, type MotionSample } from './motion.ts'
 import { auditFindings, auditPage, distinctAudit, type AuditItem } from './audit.ts'
@@ -1136,12 +1136,25 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const tracked=new Map<string,Partial<Record<TrialMode,Tracking>>>()
       type ViewSample=GapSample & {size:string;mode:TrialMode}
       const samples=new Map<number,ViewSample[]>()
+      // 只在用户主动试算等距字号时对照两档。其他手选项在两份方案中保持一致。
+      const fontStart=batch.blank.size===1 && picks.find(p=>batch.blank.has(p.index) &&
+        parent.designAudit!.rows[p.index].fontProbe?.[0]===p.value)
+      const fontPick=fontStart && selected.patch.numbers.flat().find(p=>p.index===fontStart.index &&
+        p.value===parent.designAudit!.rows[p.index].fontProbe?.[1])
+      let fontRisk:{size:string;mode:TrialMode}|undefined
+      let fontComparison:{pick:DesignPick;risk?:typeof fontRisk}|undefined
       // 仅为单组留空试算保留局部备选。逐画面比较，同一尺寸的不同阅读模式不能彼此抵消。
       const probe=picks.length===1 && batch.blank.has(picks[0].index) && picks[0].buttonScope && !picks[0].buttonSubset &&
         picks[0].value===parent.designAudit!.rows[picks[0].index].gapProbe
       const smaller=probe?selected.patch.numbers.flat().find(p=>p.buttonSubset && p.index===picks[0].index):undefined
-      const groupShifts=new Map<string,{full:number;partial?:number;compare?:ReturnType<typeof trackNeighbors>;proof?:ShiftProof}>()
-      let neighbor:{size:string;mode:TrialMode;full:number;partial:number}|undefined
+      type Focus={size:string;mode:TrialMode;full:number;partial:number}
+      type GroupView={shift:number;proof?:ShiftProof;recheck?:(m:Measurement)=>NeighborReading|undefined}
+      const groupShifts=new Map<string,{full:number;compare:ReturnType<typeof trackNeighbors>}>()
+      const candidate=new Map<string,GroupView>()
+      let kept:Map<string,GroupView>|undefined
+      let neighbor:Focus|undefined,preserved:(Focus & {previous:number})|undefined
+      let fewerButtons:{pick:DesignPick;fullShift:number;partialShift:number;alternating?:boolean;
+        neighbor?:Focus;preserved?:typeof preserved}|undefined
       let fullShift=0,partialShift=0
       const compareGroup=(key:string,view:View,full:boolean)=>{
         for (const mode of ['normal',...readingModes] as const) {
@@ -1153,18 +1166,25 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           if (full) {
             groupShifts.set(id,{full:shift,compare:trackNeighbors(frame.from.m,frame.next.m,selected.patch.buttonTargets)})
             fullShift=Math.max(fullShift,shift)
+            continue
+          }
+          const original=groupShifts.get(id),prior=kept?.get(id)
+          if (!original || shift>(prior?.shift ?? original.full)) return false
+          partialShift=Math.max(partialShift,shift)
+          // 已有通过的局部方案时，换位置必须消除原来的额外位移，且不能把问题转移到别的画面。
+          if (prior?.recheck) {
+            const stable=prior.recheck(frame.next.m)
+            if (!stable) return false
+            const focus=fewerButtons?.neighbor
+            if (focus?.size===key && focus.mode===mode)
+              preserved={size:key,mode,full:stable.full,previous:focus.partial,partial:stable.partial}
+            candidate.set(id,{shift,proof:stable.proof})
           } else {
-            const original=groupShifts.get(id)
-            if (!original || shift>original.full) return false
-            original.partial=shift
-            partialShift=Math.max(partialShift,shift)
             const other=original.compare?.(frame.next.m)
-            delete original.compare
-            if (other) {
-              original.proof=other.proof
-              if (!neighbor || other.partial-other.full>neighbor.partial-neighbor.full)
-                neighbor={size:key,mode,full:other.full,partial:other.partial}
-            }
+            if (kept && other) return false
+            candidate.set(id,{shift,proof:other?.proof,recheck:other?.recheck})
+            if (other && (!neighbor || other.partial-other.full>neighbor.partial-neighbor.full))
+              neighbor={size:key,mode,full:other.full,partial:other.partial}
           }
         }
         return true
@@ -1248,6 +1268,10 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           }
         }
         scores.set(size,{review:current.review,unknown:current.unknown})
+        if (fontPick && warnings.length && !fontRisk) {
+          const mode=feedback.riskModes[0]
+          fontRisk={size,mode:mode==='large'||mode==='spacing'?mode:'normal'}
+        }
         hasWarnings ||= warnings.length>0
         if (canCompare) canCompare=!hasWarnings && compareGroup(size,view,true)
         layoutRisk ||= layout || risks.some(r=>r.mode!=='normal')
@@ -1317,20 +1341,23 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       let contrastBlocked=false
       let buttonComparison:{changes:DesignPick[];shifts?:{trial:number;full:number;partial:number}[]}|undefined
       const rejected:{changes:DesignPick[];size:string;mode:TrialMode;reason:string;trial?:number}[]=[]
-      const testValues=async(replacements:DesignPick[],purpose:'verify'|'dimension'|'fewer',scope?:ScopeTrial,onFailure?:(frame:FrameView)=>void)=>{
+      const testValues=async(replacements:DesignPick[],purpose:'verify'|'dimension'|'fewer'|'font',scope?:ScopeTrial,onFailure?:(frame:FrameView)=>void)=>{
         try {
           const values=picks.filter(p=>p.index!==scope?.index).map(p=>replacements.find(r=>r.index===p.index) ?? p)
           // 额外颜色或内边距只用于临时复核。用户选择和另存请求均保持原样。
           values.push(...replacements.filter(r=>!chosen.has(r.index)))
           const attempt=await apply(designPicks(parent.designAudit,values))
           const colors=inkTrial(attempt.patch)
-          // 同一轮可能有多个独立的替代值。只为首个通过全部画面的缩小范围建议保留对照。
+          // 同一轮可能有多个独立的替代值。局部按钮方案可以在复查通过后整套替换。
           const allowColor=purpose==='dimension'
-          const buttons=!scope && (allowColor || purpose==='fewer') && !buttonComparison && replacements.some(p=>p.buttonSubset)
+          const font=fontPick && (allowColor || purpose==='font') && replacements.length===1 &&
+            replacements[0].index===fontPick.index && replacements[0].value===fontPick.value
+          const buttons=!scope && (purpose==='fewer' || allowColor && !buttonComparison) && replacements.some(p=>p.buttonSubset)
           const markSwap=scope?.swap && replacements.some(p=>p.buttonSubset && p.buttonScope)
           const option=scope?batch.capture?.beginOption(scope.index===undefined || scope.swap?'padding':'deferred',
             markSwap?[scope.swap!.buttonIndex]:[]):
-            buttons?batch.capture?.beginOption('buttons',replacements.map(p=>p.index)):undefined
+            font?batch.capture?.beginOption('font'):
+            buttons?batch.capture?.beginOption('buttons',replacements.map(p=>p.index),purpose==='fewer' && !!kept):undefined
           let needsColor=false
           let reported=false
           function accepts(key:string,view:View) {
@@ -1340,7 +1367,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
               if (option) {
                 const capture=(mode:TrialMode,next:ThemeFrame)=>{
                   const trace=tracked.get(key)?.[mode]
-                  const shift=purpose==='fewer'?groupShifts.get(mode+'/'+key)?.proof:trace?.shift?.(next.m)
+                  const shift=font?undefined:purpose==='fewer'?candidate.get(mode+'/'+key)?.proof:trace?.shift?.(next.m)
                   option.capture(key,mode,next.png,measureSpaces(next.m,trace?.traces),
                     buttons || markSwap?buttonBox(next.m,attempt.patch.buttonTargets):undefined,shift)
                 }
@@ -1350,7 +1377,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
               return true
             }
             // 只解释本次实际试过的数值搭配，保留最早不通过的画面。联动试色仍可单独通过。
-            if (allowColor && !reported) {
+            if ((allowColor || font) && !reported) {
               const {mode,reason}=issue
               const frame=mode==='normal'?view:view.display?.(mode)
               if (frame) onFailure?.(frame)
@@ -1367,8 +1394,10 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           }
           if (!accepts('',{from,next:attempt.next})) return
           if (!await visit(attempt,accepts)) return
+          if (purpose==='fewer' && (candidate.size!==groupShifts.size || kept && !preserved)) return
           if (!needsColor) {
             option?.commit()
+            if (font && fontPick) fontComparison={pick:fontPick,risk:fontRisk}
             if (buttons && option) buttonComparison={changes:replacements}
             return colors
           }
@@ -1386,16 +1415,34 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         const verified=await testValues(surfaceChanges,'verify')
         if (verified) background={changes:surfaceChanges,evidence:trial.evidence(verified.minima,true)}
       }
-      let fewerButtons
       if (complete && canCompare && smaller) {
-        ensureFresh()
-        batch.send({testingFewer:smaller})
-        if (await testValues([smaller],'fewer')) fewerButtons={pick:smaller,fullShift,partialShift,neighbor}
+        const alternates=parent.designAudit!.rows[smaller.index].buttonAlternates ?? []
+        const plans=[smaller,...alternates.map(({value,slots})=>({...smaller,value,buttonSubset:slots.join(',')}))]
+        for (const pick of plans) {
+          ensureFresh()
+          const alternating=pick!==smaller || undefined
+          // 每次重新比较全部画面。不能沿用上一个候选的最大位移、组外标记或试算截图。
+          candidate.clear()
+          partialShift=0
+          neighbor=undefined
+          preserved=undefined
+          batch.send({testingFewer:pick,alternating,checkingNeighbors:!!kept})
+          if (!await testValues([pick],'fewer')) continue
+          kept=new Map(candidate)
+          fewerButtons={pick,fullShift,partialShift,neighbor,alternating,preserved}
+          if (!neighbor) break
+        }
       }
       const groups=selected.patch.numbers
+      // 起点可用也要复查另一档，尤其是字号缩小后对比度门槛可能提高。
+      if (complete && fontPick && !hasWarnings) {
+        ensureFresh()
+        batch.send({testing:fontPick,step:1,limit:1})
+        await testValues([fontPick],'font')
+      }
       const minimums=gapMinimums(selected.patch.gapTargets,gaps)
       let paddingPlan:PaddingPlan|undefined
-      const dimensions=complete && layoutRisk && groups.length ? await tryDimensions(groups,async(replacements,step,limit)=>{
+      const dimensions=complete && (layoutRisk || fontRisk) && groups.length ? await tryDimensions(groups,async(replacements,step,limit)=>{
         ensureFresh()
         batch.send(replacements.length===1 ? {testing:replacements[0],step,limit} :
           replacements.length===2 ? {testingPair:replacements,step,limit} : {testingBundle:replacements,step,limit})
@@ -1484,8 +1531,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       // 只附上本次实际保留的对照图读数。摘要最大值可能来自别的画面。
       if (fewerButtons && buttonComparison && captures?.options) {
         buttonComparison.shifts=captures.options.flatMap(({size,mode,trial})=>{
-          const move=groupShifts.get(mode+'/'+size)
-          return move?.partial===undefined?[]:[{trial,full:move.full,partial:move.partial}]
+          const id=mode+'/'+size,move=kept?.get(id),start=groupShifts.get(id)
+          return move && start?[{trial,full:start.full,partial:move.shift}]:[]
         })
       }
       const measured=captures && !hasWarnings?picks.flatMap(({index})=>
@@ -1497,7 +1544,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         const minimum=minimums.get(index)
         return minimum && parseFloat(value)>=minimum ? [{index,minimum:Math.ceil(minimum*100)/100}] : []
       })
-      batch.send({done:true,complete,captures,fewerButtons,buttonComparison:captures?.options?.[0]?.kind==='buttons'?buttonComparison:undefined,
+      batch.send({done:true,complete,captures,fontComparison,fewerButtons,buttonComparison:captures?.options?.[0]?.kind==='buttons'?buttonComparison:undefined,
         gapSamples:measured.length?measured:undefined,dimensions,deferred,paddingExtension,buttonSwap,rejected:complete && rejected.length?rejected:undefined,
         gapEstimates:estimates.length?estimates:undefined,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,themed,...colors})
     }

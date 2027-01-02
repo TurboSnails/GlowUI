@@ -8,6 +8,7 @@ import { PNG } from 'pngjs'
 
 const home = mkdtempSync(join(tmpdir(), 'glowui-lab-')), bin = join(home, 'bin'), log = join(home, 'calls.log')
 const studyRoom=readFileSync(new URL('./fixtures/study-room.html',import.meta.url),'utf8')
+const pickupFont=readFileSync(new URL('./fixtures/pickup-font.html',import.meta.url),'utf8')
 const favorites=readFileSync(new URL('./fixtures/visit-favorites.html',import.meta.url),'utf8')
 const largeFavorites=favorites.replace('@media (max-width: 340px)','main { container-type: inline-size } @container (max-width: 20em)')
 const periods=readFileSync(new URL('./fixtures/visit-periods.html',import.meta.url),'utf8')
@@ -48,8 +49,11 @@ process.stdin.on('data', d => input += d).on('end', () => {
     : text.includes('两端对齐票数样例') ? ${JSON.stringify(distributed)}
     : text.includes('出发日期样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/train-dates.html',import.meta.url),'utf8'))}
     : text.includes('常用时长优先') ? ${JSON.stringify(favorites)}
+    : text.includes('等距取书码') ? ${JSON.stringify(pickupFont)}
+    : text.includes('等距浅色码') ? ${JSON.stringify(pickupFont.replace('17px/1.5','23px/1.5').replace('p { margin:','p { color: #888; margin:'))}
     : text.includes('大字时长优先') ? ${JSON.stringify(largeFavorites)}
     : text.includes('时长居中样例') ? ${JSON.stringify(periods)}
+    : text.includes('时长倒序样例') ? ${JSON.stringify(periods.replace('</style>','@media (max-width: 320px) {nav{flex-direction:row-reverse;justify-content:flex-end}}</style>'))}
     : text.includes('时长大字靠左') ? ${JSON.stringify(readingPeriods)}
     : text.includes('时长中间固定') ? ${JSON.stringify(readingPeriods.replace('</style>','button:nth-child(2){box-sizing:border-box}</style>'))}
     : text.includes('七日预约样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/booking-days.html',import.meta.url),'utf8'))}
@@ -108,9 +112,13 @@ after(async () => { await s.close(); rmSync(home, { recursive: true, force: true
 const state = async (id?: string): Promise<any> => (await fetch(s.url + 'api/state' + (id ? '?id=' + id : ''))).json()
 const send = (name: string, body: unknown, origin = s.url.slice(0, -1)) => fetch(s.url + 'api/' + name, { method: 'POST', headers: { origin }, body: JSON.stringify(body) })
 async function post(name: string, body: unknown): Promise<any> {
-  const res = await send(name, body), out = await res.json() as any
-  assert.equal(res.status, 200, out.error)
-  return out
+  let res = await send(name, body)
+  for (;;) {
+    const out = await res.json() as any
+    assert.equal(res.status, 200, out.error)
+    if (!out?.later) return out
+    res = await fetch(s.url + 'api/result?n=' + out.later)
+  }
 }
 const png = (value: number) => {
   const p = new PNG({ width: 4, height: 4 })
@@ -8073,7 +8081,7 @@ test('整组通过后仍可对照少改按钮的方案，手选、试用和撤�
   assert.equal(calls().length,count)
 })
 
-test('时长按钮总增量相同时可选少改两个，窄屏位移更大时只保留整组，不泄露未通过的对照',{timeout:90000},async()=>{
+test('时长按钮总增量相同时可选少改两个，窄屏改为靠左后交替加宽，只保留通过的对照',{timeout:90000},async()=>{
   const design='---\nname: Visit\nspacing:\n  thin: 1px\n  small: 2px\n  max: 8px\n---\n# Visit'
   const {id}=await post('create',{...brief,title:'时长',design})
   const {made:[run]}=await post('design',{id,agent:'claude',concepts:['时长居中样例']})
@@ -8091,14 +8099,25 @@ test('时长按钮总增量相同时可选少改两个，窄屏位移更大时�
   assert.deepEqual(narrow.find(x=>x.testingFewer)?.testingFewer,partial)
   const result=narrow.at(-1)
   assert.equal(result.complete,true)
-  assert.equal(result.fewerButtons,undefined)
-  assert.equal(result.buttonComparison,undefined)
-  assert.equal(result.captures.options?.length ?? 0,0)
+  const even={...partial,buttonSubset:'1,3'}
+  assert.deepEqual(narrow.flatMap(x=>x.testingFewer?[x.testingFewer]:[]),[partial,even])
+  assert.deepEqual(result.fewerButtons,{pick:even,fullShift:6,partialShift:4,alternating:true})
+  assert.deepEqual(result.buttonComparison.changes,[even])
+  assert.deepEqual(result.captures.options.map((o:any)=>o.size),['',...sizes])
+  for (const {size,trial} of result.captures.options) {
+    const proof=await post('previewDesign',{id,run,picks:[pick],size,trial,snapshot:result.captures.token})
+    assert.deepEqual(proof.marks.map((m:any)=>m.positions),[[1,2,3,4],[2,4]])
+    assert.equal(proof.shift,undefined)
+  }
   assert.equal(result.rejected,undefined)
   assert.equal((await state(id)).selected.runs.length,1)
+  const manual=await numberTrial({id,run,picks:[even],sizes,probe:false,capture:true})
+  assert.deepEqual(manual.filter(x=>x.size!==undefined).map(x=>x.warnings),[[],[]])
+  assert.equal(manual.some(x=>x.testingFewer),false)
+  assert.equal(manual.at(-1).fewerButtons,undefined)
 })
 
-for (const fixed of [false,true]) test(fixed?'中间按钮宽度固定时保留已通过的整组试算，局部仍拥挤就不推荐':
+for (const fixed of [false,true]) test(fixed?'中间按钮宽度固定时放弃只改中间，改两端仍能减少一处调整':
   '大字时长按钮改为靠左，建议汇总取各自最大位移，对照图按实测阅读模式分别取值',{timeout:100000},async()=>{
   const design='---\nname: Visit\nspacing:\n  thin: 1px\n  max: 8px\n---\n# Visit'
   const {id}=await post('create',{...brief,title:'时长',design})
@@ -8113,8 +8132,13 @@ for (const fixed of [false,true]) test(fixed?'中间按钮宽度固定时保留�
   const outcome=events.at(-1)
   assert.equal(outcome.complete,true)
   if (fixed) {
-    assert.equal(outcome.fewerButtons,undefined)
-    assert.equal(outcome.captures.options?.length ?? 0,0)
+    const ends={...pick,buttonSubset:'0,2'}
+    assert.deepEqual(outcome.fewerButtons,{pick:ends,fullShift:2,partialShift:2,alternating:true})
+    // 固定宽度的按钮文字仍居中，两种通过方案的截图完全相同。
+    assert.equal(outcome.buttonComparison,undefined)
+    assert.equal(outcome.captures.options,undefined)
+    const verified=await post('previewDesign',{id,run,picks:[ends]})
+    assert.deepEqual(verified.warnings,[])
     assert.equal(outcome.rejected,undefined)
     const check=await post('previewDesign',{id,run,picks:[partial]})
     assert.match(check.warnings.join(''),/误触/)
@@ -8130,22 +8154,26 @@ test('手机上把常用时长提到前面，局部调整会推远计费链接�
   const design='---\nname: Visit\nspacing:\n  thin: 1px\n  small: 2px\n  max: 8px\n---\n# Visit'
   const {id}=await post('create',{...brief,title:'自习室预约',design})
   const {made:[run]}=await post('design',{id,agent:'claude',concepts:['常用时长优先']})
-  const count=calls().length,sizes=['320x740']
+  const count=calls().length,sizes=['320x740','360x740']
   await post('fit',{id,run,sizes})
   const {designAudit}=(await state(id)).selected.runs[0]
   const index=designAudit.rows.findIndex((r:any)=>r.buttonFor!==undefined && r.gapProbe)
   const picks=[{index,value:'1px',buttonScope:'0,1,2,3'}]
   const events=await numberTrial({id,run,picks,sizes,probe:true,capture:true})
   const {fewerButtons,captures}=events.at(-1)
-  assert.deepEqual(events.filter(x=>x.size!==undefined).map(x=>x.warnings),[[],[]])
+  assert.deepEqual(events.filter(x=>x.size!==undefined).map(x=>x.warnings),[[],[],[]])
+  assert.deepEqual(events.flatMap(x=>x.testingFewer?[x.testingFewer.buttonSubset]:[]),['1,2','1,3','0,2'])
+  assert.equal(fewerButtons.pick.buttonSubset,'1,2')
+  assert.equal(fewerButtons.preserved,undefined)
   assert.equal(fewerButtons.fullShift,4)
   assert.equal(fewerButtons.partialShift,4)
   assert.deepEqual(fewerButtons.neighbor,{size:sizes[0],mode:'normal',full:0,partial:4})
   assert.doesNotMatch(JSON.stringify(events),/计费规则|rates|nav >/i)
-  assert.deepEqual(captures.options.filter((o:any)=>o.hasShift).map((o:any)=>o.size),sizes)
+  assert.deepEqual(captures.options.filter((o:any)=>o.hasShift).map((o:any)=>o.size),[sizes[0]])
   for (const {size,trial} of captures.options) {
     const proof=await post('previewDesign',{id,run,picks,size,trial,snapshot:captures.token})
-    if (!size) {assert.equal(proof.shift,undefined);continue}
+    if (size!==sizes[0]) {assert.equal(proof.shift,undefined);continue}
+    assert.deepEqual(proof.marks[1].positions,[1,2])
     assert.equal(proof.shift.neighbor,true)
     assert.equal(proof.shift.limit,undefined)
     assert.deepEqual(proof.shift.points.map((p:any)=>[p.dx,p.dy,p.box.x]),[[0,0,41.25],[4,0,42.5]])
@@ -8190,7 +8218,7 @@ test('手机上把常用时长提到前面，局部调整会推远计费链接�
       assert.equal(await proof.locator('.shift-mark').count(),0)
       await page.keyboard.press('Escape')
       await full.press('Enter')
-      await batch.getByText(/已检查 2 个画面，未发现预览风险/).waitFor()
+      await batch.getByText(/已检查 3 个画面，未发现预览风险/).waitFor()
       assert.deepEqual(requests[1].picks,picks)
       assert.equal(await batch.getByRole('button',{name:'对照按钮调整'}).count(),0)
       assert.deepEqual(errors,[])
@@ -8200,7 +8228,7 @@ test('手机上把常用时长提到前面，局部调整会推远计费链接�
   assert.equal(calls().length,count)
 })
 
-test('仅放大字号时局部方案推远组外链接，保留准确的阅读模式和截图，手选时不复用取舍提示',{timeout:110000},async()=>{
+test('仅放大字号时交替调整能保留链接原位，标记跟随阅读模式，手选不复用试算结果',{timeout:110000},async()=>{
   const design='---\nname: Visit\nspacing:\n  thin: 1px\n  small: 2px\n  max: 8px\n---\n# Visit'
   const {id}=await post('create',{...brief,title:'自习室预约',design})
   const {made:[run]}=await post('design',{id,agent:'claude',concepts:['大字时长优先']})
@@ -8212,16 +8240,336 @@ test('仅放大字号时局部方案推远组外链接，保留准确的阅读�
   const input={id,run,picks,sizes:[size],capture:true}
   const events=await numberTrial({...input,probe:true})
   const {fewerButtons,captures}=events.at(-1)
-  assert.deepEqual(fewerButtons?.neighbor,{size,mode:'large',full:0,partial:4},JSON.stringify(events.map(x=>x.warnings)))
+  assert.equal(fewerButtons?.neighbor,undefined)
+  assert.equal(fewerButtons?.pick.buttonSubset,'1,3')
+  assert.deepEqual(fewerButtons?.preserved,{size,mode:'large',full:0,previous:4,partial:0},JSON.stringify(events.map(x=>x.warnings)))
   const shifted=captures.options.filter((o:any)=>o.hasShift)
   assert.deepEqual(shifted.map((o:any)=>[o.size,o.mode]),[[size,'large']])
   const request={id,run,picks,size,mode:'large',trial:shifted[0].trial,snapshot:captures.token}
   const proof=await post('previewDesign',request)
   assert.equal(proof.shift.neighbor,true)
-  assert.deepEqual(proof.shift.points.map((p:any)=>p.dx),[0,4])
+  assert.equal(proof.shift.preserved,true)
+  assert.deepEqual(proof.shift.points.map((p:any)=>p.dx),[0,0])
+  assert.deepEqual(proof.marks[1].positions,[1,4])
   assert.equal((await send('previewDesign',{...request,mode:'normal'})).status,400)
   const manual=(await numberTrial(input)).at(-1)
   assert.equal(manual.fewerButtons,undefined)
   assert.equal(manual.buttonComparison,undefined)
   assert.equal((await send('previewDesign',request)).status,400)
+})
+
+test('时长选择在两张窄屏上顺序相反，试完两个交替范围都不能兼顾时不残留局部对照',{timeout:150000},async()=>{
+  const design='---\nname: Visit\nspacing:\n  thin: 1px\n  small: 2px\n  max: 8px\n---\n# Visit'
+  const {id}=await post('create',{...brief,title:'时长选择',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['时长倒序样例']})
+  const {designAudit}=(await state(id)).selected.runs[0]
+  const index=designAudit.rows.findIndex((r:any)=>r.buttonFor!==undefined && r.gapProbe)
+  const picks=[{index,value:'1px',buttonScope:'0,1,2,3'}]
+  const trial=async(sizes:string[])=>{
+    await post('fit',{id,run,sizes})
+    const events=await numberTrial({id,run,picks,sizes,probe:true,capture:true})
+    assert.deepEqual(events.flatMap(x=>x.testingFewer?[x.testingFewer.buttonSubset]:[]),['1,2','1,3','0,2'])
+    assert.equal(events.at(-1).complete,true)
+    return events.at(-1)
+  }
+  const first=await trial(['320x740'])
+  assert.deepEqual(first.fewerButtons,{pick:{...picks[0],value:'2px',buttonSubset:'0,2'},fullShift:6,partialShift:4,alternating:true})
+  for (const {size,trial} of first.captures.options) {
+    const proof=await post('previewDesign',{id,run,picks,size,trial,snapshot:first.captures.token})
+    assert.deepEqual(proof.marks[1].positions,size?[2,4]:[1,3])
+  }
+  const both=await trial(['320x740','340x740'])
+  assert.equal(both.fewerButtons,undefined)
+  assert.equal(both.buttonComparison,undefined)
+  assert.equal(both.captures.options,undefined)
+  assert.equal(both.rejected,undefined)
+  assert.equal((await state(id)).selected.runs.length,1)
+})
+
+test('试用交替加宽默认对照位移减少的窄屏，另存时只修改第 2 和第 4 个时长按钮',{timeout:160000},async()=>{
+  const design='---\nname: Visit\nspacing:\n  thin: 1px\n  small: 2px\n  max: 8px\n---\n# Visit'
+  const {id}=await post('create',{...brief,title:'自习室预约',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['时长居中样例']})
+  const count=calls().length,sizes=['320x740']
+  await post('fit',{id,run,sizes})
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:360,height:840}})
+    const errors:string[]=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    page.setDefaultTimeout(45000)
+    try {
+      await page.goto(s.url)
+      await page.locator('#records [data-id="'+id+'"]').click()
+      const panel=page.locator('#findings .design-audit'),batch=panel.locator('.preview-all')
+      await page.locator('#findings').getByRole('button',{name:'试算按钮内边距'}).first().press('Enter')
+      const use=batch.getByRole('button',{name:'试用按钮内边距（左右） 2px（仅 2 个按钮）',exact:true})
+      await use.waitFor()
+      assert.match(await batch.innerText(),/交替调整.*按钮最大位移 6px → 4px/)
+      assert.match(await batch.getByRole('combobox',{name:'建议对照画面'}).inputValue(),/320×740/)
+      await batch.getByRole('button',{name:'对照按钮调整'}).press('Enter')
+      const proof=page.locator('#proof')
+      await proof.waitFor()
+      assert.match(await proof.innerText(),/320×740/)
+      assert.match(await proof.innerText(),/从左起调整第 2、4 个/)
+      assert.equal(await proof.locator('.button-marks span:visible').count(),6)
+      await proof.locator('.proof-panes img').evaluateAll(imgs=>Promise.all(imgs.map(i=>(i as HTMLImageElement).decode())))
+      // 组内按钮很少时也保留顶部的标题和单位，不把标题裁掉一半。
+      const frames=await proof.locator('.proof-panes figure').evaluateAll(panes=>panes.map(pane=>{
+        const img=pane.querySelector('img')!,box=img.getBoundingClientRect()
+        const left=Array.from(pane.querySelectorAll('.button-marks span'),bar=>
+          Math.round((bar.getBoundingClientRect().left-box.left)*320/box.width))
+        return {top:(img.parentElement!.getBoundingClientRect().top-box.top)*320/box.width,left}
+      }))
+      assert.ok(frames.every(frame=>frame.top<=12))
+      assert.deepEqual(frames.map(frame=>frame.left),[[12,36,60,84],[34,82]])
+      assert.ok(await proof.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      await page.keyboard.press('Escape')
+      await use.press('Enter')
+      await batch.getByText(/已检查 2 个画面，未发现预览风险/).waitFor()
+      assert.match(await panel.innerText(),/已选 2 处/)
+      await panel.getByRole('button',{name:'修正并复查'}).press('Enter')
+      await panel.locator('.saved-gaps').waitFor()
+      const next=(await state(id)).selected.runs.find((r:any)=>r.parent===run)
+      assert.equal(loadRun(id,next.id).designRepair?.count,2)
+      // 另开页面核对另存结果，保留工具页面完成保存后的异步刷新。
+      const saved=await browser.newPage()
+      try {
+        await saved.setContent(readFileSync(join(runDir(id,next.id),'candidate.html'),'utf8'))
+        for (const width of [390,320]) {
+          await saved.setViewportSize({width,height:740})
+          const values=await saved.locator('nav button').evaluateAll(nodes=>nodes.map(x=>getComputedStyle(x).paddingLeft))
+          assert.deepEqual(values,['0px','2px','0px','2px'])
+        }
+      } finally {await saved.close()}
+      assert.deepEqual(errors,[])
+    } finally {await page.close()}
+  })
+  assert.equal(calls().length,count)
+})
+
+test('窄屏只调整两个时长且计费链接留在原位，对照、试用和保存都采用复核后的同一组按钮',{timeout:150000},async()=>{
+  const design='---\nname: Visit\nspacing:\n  thin: 1px\n  small: 2px\n  max: 8px\n---\n# Visit'
+  const {id}=await post('create',{...brief,title:'自习室预约',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['常用时长优先']})
+  const count=calls().length,sizes=['320x740']
+  await post('fit',{id,run,sizes})
+  const {designAudit}=(await state(id)).selected.runs[0]
+  const index=designAudit.rows.findIndex((r:any)=>r.buttonFor!==undefined && r.gapProbe)
+  const picks=[{index,value:'1px',buttonScope:'0,1,2,3'}]
+  const chosen={...picks[0],value:'2px',buttonSubset:'1,3'}
+  const events=await numberTrial({id,run,picks,sizes,probe:true,capture:false})
+  assert.deepEqual(events.flatMap(x=>x.testingFewer?[x.testingFewer.buttonSubset]:[]),['1,2','1,3'])
+  const {fewerButtons,captures}=events.at(-1)
+  assert.equal(captures,undefined)
+  assert.deepEqual(fewerButtons,{pick:chosen,fullShift:4,partialShift:4,alternating:true,
+    preserved:{size:sizes[0],mode:'normal',full:0,previous:4,partial:0}})
+  assert.doesNotMatch(JSON.stringify(events),/计费规则|rates|nav >|selector|recheck/i)
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:360,height:840}})
+    const requests:any[]=[],errors:string[]=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    page.on('request',r=>{if(r.url().endsWith('/api/previewAll')) requests.push(r.postDataJSON())})
+    page.setDefaultTimeout(45000)
+    try {
+      await page.goto(s.url)
+      await page.locator('#records [data-id="'+id+'"]').click()
+      await page.locator('#findings').getByRole('button',{name:'试算按钮内边距'}).first().press('Enter')
+      const panel=page.locator('#findings .design-audit'),batch=panel.locator('.preview-all')
+      const use=batch.getByRole('button',{name:'试用按钮内边距（左右） 2px（仅 2 个按钮）',exact:true})
+      await use.waitFor()
+      assert.match(await batch.innerText(),/推荐只改这 4 个按钮中的 2 个/)
+      assert.match(await batch.innerText(),/320×740.*组外元素移动了 4px.*留在原位/)
+      assert.doesNotMatch(await batch.innerText(),/建议保留整组/)
+      const menu=batch.getByRole('combobox',{name:'建议对照画面'})
+      assert.match(await menu.inputValue(),/320×740/)
+      const show=batch.getByRole('button',{name:'对照按钮调整'})
+      await show.press('Enter')
+      const proof=page.locator('#proof')
+      await proof.waitFor()
+      const [left,right]=await proof.locator('.proof-panes figcaption').allInnerTexts()
+      assert.match(left,/整组调整.*与原稿同位置/s)
+      assert.match(right,/交替调整（推荐）.*从左起调整第 1、4 个.*与原稿同位置/s)
+      assert.match(await proof.innerText(),/先前试算时.*4px/)
+      assert.doesNotMatch(await proof.innerText(),/超限|位移增加/)
+      assert.ok(await proof.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      assert.equal(await proof.locator('.shift-mark:visible').count(),2)
+      await proof.getByRole('checkbox',{name:'标出复核的组外元素'}).press('Space')
+      assert.equal(await proof.locator('.shift-mark:visible').count(),0)
+      await page.keyboard.press('Escape')
+      await menu.selectOption({index:0})
+      await show.press('Enter')
+      await proof.waitFor()
+      assert.match(await proof.innerText(),/从左起调整第 2、4 个/)
+      assert.doesNotMatch(await proof.innerText(),/先前试算/)
+      assert.equal(await proof.locator('.shift-mark').count(),0)
+      await page.keyboard.press('Escape')
+      await use.press('Enter')
+      await batch.getByText(/已检查 2 个画面，未发现预览风险/).waitFor()
+      assert.deepEqual(requests[1].picks,[chosen])
+      await panel.getByRole('button',{name:'修正并复查'}).press('Enter')
+      await panel.locator('.saved-gaps').waitFor()
+      const next=(await state(id)).selected.runs.find((r:any)=>r.parent===run)
+      assert.equal(loadRun(id,next.id).designRepair?.count,2)
+      const saved=await browser.newPage({viewport:{width:320,height:740}})
+      try {
+        const fees=()=>saved.locator('nav a').evaluate(link=>link.getBoundingClientRect().x)
+        await saved.setContent(favorites)
+        const x=await fees()
+        await saved.setContent(readFileSync(join(runDir(id,next.id),'candidate.html'),'utf8'))
+        assert.equal(await fees(),x)
+        const padding=await saved.locator('nav button').evaluateAll(buttons=>buttons.map(b=>getComputedStyle(b).paddingLeft))
+        assert.deepEqual(padding,['0px','2px','0px','2px'])
+      } finally {await saved.close()}
+      assert.deepEqual(errors,[])
+    } finally {await page.close()}
+  })
+  assert.equal(calls().length,count)
+})
+
+const tiedDesign='---\nname: Pickup\ntypography:\n  body:\n    fontSize: 16px\n  heading:\n    fontSize: 18px\n---\n# Pickup'
+
+test('等距字号主动复核两档，主画面都通过，加入深色大字只推荐不裁切的一档',{timeout:120000},async()=>{
+  const {id}=await post('create',{...brief,title:'书店取书码',design:tiedDesign})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['等距取书码']})
+  const count=calls().length
+  const rows=loadRun(id,run).designAudit!.rows
+  const index=rows.findIndex(r=>r.actual==='17px' && r.label==='字号')
+  assert.deepEqual(rows[index].fontProbe,['18px','16px'])
+  assert.equal(rows[index].recommendation,undefined)
+  const picks=[{index,value:'18px'}],pick={index,value:'16px'}
+  const input={id,run,picks,capture:true,sizes:[]}
+  for (const args of [{...input,probe:false},{...input,probe:true,probeIndices:[]},{...input,picks:[pick],probe:true}]) {
+    const manual=await numberTrial(args)
+    assert.equal(manual.at(-1).fontComparison,undefined)
+    assert.ok(!manual.some(x=>x.testing))
+  }
+  const main=await numberTrial({...input,probe:true})
+  assert.deepEqual(main[0].warnings,[])
+  assert.deepEqual(main.at(-1).fontComparison,{pick})
+  assert.equal(main.at(-1).captures.options[0].kind,'font')
+  await post('reading',{id,run,size:'320x740',dark:true})
+  const {reading}=(await state(id)).selected.runs[0]
+  const size='reading/320x740-dark-p1/'+reading.checkedAt
+  const all=await numberTrial({...input,probe:true,sizes:[size]})
+  assert.match(all[1].warnings.join(),/字号 200%.*裁切/)
+  const {fontComparison,captures,dimensions}=all.at(-1)
+  assert.deepEqual(fontComparison,{pick,risk:{size,mode:'large'}})
+  assert.deepEqual(dimensions,{tried:1,choices:[pick]})
+  assert.deepEqual(captures.options.map((o:any)=>[o.size,o.mode]),[['','normal'],[size,'normal'],[size,'large'],[size,'spacing']])
+  const trial=captures.options.find((o:any)=>o.mode==='large').trial
+  const q={id,run,picks,size,mode:'large',snapshot:captures.token}
+  const pair=await post('previewDesign',{...q,trial})
+  assert.equal(pair.kind,'font')
+  assert.equal(pair.before,(await post('previewDesign',q)).png)
+  assert.notEqual(pair.before,pair.png)
+  assert.equal((await send('previewDesign',{...q,trial,mode:'normal'})).status,400)
+  assert.equal((await send('previewDesign',{...q,trial,picks:[pick]})).status,400)
+  assert.equal(pair.png,(await post('previewDesign',{id,run,picks:[pick],size,mode:'large'})).png)
+  assert.equal((await state(id)).selected.runs.length,1)
+  assert.equal(calls().length,count)
+})
+
+test('等距字号的大档通过时也检查小档的对比度，失败的字号只供核对',{timeout:60000},async()=>{
+  const design=tiedDesign.replace('16px','22px').replace('18px','24px')
+  const {id}=await post('create',{...brief,title:'浅色码',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['等距浅色码']})
+  const index=loadRun(id,run).designAudit!.rows.findIndex(r=>r.actual==='23px' && r.label==='字号')
+  const picks=[{index,value:'24px'}]
+  const main=await numberTrial({id,run,picks,sizes:[],probe:true,capture:true})
+  assert.deepEqual(main[0].warnings,[])
+  const {fontComparison,captures,rejected}=main.at(-1)
+  assert.equal(fontComparison,undefined)
+  assert.equal(captures.options,undefined)
+  assert.deepEqual(rejected[0].changes,[{index,value:'22px'}])
+  assert.match(rejected[0].reason,/低于 4\.5/)
+  const failed=await post('previewDesign',{id,run,picks,snapshot:captures.token,trial:rejected[0].trial})
+  assert.equal(failed.kind,undefined)
+})
+
+for (const reading of [false,true]) test(reading?'等距字号对照默认打开深色大字裁切，试用较小档后保存完整取书码':
+  '等距字号两档通过时均可试用，键盘对照不填值，撤销恢复留空且手选清除旧建议',{timeout:140000},async()=>{
+  const {id}=await post('create',{...brief,title:'取书码',design:tiedDesign})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['等距取书码']})
+  if (reading) await post('reading',{id,run,size:'320x740',dark:true})
+  const count=calls().length
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:360,height:830}})
+    const errors:string[]=[],requests:any[]=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    page.on('request',r=>{if(r.url().endsWith('/api/previewAll')) requests.push(r.postDataJSON())})
+    page.setDefaultTimeout(45000)
+    try {
+      await page.goto(s.url)
+      await page.locator('#records [data-id="'+id+'"]').click()
+      const panel=page.locator('#findings .design-audit').first()
+      await panel.locator(':scope > summary').click()
+      const box=panel.getByRole('checkbox',{name:/修正字号/})
+      assert.match(await box.getAttribute('aria-description') ?? '',/16px 和 18px/)
+      await box.check()
+      const menu=panel.getByRole('combobox',{name:'字号的目标值'})
+      const save=panel.getByRole('button',{name:'修正并复查'})
+      assert.equal(await menu.inputValue(),'')
+      assert.ok(await save.isDisabled())
+      const batch=panel.locator('.preview-all'),start=batch.getByRole('button',{name:'试算两个字号',exact:true})
+      await start.press('Enter')
+      const show=batch.getByRole('button',{name:'对照两个字号'})
+      await show.waitFor()
+      assert.equal(requests[0].picks[0].value,'18px')
+      assert.deepEqual(requests[0].probeIndices,[requests[0].picks[0].index])
+      const large=batch.getByRole('button',{name:'试用字号 18px',exact:true})
+      const small=batch.getByRole('button',{name:'试用字号 16px',exact:true})
+      assert.equal(await large.count(),reading?0:1)
+      assert.ok(await small.isVisible())
+      assert.ok(await panel.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      await show.press('Enter')
+      const proof=page.locator('#proof')
+      await proof.waitFor()
+      const [left,right]=await proof.locator('.proof-panes figcaption').allInnerTexts()
+      assert.match(left,/较大字号.*字号 18px/s)
+      assert.match(right,/较小字号.*字号 16px/s)
+      assert.ok(await proof.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      if (reading) {
+        assert.match(await proof.locator('#proofTitle').innerText(),/320×740 深色.*字号 200%/)
+        assert.match(await batch.innerText(),/字号 200%.*裁切/)
+        assert.match(left,/未通过/)
+        assert.match(right,/推荐/)
+      } else {
+        assert.doesNotMatch(left+right,/未通过|推荐/)
+        assert.match(await batch.innerText(),/两个字号都通过/)
+      }
+      await page.keyboard.press('Escape')
+      assert.equal(await menu.inputValue(),'')
+      assert.ok(await save.isDisabled())
+      await (reading?small:large).press('Enter')
+      await batch.getByText(/已检查 .*未发现预览风险/).waitFor()
+      assert.equal(await menu.inputValue(),reading?'16px':'18px')
+      assert.equal(await show.count(),0)
+      assert.equal(requests[1].probe,undefined)
+      if (reading) {
+        await save.press('Enter')
+        await panel.getByText(/复查待核对项 1 → 0/).waitFor()
+        const next=(await state(id)).selected.runs.find((r:any)=>r.parent===run)
+        assert.equal(next.designAudit.review,0)
+        await post('reading',{id,run:next.id,size:'320x740',dark:true})
+        const checked=(await state(id)).selected.runs.find((r:any)=>r.id===next.id)
+        const largeReading=checked.reading.tests.find((x:any)=>x.mode==='large')
+        assert.ok(largeReading && !largeReading.findings.some((f:any)=>f.rule.includes('clip')))
+      } else {
+        await panel.getByRole('button',{name:'撤销试用'}).press('Enter')
+        await start.waitFor()
+        assert.equal(await menu.inputValue(),'')
+        assert.ok(await save.isDisabled())
+        await menu.selectOption('16px')
+        assert.equal(await start.count(),0)
+        assert.equal(await show.count(),0)
+        assert.ok(await save.isEnabled())
+        assert.equal((await state(id)).selected.runs.length,1)
+      }
+      assert.deepEqual(errors,[])
+    } finally {await page.close()}
+  })
+  assert.equal(calls().length,count)
 })

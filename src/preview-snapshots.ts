@@ -16,7 +16,7 @@ type Details = Omit<ReturnType<typeof previewFeedback>,'targetPairs'|'firstWarni
   canTry:boolean; pageDark?:boolean; review:number; previous:number
 }
 type Frames = {normal:Frame} & Partial<Record<ReadingMode,Frame>>
-type Option = 'padding'|'deferred'|'buttons'
+type Option = 'padding'|'deferred'|'buttons'|'font'
 type Comparison = {size:string;mode:Mode;trial:number;kind:Option|'both';hasShift?:true}
 type ButtonMarks={boxes:Rect[];axis?:'x'|'y';positions?:number[];total:number}
 type OptionShot={png:Buffer;spaces:MeasuredSpace[];boxes:Rect[];marks?:ButtonMarks[];shift?:ShiftProof}
@@ -102,7 +102,7 @@ export class PreviewSnapshots {
   beginBatch() {
     this.clear()
     const entries=this.entries
-    let used=0,nextTrial=0,generation=0
+    let used=0,nextTrial=0,generation=0,buttonBytes=0
     const verified=new Map<Option,Map<Entry,Map<Mode,OptionShot>>>()
     return {
       capture:(size:string,frames:Frames,details:Details)=>{
@@ -139,9 +139,10 @@ export class PreviewSnapshots {
         return trial
       },
       // 每个候选独立暂存，整轮复查通过才占用剩余预算。后续试算不接收迟到的旧画面。
-      beginOption:(kind:Option,indices:number[]=[])=>{
+      beginOption:(kind:Option,indices:number[]=[],replaceButtons=false)=>{
         const id=++generation,shots=new Map<Entry,Map<Mode,OptionShot>>()
-        const active=()=>generation===id && entries===this.entries && !this.current && !verified.has(kind)
+        const replace=kind==='buttons' && replaceButtons
+        const active=()=>generation===id && entries===this.entries && !this.current && (replace || !verified.has(kind))
         let bytes=0
         return {
           capture:(size:string,mode:Mode,png:Buffer,spaces:MeasuredSpace[]=[],buttonBox?:ButtonBox,shift?:ShiftProof)=>{
@@ -161,8 +162,14 @@ export class PreviewSnapshots {
           },
           commit:()=>{
             if (!active()) return
+            // 复核时两套图共用原预算。通过后整套替换，不能让缺图的模式沿用旧标记。
+            if (kind==='buttons') {
+              used-=buttonBytes
+              buttonBytes=bytes
+            }
             used+=bytes
             verified.set(kind,shots)
+            generation++
           }
         }
       },
@@ -181,13 +188,13 @@ export class PreviewSnapshots {
           }
         }
         const options:Comparison[]=[]
-        const padding=verified.get('padding'),deferred=verified.get('deferred'),buttons=verified.get('buttons')
-        const kind=padding && deferred?'both':padding?'padding':deferred?'deferred':'buttons'
+        const padding=verified.get('padding'),deferred=verified.get('deferred'),buttons=verified.get('buttons'),font=verified.get('font')
+        const kind=padding && deferred?'both':padding?'padding':deferred?'deferred':font?'font':'buttons'
         if (verified.size) for (const [size,entry] of entries) {
           for (const mode of ['normal','large','spacing'] as const) {
             const left=kind==='both'?deferred!.get(entry)?.get(mode):undefined
             const before=kind==='both'?left?.png:entry.frames[mode]?.png
-            const right=(padding ?? deferred ?? buttons)?.get(entry)?.get(mode)
+            const right=(padding ?? deferred ?? font ?? buttons)?.get(entry)?.get(mode)
             if (!before || !right || before.equals(right.png)) continue
             // 两个方案可能各自丢失不同的控件。只能匹配同一画面原来同一对的两次测量。
             const spacings=right.spaces.flatMap(({pair,current,actual})=>{

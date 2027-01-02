@@ -249,7 +249,8 @@ test('组外位移比较选增量最大的同一元素，排除按钮及子节�
   const full=shot(230,text(31,240),picture(60,251),inside(10,250))
   const partial=shot(300,text(30,310),picture(60,315.75),inside(22,320))
   const compare=trackNeighbors(base,full,buttons)!
-  const outcome=compare(partial)!
+  const {recheck,...outcome}=compare(partial)!
+  assert.equal(recheck(partial),undefined)
   // 文字位移从 9 到 10。图片位移从 1 到 4.25，增量更大，滚动量不应影响结果。
   assert.deepEqual(outcome,{full:1,partial:4.25,proof:{neighbor:true,points:[
     {box:{x:30,y:21,w:10,h:20},dx:0,dy:1},
@@ -277,4 +278,23 @@ test('按钮内部即使另有稳定 ID 和图标，也不会冒充组外受影�
       assert.equal(track?.(await measure(page,'preview')),undefined)
     } finally {await page.close()}
   })
+})
+
+test('换一组按钮时重新核对先前被推远的所有元素，不能通过隐藏原元素或移动别处来消除提醒',()=>{
+  const buttons=new Map([['nav > button',new Map()]])
+  const label=(x:number)=>({...node('#fees',x,20),text:'计费规则'})
+  const pic=(x:number)=>({...node('#icon',x,20),image:'icon.png'})
+  const note=(x:number)=>({...node('#note',x,20),text:'预约须知'})
+  const base=shot(0,label(40),pic(80),note(120)),full=shot(0,label(41),pic(80),note(123))
+  const result=trackNeighbors(base,full,buttons)!(shot(0,label(44),pic(82),note(123)))!
+  const good=result.recheck(shot(0,label(40),pic(80),note(121)))!
+  assert.equal(good.full,1)
+  assert.equal(good.partial,0)
+  assert.deepEqual(good.proof.points.map(p=>p.dx),[1,0])
+  assert.doesNotMatch(JSON.stringify(good),/fees|icon|计费|预约|selector|path/)
+  for (const next of [
+    shot(0,label(41),note(123)),shot(0,label(41),pic(80),pic(80)),shot(0,label(42),pic(80)),
+    shot(0,label(41),pic(80),note(124)),shot(0,label(41),pic(81)),shot(0,label(41),pic(-1)),
+    shot(0,{...label(41),text:'其他规则'},pic(80)),{...full,width:201}
+  ]) assert.equal(result.recheck(next),undefined)
 })

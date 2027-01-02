@@ -10,7 +10,9 @@ import { runDir, storedPath, type FitRecord, type Run } from './store.ts'
 export type ChangePosition = { before?: Rect; after?: Rect; from?: string; value?: string; order: number }
 
 type ShiftPoint={box:Rect;dx:number;dy:number}
-export type ShiftProof=({limit:number}|{neighbor:true}) & {points:[ShiftPoint,ShiftPoint]}
+export type ShiftProof=({limit:number}|{neighbor:true;preserved?:true}) & {points:[ShiftPoint,ShiftPoint]}
+
+export type NeighborReading={full:number;partial:number;proof:ShiftProof}
 
 function visiblePosition(m:Measurement,n:Node) {
   if (!n.seen || n.shownRect) return
@@ -50,21 +52,40 @@ export function trackNeighbors(base:Measurement,full:Measurement,buttons:ButtonT
     return origin && first && origin.key===first.key?[{path,origin,a:shiftPoint(width,height,origin,first)}]:[]
   })
   if (!pairs.length) return
-  return (partial:Measurement)=>{
-    if (partial.width!==width || partial.height!==height) return
-    const ends=collect(partial)
-    let largest=0,best:{full:number;partial:number;proof:ShiftProof}|undefined
-    for (const {path,origin,a} of pairs) {
+  // 编号只对应本次重放的同一张画面。重新检查时要能找到所有曾被推远的元素。
+  function* moves(m:Measurement) {
+    if (m.width!==width || m.height!==height) return
+    const ends=collect(m)
+    for (const [index,{path,origin,a}] of pairs.entries()) {
       const last=ends.get(path)
       if (last?.key!==origin.key) continue
       const b=shiftPoint(width,height,origin,last)
-      const from=displacement(a),to=displacement(b)
+      yield {index,a,b,from:displacement(a),to:displacement(b)}
+    }
+  }
+  return (partial:Measurement)=>{
+    const affected=new Set<number>()
+    let largest=0,target=-1,best:NeighborReading|undefined
+    for (const {index,a,b,from,to} of moves(partial)) {
+      if (to<=from) continue
+      affected.add(index)
       if (to-from>largest) {
+        target=index
         largest=to-from
         best={full:from,partial:to,proof:{neighbor:true,points:[a,b]}}
       }
     }
-    return best
+    if (!best) return
+    const recheck=(next:Measurement)=>{
+      let found=0,result:NeighborReading|undefined
+      for (const {index,a,b,from,to} of moves(next)) {
+        if (to>from) return
+        if (affected.has(index)) found++
+        if (index===target) result={full:from,partial:to,proof:{neighbor:true,preserved:true,points:[a,b]}}
+      }
+      if (found===affected.size) return result
+    }
+    return {...best,recheck}
   }
 }
 

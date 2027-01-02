@@ -158,7 +158,7 @@ test('只对照已通过的完整方案，试算中途失败不占名额，不�
 
 test('单个已验证建议与当前选择对照，超限时保留已选截图，不发布未验证的部分结果',()=>{
   const cache=new PreviewSnapshots()
-  for (const kind of ['padding','deferred','buttons'] as const) {
+  for (const kind of ['padding','deferred','buttons','font'] as const) {
     const batch=cache.beginBatch()
     batch.capture('',frames,details)
     const stage=batch.beginOption(kind)
@@ -306,5 +306,48 @@ test('只给试算起点与建议的同尺寸对照附上位移，两个建议�
     }
     assert.ok(!('shift' in cache.read(token,'selection','normal','reading')!))
   }
+  cache.clear()
+})
+
+test('更换局部按钮范围只发布最终通过的整套画面，部分失败时保留上一套，过期结果不得回写',()=>{
+  for (const replace of [true,false]) {
+    const cache=new PreviewSnapshots(),batch=cache.beginBatch()
+    batch.capture('',frames,details)
+    const first=batch.beginOption('buttons',[1])
+    first.capture('','normal',Buffer.from('middle'))
+    first.capture('','large',Buffer.from('middle-large'))
+    first.commit()
+    const failed=batch.beginOption('buttons',[1],true)
+    failed.capture('','large',Buffer.from('failed'))
+    const next=batch.beginOption('buttons',[1],true)
+    next.capture('','normal',Buffer.from('even'))
+    failed.commit()
+    if (replace) next.commit()
+    const {token,options}=batch.finish('key',new Map())!
+    next.commit()
+    assert.deepEqual(options?.map(x=>x.mode),replace?['normal']:['normal','large'])
+    for (const {trial,mode} of options!) {
+      const proof=cache.read(token,'key',mode,'',trial)!
+      assert.equal(proof.png,Buffer.from(replace?'even':mode==='large'?'middle-large':'middle').toString('base64'))
+    }
+    cache.clear()
+  }
+})
+
+test('替换按钮建议共用截图上限，超出预算的模式不会错配旧图，提交后释放旧图额度',()=>{
+  const cache=new PreviewSnapshots(),batch=cache.beginBatch()
+  batch.capture('',frames,details)
+  const old=batch.beginOption('buttons')
+  old.capture('','normal',Buffer.alloc(12*1024*1024))
+  old.commit()
+  const next=batch.beginOption('buttons',[],true)
+  next.capture('','normal',Buffer.alloc(5*1024*1024))
+  next.capture('','large',Buffer.from('new'))
+  next.commit()
+  const extra=batch.captureTrial('','spacing',Buffer.alloc(8*1024*1024))
+  assert.ok(extra)
+  const {token,options}=batch.finish('key',new Map())!
+  assert.deepEqual(options?.map(o=>o.mode),['large'])
+  assert.equal(cache.read(token,'key','large','',options![0].trial)!.png,Buffer.from('new').toString('base64'))
   cache.clear()
 })

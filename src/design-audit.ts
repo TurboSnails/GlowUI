@@ -15,6 +15,8 @@ type ButtonChoice = {value:string;slots:number[]}
 type Row = {
   status:Status; label:string; actual:string; expected:string; count:number; locations:IssueLocation[]
   recommendation?:Recommendation; choices?:string[]; gapNote?:string; gapProbe?:string; retryGap?:true
+  /** 等距字号按大、小两档主动试算。两档都不预填。 */
+  fontProbe?:[string,string]
   /** 已符合规范的间距只跟踪实测排列轴。出现误触后才记录估算下限并开放试算。 */
   gapAxis?:string; gapRisk?:number
   /** 行列同值时，另一方向单独试算。它复用这条验收记录，不再计入符合数。 */
@@ -24,6 +26,8 @@ type Row = {
   /** 主画面命中的位置和跨画面合并后实际选择的位置。编号按原验收组顺序，不能由请求扩展。 */
   buttonMain?:number[]; buttonSlots?:number[]
   buttonPairs?:ButtonPair[]; mainPairCount?:number; buttonAlternative?:ButtonChoice; jointAlternative?:ButtonChoice
+  /** 首选局部方案未通过时，按拥挤关系交替调整的备选范围。 */
+  buttonAlternates?:ButtonChoice[]
   /** 每档排列间距有独立的按钮范围。键只取自这一组的规范值。 */
   jointAlternatives?:Record<string,ButtonChoice>
 }
@@ -103,6 +107,11 @@ function recommend(row: Row, hits: AuditTarget[], minimum:number, maximum:number
     const reason=constrained?'按控件大小估算，间距至少需 '+px(minimum):
       fits.length<candidates.length?'按容器余量估算，间距最多可用 '+px(maximum):'最接近实测值'
     return {value,reason}
+  }
+  if (property==='font-size' && fits.length>=2) {
+    // closest 已按距离排序；这里仅处理同为最近且都在微调范围内的两档。
+    const [a,b]=fits.map(x=>x.value)
+    row.fontProbe=parseFloat(a)>parseFloat(b)?[a,b]:[b,a]
   }
 }
 
@@ -246,6 +255,7 @@ export function withGapAlerts(report:DesignAudit|undefined,layouts:GapLayout[],r
     const gapProbe=row.choices.find(v=>parseFloat(v)>=need) ?? row.choices.at(-1)
     const many=row.count>2
     const alternative=complete && slots.length>2 && gapProbe?sharedButtons(slots,edges,row.actual,gapProbe,row.choices):undefined
+    const alternates=alternative && gapProbe?alternatingButtons(slots,edges,row.actual,gapProbe,alternative):[]
     const jointAlternatives:Record<string,ButtonChoice>={}
     if (complete && slots.length>2) for (const gap of jointGaps(owner,row)) {
       const choice=jointButtons(slots,edges,row.actual,row.choices,owner.actual,gap)
@@ -257,6 +267,7 @@ export function withGapAlerts(report:DesignAudit|undefined,layouts:GapLayout[],r
     rows[index]={...row,gapProbe,count:slots.length,locations:slots.map(i=>row.locations[i]),buttonPairs:complete?edges:undefined,
       mainPairCount:row.buttonPairs?.length ?? 0,
       ...(many?{buttonSlots:slots}:{}),...(alternative?{buttonAlternative:alternative}:{}),
+      ...(alternates.length?{buttonAlternates:alternates}:{}),
       ...(joint?{jointAlternative:joint}:{}),
       ...(Object.keys(jointAlternatives).length?{jointAlternatives}:{}),
       gapNote:'保留原排列间距。'+scope+'每侧先试 '+gapProbe+'，以复查结果为准。'}
@@ -552,6 +563,43 @@ function sharedButtons(slots:number[],edges:ButtonPair[],actual:string,probe:str
     }
   }
   return best
+}
+
+// 交替加宽可以把增量分散到两端。按跨画面的相邻关系二分，不假设 DOM 顺序就是排列顺序。
+// 独立的一对、单端补不齐缺口或无法二分的连通分量沿用首选。整组最多再试两个范围。
+function alternatingButtons(slots:number[],edges:ButtonPair[],actual:string,probe:string,first:ButtonChoice) {
+  const increase=parseFloat(first.value)-parseFloat(actual)
+  const neighbors=new Map(slots.map(i=>[i,new Set<number>()]))
+  const forced=new Set<number>()
+  for (const [a,b,d] of edges) {
+    neighbors.get(a)!.add(b)
+    neighbors.get(b)!.add(a)
+    if (d>increase) forced.add(a).add(b)
+  }
+  const colors=new Map<number,boolean>(),fixed=new Set<number>()
+  for (const start of slots) {
+    if (colors.has(start)) continue
+    const group=new Set([start])
+    colors.set(start,false)
+    let keep=false
+    for (const i of group) {
+      if (forced.has(i)) keep=true
+      for (const j of neighbors.get(i)!) {
+        if (colors.get(j)===colors.get(i)) keep=true
+        else if (!colors.has(j)) {
+          colors.set(j,!colors.get(i))
+          group.add(j)
+        }
+      }
+    }
+    if (keep || group.size<=2) for (const i of group) fixed.add(i)
+  }
+  const original=new Set(first.slots),budget=slots.length*(parseFloat(probe)-parseFloat(actual))
+  return [true,false].flatMap(color=>{
+    const selected=slots.filter(i=>fixed.has(i)?original.has(i):colors.get(i)===color)
+    if (selected.length===slots.length || selected.length*increase>budget || selected.join(',')===first.slots.join(',')) return []
+    return [{value:first.value,slots:selected}]
+  }).sort((a,b)=>a.slots.length-b.slots.length)
 }
 
 // 与试算共用同一缺口公式。每对只列限制最严格的一次，保留它实际出现的画面。

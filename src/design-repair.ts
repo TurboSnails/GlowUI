@@ -15,8 +15,11 @@ export type DesignPick = { index: number; value: string; themes?: ThemeColors; b
 export const pickLimit=12
 
 // 联动建议只在对应的排列间距一起提交时有效，调整范围必须匹配服务端计划。
-function buttonPlan(report:DesignAudit,row:DesignAudit['rows'][number],picks:DesignPick[],locked?:string,gap?:string) {
-  if (gap===undefined) return locked?lockedButtonChoice(row,locked):row.buttonAlternative
+function buttonPlan(report:DesignAudit,row:DesignAudit['rows'][number],picks:DesignPick[],locked?:string,gap?:string,subset?:string) {
+  if (gap===undefined) {
+    if (locked) return lockedButtonChoice(row,locked)
+    return row.buttonAlternates?.find(p=>p.slots.join(',')===subset) ?? row.buttonAlternative
+  }
   const owner=row.buttonFor===undefined?undefined:report.rows[row.buttonFor]
   if (!owner?.gapRisk || typeof gap!=='string' || !jointGaps(owner,row).includes(gap) ||
       !picks.some(p=>p?.index===row.buttonFor && p.value===gap))
@@ -41,7 +44,7 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
     if (buttonGap!==undefined && !buttonSubset) throw new Error('联动的按钮范围已变化，请重新试算')
     if (buttonLocked!==undefined && (typeof buttonLocked!=='string' || !buttonLocked || !buttonSubset))
       throw new Error('锁定的按钮已变化，请重新试算')
-    const plan=buttonPlan(report,row,input,buttonLocked,buttonGap)
+    const plan=buttonPlan(report,row,input,buttonLocked,buttonGap,buttonSubset)
     if (buttonSubset!==undefined && (!plan || (!buttonScope && !buttonLocked) ||
         plan.slots.join(',')!==buttonSubset || value!==plan.value))
       throw new Error('需调整的按钮已变化，请重新选择并试算')
@@ -182,7 +185,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
       const actual=targets.get(row)!.flatMap(({node},i)=>protectedNodes.has(node.selector)?[old.buttonSlots?.[i] ?? i]:[]).join(',')
       if (actual!==buttonLocked) throw new Error('锁定的按钮已变化，请重新试算')
     }
-    const alternative=buttonPlan(report,old,picks,buttonLocked,buttonGap)
+    const alternative=buttonPlan(report,old,picks,buttonLocked,buttonGap,buttonSubset)
     const subset=buttonSubset!==undefined?new Set(alternative?.slots):undefined
     const slots=old.buttonSlots ?? [0,1]
     if (subset && (!subset.size || alternative?.value!==value ||
