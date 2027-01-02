@@ -1,15 +1,72 @@
 // 一条样式可以命中多个元素。按路径配对，不能按屏内位置或 e 编号猜测。
 import { closeSync, existsSync, openSync, readFileSync, readSync } from 'node:fs'
 import { join } from 'node:path'
-import { issueLocation, type Finding } from './check.ts'
+import { issueLocation, shiftRect, type Finding } from './check.ts'
 import { currentValue } from './patch.ts'
-import type { Measurement, Rect } from './measure.ts'
+import type { ButtonTargets } from './target-spacing.ts'
+import type { Measurement, Node, Rect } from './measure.ts'
 import { runDir, storedPath, type FitRecord, type Run } from './store.ts'
 
 export type ChangePosition = { before?: Rect; after?: Rect; from?: string; value?: string; order: number }
 
 type ShiftPoint={box:Rect;dx:number;dy:number}
-export type ShiftProof={limit:number;points:[ShiftPoint,ShiftPoint]}
+export type ShiftProof=({limit:number}|{neighbor:true}) & {points:[ShiftPoint,ShiftPoint]}
+
+function visiblePosition(m:Measurement,n:Node) {
+  if (!n.seen || n.shownRect) return
+  const {x,y,w,h}=shiftRect(m,n)
+  if (![x,y,w,h].every(Number.isFinite) || x<0 || y<0 || w<=0 || h<=0 || x+w>m.width || y+h>m.height) return
+  return {key:JSON.stringify([n.selector,n.tag,n.kind,n.text,n.image]),x,y,w,h}
+}
+
+function shiftPoint(width:number,height:number,original:Rect,r:Rect):ShiftPoint {
+  return {box:{x:100*r.x/width,y:100*r.y/height,w:100*r.w/width,h:100*r.h/height},
+    dx:r.x-original.x,dy:r.y-original.y}
+}
+
+const displacement=({dx,dy}:ShiftPoint)=>Math.max(Math.abs(dx),Math.abs(dy))
+
+// 局部和整组都通过时，找出相对原稿位移增加最多的组外元素。
+// 匹配信息仅用于本轮重放，截图缓存只接收两个数值框和位移。
+export function trackNeighbors(base:Measurement,full:Measurement,buttons:ButtonTargets) {
+  const {width,height}=base
+  if (!buttons.size || ![width,height].every(n=>Number.isFinite(n) && n>0) ||
+      full.width!==width || full.height!==height) return
+  function collect(m:Measurement) {
+    const found=new Map<string,ReturnType<typeof visiblePosition>>()
+    for (const n of m.nodes) {
+      const path=n.tapBox?.path ?? n.structure ?? n.selector
+      if (!path || !(n.text || n.image || n.tapBox)) continue
+      let owner=path
+      while (!buttons.has(owner) && owner.includes(' > ')) owner=owner.slice(0,owner.lastIndexOf(' > '))
+      if (buttons.has(owner)) continue
+      found.set(path,found.has(path)?undefined:visiblePosition(m,n))
+    }
+    return found
+  }
+  const originals=collect(base),starts=collect(full)
+  const pairs=[...originals].flatMap(([path,origin])=>{
+    const first=starts.get(path)
+    return origin && first && origin.key===first.key?[{path,origin,a:shiftPoint(width,height,origin,first)}]:[]
+  })
+  if (!pairs.length) return
+  return (partial:Measurement)=>{
+    if (partial.width!==width || partial.height!==height) return
+    const ends=collect(partial)
+    let largest=0,best:{full:number;partial:number;proof:ShiftProof}|undefined
+    for (const {path,origin,a} of pairs) {
+      const last=ends.get(path)
+      if (last?.key!==origin.key) continue
+      const b=shiftPoint(width,height,origin,last)
+      const from=displacement(a),to=displacement(b)
+      if (to-from>largest) {
+        largest=to-from
+        best={full:from,partial:to,proof:{neighbor:true,points:[a,b]}}
+      }
+    }
+    return best
+  }
+}
 
 // 两边都量相对原稿的位移。只追踪起点告警里的同一个元素，建议方案的最大位移可能来自别处。
 export function trackShift(base:Measurement,start:Measurement,finding:Finding) {
@@ -22,15 +79,7 @@ export function trackShift(base:Measurement,start:Measurement,finding:Finding) {
     if (m.width!==width || m.height!==height) return
     const hits=m.nodes.filter(n=>(n.structure ?? n.selector)===path)
     if (hits.length!==1) return
-    const [n]=hits
-    if (!n.seen || n.shownRect) return
-    const {x,w,h}=n.rect,y=n.rect.y-m.top
-    if (![x,y,w,h].every(Number.isFinite) || x<0 || y<0 || w<=0 || h<=0 || x+w>width || y+h>height) return
-    // 可点击控件另有未取整的视口坐标，三张图齐全时优先使用。
-    const tap=n.tapBox
-    const exact=tap && Math.abs(tap.x-x)<0.11 && Math.abs(tap.y-y)<0.11 &&
-      tap.x>=0 && tap.y>=0 && tap.w>0 && tap.h>0 && tap.x+tap.w<=width && tap.y+tap.h<=height?tap:undefined
-    return {key:JSON.stringify([n.selector,n.tag,n.kind,n.text,n.image]),x,y,w,h,exact}
+    return visiblePosition(m,hits[0])
   }
   const original=locate(base),current=locate(start)
   if (!original || !current || original.key!==current.key ||
@@ -39,14 +88,8 @@ export function trackShift(base:Measurement,start:Measurement,finding:Finding) {
   return (next:Measurement):ShiftProof|undefined=>{
     const last=locate(next)
     if (!last || last.key!==original.key) return
-    const [origin,first,second]=original.exact && current.exact && last.exact ?
-      [original.exact,current.exact,last.exact] : [original,current,last]
-    const point=(r:Rect):ShiftPoint=>({
-      box:{x:100*r.x/width,y:100*r.y/height,w:100*r.w/width,h:100*r.h/height},
-      dx:r.x-origin.x,dy:r.y-origin.y
-    })
-    const a=point(first),b=point(second)
-    if (Math.max(Math.abs(a.dx),Math.abs(a.dy))>limit && Math.max(Math.abs(b.dx),Math.abs(b.dy))<=limit)
+    const a=shiftPoint(width,height,original,current),b=shiftPoint(width,height,original,last)
+    if (displacement(a)>limit && displacement(b)<=limit)
       return {limit,points:[a,b]}
   }
 }

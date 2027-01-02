@@ -544,9 +544,11 @@ function sharedButtons(slots:number[],edges:ButtonPair[],actual:string,probe:str
     }
     coverCycles(remaining,keep)
     const selected=slots.filter(i=>keep.has(i))
-    if (selected.length*increase<cost) {
+    // 同样的总增量优先少动按钮。是否真的减少位移还需在每个画面复查。
+    const growth=selected.length*increase
+    if (growth<cost || (growth===cost && selected.length<(best?.slots.length ?? slots.length))) {
       best={value,slots:selected}
-      cost=selected.length*increase
+      cost=growth
     }
   }
   return best

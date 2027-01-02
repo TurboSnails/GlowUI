@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh">
+<meta charset="utf-8">
+<title>自习室预约</title>
+<style>
+  body { margin: 0; padding: 12px; color: #163432; font: 16px/1.5 sans-serif }
+  h1 { margin: 0 0 8px; font-size: 18px; text-align: center }
+  nav { display: flex; justify-content: center; align-items: center; gap: 8px }
+  button { flex: none; box-sizing: content-box; width: 14px; height: 22px; padding: 0; border: 0;
+           background: #dceee9; color: inherit; font: 10px/1.1 sans-serif }
+  a { font-size: 12px; line-height: 24px; color: #064c82 }
+  @media (max-width: 340px) {
+    button:nth-child(2), button:nth-child(3) { order: -2 }
+    a { order: -1 }
+    button:first-child, button:nth-child(4) { width: 18px }
+  }
+</style>
+<main>
+  <h1>预约时长（小时）</h1>
+  <nav aria-label="时长">
+    <button>1</button><button>2</button><button>3</button><button>4</button>
+    <a href="?rates">计费规则</a>
+  </nav>
+</main>
+</html>

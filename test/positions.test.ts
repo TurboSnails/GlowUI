@@ -1,6 +1,6 @@
 import { after, test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PNG } from 'pngjs'
@@ -9,7 +9,7 @@ import type { Measurement, Node } from '../src/measure.ts'
 const home = mkdtempSync(join(tmpdir(), 'glowui-positions-'))
 process.env.GLOWUI_HOME = home
 after(()=>rmSync(home,{recursive:true,force:true}))
-const { changeBoxes, positions, trackShift } = await import('../src/positions.ts')
+const { changeBoxes, positions, trackNeighbors, trackShift } = await import('../src/positions.ts')
 const { caseDir, newRun, saveRun, runDir, saveCase, writeJson } = await import('../src/store.ts')
 const { fit, merge } = await import('../src/pipeline.ts')
 const { withBrowser } = await import('../src/browser.ts')
@@ -193,4 +193,88 @@ test('位移对照固定起点告警的元素，分别扣除滚动量，缺图�
     assert.equal(compare(frame),undefined)
   assert.equal(trackShift(source,start,{...failure,shift:{...failure.shift,maximum:15}}),undefined)
   assert.equal(trackShift(source,shot(204,link(9,220),link(9,220)),failure),undefined)
+})
+
+test('日期栏只在 320px 超限，滚动后按浏览器实测值判断，截图倍率不改变读数',async()=>{
+  const {measurePage}=await import('../src/measure.ts')
+  const {readingShift}=await import('../src/check.ts')
+  const html=readFileSync(new URL('./fixtures/week-picker.html',import.meta.url),'utf8')
+    .replace('width: 14px','width: 14.3125px')
+    .replace('</style>','body{padding-top:192px;height:1600px}</style>')
+  await withBrowser(async browser=>{
+    for (const scale of [1,2]) {
+      const page=await browser.newPage({deviceScaleFactor:scale})
+      try {
+        await page.setContent(html)
+        const frame=async(gap:string,pad:number)=>{
+          await page.evaluate(([gap,pad])=>{
+            document.querySelector('nav')!.style.columnGap=gap
+            document.querySelectorAll('button:nth-child(even)').forEach(b=>(b as HTMLElement).style.paddingInline=pad+'px')
+            scrollTo(0,160)
+          },[gap,pad] as const)
+          const {m}=await measurePage(page,'preview',true,undefined,true)
+          const {x,y}=await page.locator('a').evaluate(a=>a.getBoundingClientRect().toJSON())
+          assert.equal(m.top,160)
+          return {m,x,y}
+        }
+        for (const width of [319,320,321]) {
+          await page.setViewportSize({width,height:640})
+          const base=await frame('8px',0)
+          const trial=await frame('calc(9.72px - abs(100vw - 320px) * 0.04)',0)
+          const distance=trial.x-base.x
+          assert.equal(distance>12,width===320)
+          const finding=readingShift(base.m,trial.m)
+          if (width!==320) {
+            assert.equal(finding,undefined)
+            continue
+          }
+          assert.equal(finding?.shift.maximum,distance)
+          const good=await frame('8.75px',1)
+          const proof=trackShift(base.m,trial.m,finding!)!(good.m)!
+          assert.deepEqual(proof.points.map(p=>[p.dx,p.dy]),[[distance,0],[good.x-base.x,0]])
+          assert.equal(proof.points[0].box.y,100*trial.y/640)
+        }
+      } finally {await page.close()}
+    }
+  })
+})
+
+test('组外位移比较选增量最大的同一元素，排除按钮及子节点、身份不明和裁切位置，不回传原文',()=>{
+  const group='body > nav > button'
+  const buttons=new Map([[group,new Map()]])
+  const text=(x:number,y:number)=>({...node('#private',x,y),text:'内部内容'})
+  const picture=(x:number,y:number)=>({...node('#thumbnail',x,y),image:'private.png'})
+  const inside=(x:number,y:number)=>({...node('#title',x,y),text:'时长',structure:group+' > span'})
+  const base=shot(200,text(40,210),picture(60,220),inside(10,220))
+  const full=shot(230,text(31,240),picture(60,251),inside(10,250))
+  const partial=shot(300,text(30,310),picture(60,315.75),inside(22,320))
+  const compare=trackNeighbors(base,full,buttons)!
+  const outcome=compare(partial)!
+  // 文字位移从 9 到 10。图片位移从 1 到 4.25，增量更大，滚动量不应影响结果。
+  assert.deepEqual(outcome,{full:1,partial:4.25,proof:{neighbor:true,points:[
+    {box:{x:30,y:21,w:10,h:20},dx:0,dy:1},
+    {box:{x:30,y:15.75,w:10,h:20},dx:0,dy:-4.25}
+  ]}})
+  assert.doesNotMatch(JSON.stringify(outcome),/private|thumbnail|内部|时长|selector/)
+  const moved=text(51,310)
+  for (const next of [base,full,shot(300,inside(25,320)),shot(300,text(49,310)),
+    shot(300,moved,moved),shot(300,{...moved,text:'换了'}),shot(300,{...moved,shownRect:moved.rect}),
+    shot(300,{...moved,seen:false}),shot(300,text(-1,310)),{...partial,height:99}])
+    assert.equal(compare(next),undefined)
+  assert.equal(trackNeighbors(shot(0,text(40,10),text(40,10)),full,buttons),undefined)
+})
+
+test('按钮内部即使另有稳定 ID 和图标，也不会冒充组外受影响元素',async()=>{
+  const {measure}=await import('../src/measure.ts')
+  await withBrowser(async browser=>{
+    const page=await browser.newPage()
+    try {
+      await page.setContent('<button id="date"><span id="time">1</span><svg id="clock" width="12" height="12"><circle r="4"/></svg></button>')
+      const base=await measure(page,'preview')
+      const path=base.nodes.find(n=>n.tag==='button')!.tapBox!.path
+      const track=trackNeighbors(base,base,new Map([[path,new Map()]]))
+      await page.addStyleTag({content:'button{padding-inline:10px}'})
+      assert.equal(track?.(await measure(page,'preview')),undefined)
+    } finally {await page.close()}
+  })
 })

@@ -202,20 +202,32 @@ export function condense(list: Finding[]): Finding[] {
 
 const sameWords=(bt:Node[],nt:Node[])=>bt.length===nt.length && bt.every((n,i)=>norm(n.text)===norm(nt[i].text))
 
+export function shiftRect(m:Measurement,n:Node):Rect {
+  return n.shiftBox ?? n.tapBox ?? {...n.rect,y:n.rect.y-m.top}
+}
+
+function shiftPixels(px:number,limit:number) {
+  const rounded=Math.round(px*100)/100
+  // 很小的超限也要能从数字看出来。
+  return rounded>limit?rounded:px
+}
+
 function shiftFinding(base:Measurement,next:Measurement,limit:number,bt:Node[],nt:Node[],bi:Node[],ni:Node[]) {
   let count=0,maximum=limit,largest:Node|undefined,original:Node|undefined
   function compare(b:Node,n:Node) {
     if (!onScreen(base,b)) return
-    const d=Math.max(Math.abs(b.rect.x-n.rect.x),Math.abs(b.rect.y-base.top-(n.rect.y-next.top)))
+    const from=shiftRect(base,b),to=shiftRect(next,n)
+    const d=Math.max(Math.abs(from.x-to.x),Math.abs(from.y-to.y))
     if (d>limit) count++
     if (d>maximum) {maximum=d;largest=n;original=b}
   }
   bt.forEach((b,i)=>compare(b,nt[i]))
-  if (bi.length===ni.length) bi.forEach((b,i)=>compare(b,ni[i]))
+  // 带背景图的文字已按文字序列核对过。
+  if (bi.length===ni.length) bi.forEach((b,i)=>{if (!b.text) compare(b,ni[i])})
   if (!largest || !original) return
   const target=largest.structure?{...largest,selector:largest.structure}:largest
   return {rule:'layout-shift',level:'fail' as const,locations:[issueLocation(next,target)],shift:{count,maximum,limit},
-    message:count+' 个元素位移超过 '+limit+'px，最大 '+maximum.toFixed(0)+'px：'+(original.text || original.structure || original.selector)}
+    message:count+' 个元素位移超过 '+limit+'px，最大 '+shiftPixels(maximum,limit)+'px：'+(original.text || original.structure || original.selector)}
 }
 
 // 仅对同一种阅读设置的修正前后画面比较。放大文字本身造成的重排不在此处检查。
@@ -226,7 +238,7 @@ export function readingShift(before:Measurement,after:Measurement) {
 
 // 预览只传数值，不回传原文或选择器。
 export function shiftWarning({count,limit,maximum}:NonNullable<Finding['shift']>) {
-  return count+' 个元素位移超过 '+limit+'px，最大位移 '+Math.ceil(maximum*100)/100+'px。'
+  return count+' 个元素位移超过 '+limit+'px，最大位移 '+shiftPixels(maximum,limit)+'px。'
 }
 
 export function check(base: Measurement, next: Measurement, opt: CheckOptions = DEFAULT_CHECK): Finding[] {

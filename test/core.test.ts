@@ -317,3 +317,22 @@ test('跨轮组合保留未覆盖项，首次参与的新元素使用自己的�
   assert.match(merged[2].label,/2 处同类/)
   assert.equal(before[0].selectors.length,3)
 })
+
+test('文字、背景图和独立图片以浏览器坐标核对位移，刚好 12px 通过，超限不被取整隐藏',async()=>{
+  const {readingShift,shiftWarning}=await import('../src/check.ts')
+  const {trackShift}=await import('../src/positions.ts')
+  const page=(x:number,y:number)=>`<style>body{margin:0} p,svg{position:absolute;left:${x}px;margin:0}
+    p{top:10px;background-image:url("data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==")}
+    svg{top:${y}px}</style><p>确认订单</p><svg width="20" height="20"><rect width="20" height="20"/></svg>`
+  const [{m:base},{m:over},{m:equal}]=await measureAll([page(10,55),page(22.015625,67.03125),page(22,67)])
+  const f=check(base,over).find(x=>x.rule==='layout-shift')
+  assert.deepEqual(f?.shift,{count:2,maximum:12.03125,limit:12})
+  assert.deepEqual(readingShift(base,over),f)
+  assert.match(f!.message,/最大 12\.03px/)
+  assert.match(shiftWarning(f!.shift!),/最大位移 12\.03px/)
+  assert.deepEqual(trackShift(base,over,f!)!(equal)?.points.map(p=>p.dy),[12.03125,12])
+  assert.equal(readingShift(base,equal),undefined)
+  assert.ok(!rules(check(base,equal)).includes('layout-shift'))
+  assert.equal(check(base,over,{maxShift:12.015625,maxHeightChange:24}).find(x=>x.shift)?.shift?.count,1)
+  assert.match(shiftWarning({count:1,maximum:12.001,limit:12}),/最大位移 12\.001px/)
+})

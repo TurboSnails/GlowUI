@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { withBrowser } from '../src/browser.ts'
 import { measure, measurePage, type Measurement } from '../src/measure.ts'
-import { buttonBox, clippedTargets, crowdedTargets, gapKey, gapSampleGroup, gapSamples, measureSpaces, mergeGapHints, targetCrowding, type ButtonTargets, type TargetTrace } from '../src/target-spacing.ts'
+import { buttonBox, buttonShift, clippedTargets, crowdedTargets, gapKey, gapSampleGroup, gapSamples, measureSpaces, mergeGapHints, targetCrowding, type ButtonTargets, type TargetTrace } from '../src/target-spacing.ts'
 
 test('竖排控件交换位置后仍按原控件配对，原图缺一项时不猜位置',async()=>{
   await withBrowser(async b=>{
@@ -433,6 +433,35 @@ test('按钮内边距复查只要求本对消除旧风险，和第三个控件�
       const worse=review(await measure(page,'preview'))
       assert.equal(worse?.pairs.length,2)
       assert.ok(worse?.selectors.has('#submit'))
+    } finally {await page.close()}
+  })
+})
+
+test('整组和局部方案按同一组按钮比较，计入未改动的邻居，控件缺失、重复或换名时放弃比较',async()=>{
+  const html=readFileSync(new URL('./fixtures/visit-periods.html',import.meta.url),'utf8')
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({deviceScaleFactor:2})
+    try {
+      for (const width of [390,320]) {
+        await page.setViewportSize({width,height:740})
+        const frame=async(css:string)=>{
+          await page.setContent(html)
+          if (css) await page.addStyleTag({content:css})
+          return measure(page,'preview')
+        }
+        const base=await frame(''),full=await frame('button{padding-inline:1px}')
+        const partial=await frame('button:nth-child(2),button:nth-child(3){padding-inline:2px}')
+        const nodes=base.nodes.filter(n=>n.tag==='button')
+        const buttons:ButtonTargets=new Map(nodes.map((node,i)=>[node.tapBox!.path,
+          new Map([['x',{index:0,css:2,...(i===0 || i===3?{unchanged:true as const}:{})}]])]))
+        assert.equal(buttonShift(base,full,buttons),width===390?4:6)
+        assert.equal(buttonShift(base,partial,buttons),width===390?4:8)
+        const item=partial.nodes.find(n=>n.tag==='button')!
+        for (const m of [{...partial,nodes:partial.nodes.filter(n=>n!==item)},
+          {...partial,nodes:[...partial.nodes,item]}, {...partial,width:width+1},
+          {...partial,nodes:partial.nodes.map(n=>n===item?{...n,text:'已售完'}:n)}])
+          assert.equal(buttonShift(base,m,buttons),undefined)
+      }
     } finally {await page.close()}
   })
 })

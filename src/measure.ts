@@ -34,6 +34,8 @@ export type Node = {
   control?: boolean
   /** 规范验收和修正时记录可命中控件的精确视口坐标。间距边界不能按截图倍率或四舍五入后的框判断。 */
   tapBox?: Rect & { path:string }
+  /** 位移检查所需的未舍入坐标。可复用 tapBox 或常规矩形时省略。 */
+  shiftBox?: Rect
   /** 隐藏溢出导致控件外框被裁切，供修正前后按结构配对。 */
   clippedTapPath?: string
   /** 单边裁切时记录实际容器和可尝试收紧的对侧内边距。仅用于预览试算。 */
@@ -801,7 +803,8 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
             return target && target!==el && document.body.contains(target) ? selectorOf(target,true) : ''
           })
         : undefined
-      const structure = paths && selector.startsWith('#') ? selectorOf(el,true) : undefined
+      // 按钮内带独立 ID 的图标和文字也要能回到所属按钮，避免重复计入组外位移。
+      const structure = selector.startsWith('#') && (paths || targets && el.closest('button')) ? selectorOf(el,true) : undefined
       const gapLayout=/flex|grid/.test(s.display)
       const gapFlow=targets && gapLayout && (s.rowGap!=='normal' || s.columnGap!=='normal') ?
         {path:structure ?? (selector.startsWith('#')?selectorOf(el,true):selector), vertical:s.writingMode!=='horizontal-tb',cap:gapCap(el,r,s)} : undefined
@@ -818,7 +821,12 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
           control.sharedLabel=control.sharedLabel===undefined && !control.text ? nodes.length : -1
         }
       }
+      const rect=box(r), x=r.x+leftOffset
+      // 先舍入再相减会把 12.03125px 误判成 12px。纵坐标直接取视口值，避免重复扣除滚动量。
+      const shiftBox=tap ? leftOffset!==0 :
+        x!==rect.x || r.y!==rect.y-round(down) || r.width!==rect.w || r.height!==rect.h
       nodes.push({
+        ...(shiftBox ? {shiftBox:{x,y:r.y,w:r.width,h:r.height}} : {}),
         ...(structure ? {structure} : {}),
         ...(entry ? {tabEntry:entry} : {}),
         ...(graphic ? {graphic:true} : {}),
@@ -834,7 +842,7 @@ export async function measurePage(page:Page,forReading:ReadingMeasurement,withPa
         image: isImg ? el.currentSrc || el.src : el.tagName.toLowerCase() === 'svg' ? 'svg:' + digest(shapeOf(el)) : bg ?? before.image ?? after.image,
         usesColor: el.tagName.toLowerCase() === 'svg' && /currentcolor/i.test(el.outerHTML),
         imageBroken: isImg && el.naturalWidth === 0,
-        rect: box(r), ...(shownRect ? { shownRect } : {}), seen, pinned: pinned(el), textRect: textRect && box(textRect), shownText: shownText && box(shownText), clipped: round(Math.max(0, clipped)),
+        rect, ...(shownRect ? { shownRect } : {}), seen, pinned: pinned(el), textRect: textRect && box(textRect), shownText: shownText && box(shownText), clipped: round(Math.max(0, clipped)),
         ...(tightLines ? { tightLines } : {}),
         ...(readingControl ? {readingControl} : {}),
         ...(tap ? {tapBox:tap} : {}),

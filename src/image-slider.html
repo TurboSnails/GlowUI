@@ -58,7 +58,7 @@ function compareSize(title, width, src, labels={expected:'设计稿',actual:'实
     const focus=trialCrop(boxes,width,issue.height,true)
     if (focus) {
       spots ??=[]
-      spots.unshift({position:'位移超限的元素',crop:{...focus,shift:true},count:0})
+      spots.unshift({position:issue.shift.neighbor?'位移增加的组外元素':'位移超限的元素',crop:{...focus,shift:true},count:0})
     }
   }
   if (overview && spots) spots.unshift({position:'整组按钮',crop:overview,count:0})
@@ -98,12 +98,13 @@ function buttonMarkers(marks,frames,controls) {
   toggle.onchange=()=>layers.forEach(layer=>layer.hidden=!toggle.checked)
   return label
 }
-function shiftMarkers({points,limit},frames,controls) {
+function shiftMarkers({points,limit,neighbor},frames,controls) {
   const toggle=el('input',{type:'checkbox',checked:true})
-  const label=el('label',{className:'proof-toggle'},toggle,'标出位移超限的元素')
+  const label=el('label',{className:'proof-toggle'},toggle,neighbor?'标出位移增加的组外元素':'标出位移超限的元素')
   controls.append(label)
   const distance=(n,positive,negative)=>{
-    const px=Math.abs(n),rounded=Math.round(px*100)/100
+    const px=Math.abs(n),nearest=Math.round(px*100)/100
+    const rounded=(!neighbor && (px>limit)!==(nearest>limit)) || nearest===0?px:nearest
     return n?(n>0?positive:negative)+'移 '+(Math.abs(rounded-px)>1e-6?'约 ':'')+rounded+'px':''
   }
   const marks=points.map(({box,dx,dy},i)=>{
@@ -112,7 +113,8 @@ function shiftMarkers({points,limit},frames,controls) {
     const layer=el('div',{className:'shift-layer','aria-hidden':'true'},mark)
     frames[i].prepend(layer)
     const move=[distance(dx,'右','左'),distance(dy,'下','上')].filter(Boolean).join('、')
-    const text=el('span',{className:'distance'},'虚线框 · '+(move?'较原稿'+move:'与原稿同位置')+'（上限 '+limit+'px）')
+    const text=el('span',{className:'distance'},(neighbor?'虚线框 · 组外元素':'虚线框 · ')+
+      (move?'较原稿'+move:'与原稿同位置')+(neighbor?'':'（上限 '+limit+'px）'))
     frames[i].previousElementSibling.append(text)
     return {layer,text}
   })

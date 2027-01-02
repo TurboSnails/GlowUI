@@ -37,6 +37,31 @@ const displayLimit=50
 // 控件被裁掉后不会再进入间距计算。不能把这种情况当成间距已修好。
 // 仅在重放期间按两个按钮的结构路径和物理方向匹配，不将路径写入间距实测记录。
 export type ButtonTargets=Map<string,Map<string,{index:number;css:number;unchanged?:true}>>
+
+// 整组与局部试算使用相同的按钮集合。保留内边距的邻居也可能被挤动。
+export function buttonShift(before:Measurement,after:Measurement,buttons:ButtonTargets) {
+  if (!buttons.size || before.width!==after.width || before.height!==after.height) return
+  const locate=(m:Measurement)=>{
+    const found=new Map<string,Node>()
+    for (const n of m.nodes) {
+      const path=n.tapBox?.path
+      if (!path || !buttons.has(path)) continue
+      if (n.tag!=='button' || found.has(path)) return
+      found.set(path,n)
+    }
+    if (found.size===buttons.size) return found
+  }
+  const start=locate(before),end=locate(after)
+  if (!start || !end) return
+  let maximum=0
+  for (const [path,a] of start) {
+    const b=end.get(path)!
+    if (a.selector!==b.selector || a.kind!==b.kind || a.text!==b.text || a.image!==b.image) return
+    maximum=Math.max(maximum,Math.abs(a.tapBox!.x-b.tapBox!.x),Math.abs(a.tapBox!.y-b.tapBox!.y))
+  }
+  if (Number.isFinite(maximum)) return maximum
+}
+
 type SelectedGaps=ReadonlyMap<string,number>|ReadonlySet<string>
 export function clippedTargets(before:Measurement,after:Measurement,selected?:SelectedGaps,buttons?:ButtonTargets):Finding | undefined {
   const clipped=after.nodes.filter(n=>n.clippedTapPath)

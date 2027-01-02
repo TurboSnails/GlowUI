@@ -7,7 +7,7 @@ import { buttonFallback, deferralPlans, designPatch, designPicks, gapMinimums, i
 import type { VariantGap } from './variants.ts'
 import { saveStyles } from './consistency.ts'
 import { provenSelectors, saveThemeProof, themeName, type ThemeProof } from './theme-proof.ts'
-import { changeBoxes, trackShift } from './positions.ts'
+import { changeBoxes, trackNeighbors, trackShift, type ShiftProof } from './positions.ts'
 import { compareKeyboard, walkKeyboard } from './keyboard.ts'
 import { motionFindings, type MotionSample } from './motion.ts'
 import { auditFindings, auditPage, distinctAudit, type AuditItem } from './audit.ts'
@@ -17,7 +17,7 @@ import { PNG } from 'pngjs'
 import { runAgent, type AgentId } from './agents.ts'
 import { planWidths, type Size } from './breakpoints.ts'
 import { pointerBlocks, pointerFindings, type PointerBlock } from './pointer.ts'
-import { buttonBox, clippedTargets, gapKey, gapSampleGroup, gapSamples, measureSpaces, mergeGapHints, readingTargetFindings, repairedGapFindings, targetCrowding, type ButtonTargets, type GapSample, type TargetTrace, type GapHints, type TargetPair } from './target-spacing.ts'
+import { buttonBox, buttonShift, clippedTargets, gapKey, gapSampleGroup, gapSamples, measureSpaces, mergeGapHints, readingTargetFindings, repairedGapFindings, targetCrowding, type ButtonTargets, type GapSample, type TargetTrace, type GapHints, type TargetPair } from './target-spacing.ts'
 import { collectImageNames, imageNameFindings, noteVariableImages } from './image-names.ts'
 import { brokenControlErrors, collectControls, noteVariableControls, semanticFindings, type Control } from './controls.ts'
 import { issueIndex, lastBatch, reviewOriginal } from './fit-comparison.ts'
@@ -1136,6 +1136,40 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const tracked=new Map<string,Partial<Record<TrialMode,Tracking>>>()
       type ViewSample=GapSample & {size:string;mode:TrialMode}
       const samples=new Map<number,ViewSample[]>()
+      // 仅为单组留空试算保留局部备选。逐画面比较，同一尺寸的不同阅读模式不能彼此抵消。
+      const probe=picks.length===1 && batch.blank.has(picks[0].index) && picks[0].buttonScope && !picks[0].buttonSubset &&
+        picks[0].value===parent.designAudit!.rows[picks[0].index].gapProbe
+      const smaller=probe?selected.patch.numbers.flat().find(p=>p.buttonSubset && p.index===picks[0].index):undefined
+      const groupShifts=new Map<string,{full:number;partial?:number;compare?:ReturnType<typeof trackNeighbors>;proof?:ShiftProof}>()
+      let neighbor:{size:string;mode:TrialMode;full:number;partial:number}|undefined
+      let fullShift=0,partialShift=0
+      const compareGroup=(key:string,view:View,full:boolean)=>{
+        for (const mode of ['normal',...readingModes] as const) {
+          const frame=mode==='normal'?view:view.display?.(mode)
+          if (!frame) continue
+          const shift=buttonShift(frame.from.m,frame.next.m,selected.patch.buttonTargets)
+          if (shift===undefined) return false
+          const id=mode+'/'+key
+          if (full) {
+            groupShifts.set(id,{full:shift,compare:trackNeighbors(frame.from.m,frame.next.m,selected.patch.buttonTargets)})
+            fullShift=Math.max(fullShift,shift)
+          } else {
+            const original=groupShifts.get(id)
+            if (!original || shift>original.full) return false
+            original.partial=shift
+            partialShift=Math.max(partialShift,shift)
+            const other=original.compare?.(frame.next.m)
+            delete original.compare
+            if (other) {
+              original.proof=other.proof
+              if (!neighbor || other.partial-other.full>neighbor.partial-neighbor.full)
+                neighbor={size:key,mode,full:other.full,partial:other.partial}
+            }
+          }
+        }
+        return true
+      }
+      let canCompare=!!smaller
       let hasWarnings=false
       function sampleGaps(size:string,mode:TrialMode,frame:FrameView) {
         for (const [index,item] of gapSamples(frame.from.m,frame.next.m,selected.patch.gapTargets,selected.patch.buttonTargets)) {
@@ -1215,6 +1249,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         }
         scores.set(size,{review:current.review,unknown:current.unknown})
         hasWarnings ||= warnings.length>0
+        if (canCompare) canCompare=!hasWarnings && compareGroup(size,view,true)
         layoutRisk ||= layout || risks.some(r=>r.mode!=='normal')
         const info={previous:previous.review,review:current.review,pageDark:next.m.pageTheme?.dark}
         if (batch.capture) {
@@ -1280,9 +1315,9 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       }
       if (complete && !layoutRisk) planColors([],trial)
       let contrastBlocked=false
-      let buttonComparison:{changes:DesignPick[]}|undefined
+      let buttonComparison:{changes:DesignPick[];shifts?:{trial:number;full:number;partial:number}[]}|undefined
       const rejected:{changes:DesignPick[];size:string;mode:TrialMode;reason:string;trial?:number}[]=[]
-      const testValues=async(replacements:DesignPick[],allowColor:boolean,scope?:ScopeTrial,onFailure?:(frame:FrameView)=>void)=>{
+      const testValues=async(replacements:DesignPick[],purpose:'verify'|'dimension'|'fewer',scope?:ScopeTrial,onFailure?:(frame:FrameView)=>void)=>{
         try {
           const values=picks.filter(p=>p.index!==scope?.index).map(p=>replacements.find(r=>r.index===p.index) ?? p)
           // 额外颜色或内边距只用于临时复核。用户选择和另存请求均保持原样。
@@ -1290,7 +1325,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           const attempt=await apply(designPicks(parent.designAudit,values))
           const colors=inkTrial(attempt.patch)
           // 同一轮可能有多个独立的替代值。只为首个通过全部画面的缩小范围建议保留对照。
-          const buttons=!scope && allowColor && !buttonComparison && replacements.some(p=>p.buttonSubset)
+          const allowColor=purpose==='dimension'
+          const buttons=!scope && (allowColor || purpose==='fewer') && !buttonComparison && replacements.some(p=>p.buttonSubset)
           const markSwap=scope?.swap && replacements.some(p=>p.buttonSubset && p.buttonScope)
           const option=scope?batch.capture?.beginOption(scope.index===undefined || scope.swap?'padding':'deferred',
             markSwap?[scope.swap!.buttonIndex]:[]):
@@ -1300,11 +1336,13 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           function accepts(key:string,view:View) {
             const issue=assess(key,view,attempt,colors,scope)
             if (!issue) {
+              if (purpose==='fewer' && !compareGroup(key,view,false)) return false
               if (option) {
                 const capture=(mode:TrialMode,next:ThemeFrame)=>{
                   const trace=tracked.get(key)?.[mode]
+                  const shift=purpose==='fewer'?groupShifts.get(mode+'/'+key)?.proof:trace?.shift?.(next.m)
                   option.capture(key,mode,next.png,measureSpaces(next.m,trace?.traces),
-                    buttons || markSwap?buttonBox(next.m,attempt.patch.buttonTargets):undefined,trace?.shift?.(next.m))
+                    buttons || markSwap?buttonBox(next.m,attempt.patch.buttonTargets):undefined,shift)
                 }
                 capture('normal',view.next)
                 if (view.display) for (const mode of readingModes) capture(mode,view.display(mode).next)
@@ -1345,8 +1383,14 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       if (surfaceChanges.length) {
         ensureFresh()
         batch.send({testingBackground:surfaceChanges})
-        const verified=await testValues(surfaceChanges,false)
+        const verified=await testValues(surfaceChanges,'verify')
         if (verified) background={changes:surfaceChanges,evidence:trial.evidence(verified.minima,true)}
+      }
+      let fewerButtons
+      if (complete && canCompare && smaller) {
+        ensureFresh()
+        batch.send({testingFewer:smaller})
+        if (await testValues([smaller],'fewer')) fewerButtons={pick:smaller,fullShift,partialShift,neighbor}
       }
       const groups=selected.patch.numbers
       const minimums=gapMinimums(selected.patch.gapTargets,gaps)
@@ -1356,7 +1400,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         batch.send(replacements.length===1 ? {testing:replacements[0],step,limit} :
           replacements.length===2 ? {testingPair:replacements,step,limit} : {testingBundle:replacements,step,limit})
         let hint:ReturnType<typeof paddingAfterClip>
-        const passed=await testValues(replacements,true,undefined,({from,next})=>{
+        const passed=await testValues(replacements,'dimension',undefined,({from,next})=>{
           if (replacements.length===1 && minimums.has(replacements[0].index))
             hint=paddingAfterClip(from.m,next.m,selected.patch,replacements[0],true)
         })
@@ -1373,7 +1417,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         for (const [i,{changes,colors,added}] of plan.entries()) {
           ensureFresh()
           batch.send({...(added.length?{testingExtension:true}:{testingMix:changes}),step:i+1,limit:plan.length})
-          const verified=await testValues(changes,false)
+          const verified=await testValues(changes,'verify')
           const proof=verified?colors.evidence(verified.minima,false,changes):[]
           if (added.length) {
             if (verified) extension={added,changes,evidence:proof}
@@ -1391,7 +1435,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         if (plan.length) {
           ensureFresh()
           batch.send({testingThemes:true})
-          if (await testValues(plan,false)) themed=plan
+          if (await testValues(plan,'verify')) themed=plan
         }
       }
       let deferred:PartialTrial|undefined
@@ -1403,7 +1447,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           ensureFresh()
           batch.send({testingPadding:true})
           const candidate={...paddingPlan,previous:0,review:0}
-          if (await testValues(candidate.changes,false,candidate)) paddingExtension=candidate
+          if (await testValues(candidate.changes,'verify',candidate)) paddingExtension=candidate
         }
         // 加宽后仍拥挤，或误触虽消失却引起位移、裁切等风险。后者按原画面的缺口试算。
         const index=picks[0].index
@@ -1416,7 +1460,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
             const changes=gap && gap.value!==picks[0].value?[pick,gap]:[pick]
             batch.send({testingButtons:pick,joint,gap})
             const swap:SwapCheck={axes:new Set(selected.patch.gapTargets.keys()),buttonIndex:pick.index}
-            if (await testValues(changes,false,{index:joint?undefined:index,swap,previous:0,review:0})) {
+            if (await testValues(changes,'verify',{index:joint?undefined:index,swap,previous:0,review:0})) {
               buttonSwap={index,changes,joint,sample:swap.sample}
               break
             }
@@ -1427,7 +1471,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           ensureFresh()
           batch.send({testingDeferred:plan.index,step:i+1,limit:plans.length})
           const candidate={...plan,tried:i+1,previous:0,review:0}
-          if (await testValues(plan.changes,false,candidate)) {
+          if (await testValues(plan.changes,'verify',candidate)) {
             deferred=candidate
             break
           }
@@ -1437,6 +1481,13 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       if (complete) verifyScreens(evidence)
       if (batchKey && batchKey!==snapshotBase(parent,spec,requested)) throw new Error('检查期间方案已变化，请重新检查。')
       const captures=complete && batchKey?batch.capture?.finish(adjusted.length?snapshotBase(parent,spec,picks):batchKey,evidence,minimums):undefined
+      // 只附上本次实际保留的对照图读数。摘要最大值可能来自别的画面。
+      if (fewerButtons && buttonComparison && captures?.options) {
+        buttonComparison.shifts=captures.options.flatMap(({size,mode,trial})=>{
+          const move=groupShifts.get(mode+'/'+size)
+          return move?.partial===undefined?[]:[{trial,full:move.full,partial:move.partial}]
+        })
+      }
       const measured=captures && !hasWarnings?picks.flatMap(({index})=>
         gapSampleGroup(samples.get(index) ?? [],captures.sizes) ?? []):[]
       const relatedBlocked=relatedRisk && !background && !extension && !mixed?.changes.length && !verifiedLayout
@@ -1446,7 +1497,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         const minimum=minimums.get(index)
         return minimum && parseFloat(value)>=minimum ? [{index,minimum:Math.ceil(minimum*100)/100}] : []
       })
-      batch.send({done:true,complete,captures,buttonComparison:captures?.options?.[0]?.kind==='buttons'?buttonComparison:undefined,
+      batch.send({done:true,complete,captures,fewerButtons,buttonComparison:captures?.options?.[0]?.kind==='buttons'?buttonComparison:undefined,
         gapSamples:measured.length?measured:undefined,dimensions,deferred,paddingExtension,buttonSwap,rejected:complete && rejected.length?rejected:undefined,
         gapEstimates:estimates.length?estimates:undefined,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,themed,...colors})
     }

@@ -215,20 +215,23 @@ function trialCaptions(rows,picks,first,second) {
   return choices.map(values=>diff.map(({index})=>designFieldName(rows,diff,index)+' '+(values.get(index) ?? '原值')).join(' · '))
 }
 
+const buttonShiftText=n=>+n.toFixed(3)+'px'
+const trialReading=size=>/^(theme\/)?reading\//.test(size)
+const trialScreen=(screens,{size,mode})=>screens.get(size)+(trialReading(size)?' · '+({normal:'原字号',large:'字号 200%',spacing:'加大间距'})[mode]:'')
+
 // 同一批次的建议和失败试算共享只读入口，切换画面或改选后丢弃迟到的响应。
-function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferred,buttonComparison,buttonSwap},rows,picks,screens,source,expired,open,links,baseline) {
+function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferred,buttonComparison,buttonSwap,fewerButtons},rows,picks,screens,source,expired,open,links,baseline) {
   const {token,options=[]}=captures ?? {}
   let latest=0
   const notes=el('div',{className:'scope',role:'status'})
-  const reading=size=>/^(theme\/)?reading\//.test(size)
-  const whereOf=({size,mode})=>screens.get(size)+(reading(size)?' · '+({normal:'原字号',large:'字号 200%',spacing:'加大间距'})[mode]:'')
+  const whereOf=item=>trialScreen(screens,item)
   async function view(button,{size,mode,trial,kind},title,labels,reason,captions) {
     const ticket=++latest
     const current=()=>ticket===latest && button.isConnected
     notes.textContent='正在读取本次试算截图…'
     try {
       const response=await fetch('/api/previewDesign',{method:'POST',headers:{'content-type':'application/json'},
-        body:JSON.stringify({...source(),picks,size:size || undefined,mode:reading(size)?mode:undefined,snapshot:token,trial})})
+        body:JSON.stringify({...source(),picks,size:size || undefined,mode:trialReading(size)?mode:undefined,snapshot:token,trial})})
       const data=await response.json()
       if (!current()) return
       if (!response.ok || data.snapshot!==token || data.trial!==trial || data.kind!==kind || !data.fromBatch)
@@ -245,10 +248,12 @@ function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferre
   if (options.length && token) {
     const {kind}=options[0]
     const buttons=kind==='buttons'
-    const labels={before:kind==='both'?'暂缓一组':baseline,png:buttons?'建议方案':kind==='deferred'?'暂缓一组':buttonSwap?.joint?'间距和按钮一起改':buttonSwap?'改用按钮内边距':'加选内边距'}
+    const neighbor=fewerButtons?.neighbor
+    const labels=neighbor?{before:'整组调整（推荐）',png:'局部调整'}:
+      {before:kind==='both'?'暂缓一组':baseline,png:buttons?'建议方案':kind==='deferred'?'暂缓一组':buttonSwap?.joint?'间距和按钮一起改':buttonSwap?'改用按钮内边距':'加选内边距'}
     const captions=trialCaptions(rows,picks,kind==='both'?deferred:undefined,buttons?buttonComparison:buttonSwap ?? paddingExtension ?? deferred)
     const gap=buttonSwap?.index ?? paddingExtension?.padding[0]?.gap ?? deferred?.index
-    const location=captures.gapLocations?.find(x=>x.index===gap)
+    const location=neighbor ?? captures.gapLocations?.find(x=>x.index===gap)
     const caption=o=>whereOf(o)+(o.hasShift?' · 可核对位移':'')
     const menu=el('select',{'aria-label':'建议对照画面'},options.map(o=>el('option',{},caption(o))))
     const index=options.findIndex(o=>o.size===location?.size && o.mode===location.mode)
@@ -258,7 +263,9 @@ function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferre
     const button=el('button',{type:'button'},buttons?'对照按钮调整':kind==='both'?'对照两个方案':'对照建议')
     button.onclick=()=>{
       const option=options[menu.selectedIndex]
-      view(button,option,whereOf(option),labels,'查看不会改动勾选。',captions)
+      const move=buttonComparison?.shifts?.find(x=>x.trial===option.trial)
+      const details=move?captions.map((text,i)=>text+' · 本组较原稿最大位移 '+buttonShiftText(i?move.partial:move.full)):captions
+      view(button,option,whereOf(option),labels,'查看不会改动勾选。',details)
     }
     advice.prepend(el('div',{className:'option-proof'},options.length>1?menu:caption(options[0]),button,
       el('span',{className:'scope'},labels.before+' 与 '+labels.png+' · 仅列出已保留且有差异的画面'),notes))
@@ -462,6 +469,10 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
         status.textContent='正在复核加选内边距的效果，当前勾选不变。'
         return
       }
+      if (row.testingFewer) {
+        status.textContent='整组已通过，正在复核只改 '+row.testingFewer.buttonSubset.split(',').length+' 个按钮的方案…'
+        return
+      }
       if (row.testingButtons) {
         status.textContent=(row.joint?'正在一起试算间距 '+row.gap.value+' 和按钮内边距 ':'单改间距未通过复查，正在保留原间距试算按钮内边距 ')+pickText(row.testingButtons)+'…'
         return
@@ -498,6 +509,19 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
         }
         if (incomplete) return
         captures=row.captures
+        const trialLinks=new Map()
+        function showProofs() {
+          if (!row.rejected?.length && !captures?.options?.length) return
+          const expired=message=>{
+            reset(picks)
+            invalidate()
+            panel.hidden=false
+            status.textContent=message
+            status.focus()
+          }
+          trialProofs(advice,row,rows,picks,seen,source,expired,
+            row.rejected?.length===1 && !advice.querySelector('button'),trialLinks,probes.length?'试算起点':'当前选择')
+        }
         if (!risks && captures?.token) for (const sample of row.gapSamples ?? []) {
           const field=designFieldName(rows,picks,sample.index)
           advice.append(gapReadings(sample,field,seen,records,captures.token,show))
@@ -516,22 +540,30 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
             advice.append(el('div',{className:'scope'},'保留 '+fixed.length+' 个锁定按钮的内边距，只调整另外 '+changed.length+' 个。'),
               el('div',{className:'option-proof'},locate('查看锁定的按钮',fixed),locate('查看将调整的按钮',changed)))
           }
-          const action=offer(probes,run)
-          if (action) advice.append(action)
-          return
-        }
-        const trialLinks=new Map()
-        function showProofs() {
-          if (!row.rejected?.length && !captures?.options?.length) return
-          const expired=message=>{
-            reset(picks)
-            invalidate()
-            panel.hidden=false
-            status.textContent=message
-            status.focus()
+          const neighbor=row.fewerButtons?.neighbor
+          if (neighbor) {
+            const where=trialScreen(seen,neighbor)
+            advice.append(el('p',{},where+' · 局部调整会让组外元素移动更多（'+
+              buttonShiftText(neighbor.full)+' → '+buttonShiftText(neighbor.partial)+'）。建议保留整组调整。'))
           }
-          trialProofs(advice,row,rows,picks,seen,source,expired,
-            row.rejected?.length===1 && !advice.querySelector('button'),trialLinks,probes.length?'试算起点':'当前选择')
+          const action=offer(probes,run,[],neighbor?'试用整组 '+rows[probes[0].index].count+' 个按钮（推荐）':undefined)
+          if (action) advice.append(action)
+          if (row.fewerButtons) {
+            const {pick,fullShift,partialShift}=row.fewerButtons
+            const field=rows[pick.index],places=buttonLocations(field,pick.buttonSubset)
+            const message='只改 '+places.length+' 个按钮，另外 '+(field.count-places.length)+' 个保留原值'
+            const full=buttonShiftText(fullShift),partial=buttonShiftText(partialShift)
+            const shift=full===partial?'两种方案的按钮最大位移均为 '+full:'按钮最大位移 '+full+' → '+partial
+            const use=offer(pick,run)
+            if (use) {
+              advice.append(el('div',{className:'defer-option'},
+                el('strong',{},'也可以只改这 '+field.count+' 个按钮中的 '+places.length+' 个'),
+                el('p',{},'两种方案均通过全部已查画面。与原稿相比，'+shift+'。'),
+                el('div',{className:'option-proof'},locateIssue({message,locations:places},picture),use)))
+              showProofs()
+            }
+          }
+          return
         }
         function gapSource(index,text) {
           const location=captures?.gapLocations?.find(x=>x.index===index)
