@@ -252,6 +252,10 @@ test('试算只追踪原先拥挤的那对控件，换轴、隐藏和裁切后�
       assert.equal(sample.current.axis,'y')
       assert.equal(sample.current.px,6.25)
       assert.equal(sample.actual.px,13.5)
+      assert.equal(sample.current.centerDistance,22.25)
+      assert.equal(sample.actual.centerDistance,29.5)
+      const [larger]=measureSpaces(await read('#pair{gap:10px}button{width:28px;height:28px}'),traces)
+      assert.equal(larger.actual.centerDistance,undefined)
       assert.ok(Math.abs(sample.actual.boxes[1].y-sample.actual.boxes[0].y-100*29.5/740)<1e-6)
       assert.doesNotMatch(JSON.stringify(sample),/path|button|selector/)
       for (const css of ['#pair{flex-direction:row}','button+button{display:none}',

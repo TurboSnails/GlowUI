@@ -9,8 +9,9 @@ import type { Measurement, Node } from './measure.ts'
 
 type Status = 'review' | 'unknown' | 'match'
 type Recommendation = { value: string; reason: string }
-type CrowdedPair = [left:string,right:string,shortfall:number | undefined]
-type ButtonPair = [left:number,right:number,shortfall:number]
+type CrowdedPair = [left:string,right:string,shortfall:number | undefined,minimum?:number]
+type ButtonPair = [left:number,right:number,shortfall:number,minimum?:number]
+type ButtonChoice = {value:string;slots:number[]}
 type Row = {
   status:Status; label:string; actual:string; expected:string; count:number; locations:IssueLocation[]
   recommendation?:Recommendation; choices?:string[]; gapNote?:string; gapProbe?:string; retryGap?:true
@@ -18,11 +19,11 @@ type Row = {
   gapAxis?:string; gapRisk?:number
   /** 行列同值时，另一方向单独试算。它复用这条验收记录，不再计入符合数。 */
   sharedGapIndex?:number
-  /** 没有更宽间距时，试算同组按钮的内边距，不增加验收计数。 */
+  /** 间距档位不足时，试算同组按钮的内边距，不增加验收计数。 */
   buttonFor?:number
   /** 主画面命中的位置和跨画面合并后实际选择的位置。编号按原验收组顺序，不能由请求扩展。 */
   buttonMain?:number[]; buttonSlots?:number[]
-  buttonPairs?:ButtonPair[]; mainPairCount?:number; buttonAlternative?:{value:string;slots:number[]}
+  buttonPairs?:ButtonPair[]; mainPairCount?:number; buttonAlternative?:ButtonChoice; jointAlternative?:ButtonChoice
 }
 export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string; pageTheme?:Measurement['pageTheme']; spacingBySide?:true }
 type AuditTarget = { node: Node; properties: string[] }
@@ -206,7 +207,7 @@ export function withGapAlerts(report:DesignAudit|undefined,layouts:GapLayout[],r
       const key=gapKey(gap.path,gap.axis)
       const risk=risks.get(key) ?? {minimum:0,source,pairs:[]}
       if (gap.minimum>risk.minimum) { risk.minimum=gap.minimum; risk.source=source }
-      risk.pairs.push([f.locations[0].path,f.locations[1].path,gap.shortfall])
+      risk.pairs.push([f.locations[0].path,f.locations[1].path,gap.shortfall,gap.minimum])
       risks.set(key,risk)
     }
   }
@@ -229,7 +230,7 @@ export function withGapAlerts(report:DesignAudit|undefined,layouts:GapLayout[],r
   for (const [index,row] of rows.entries()) {
     if (row.buttonFor===undefined || !row.choices?.length) continue
     const owner=rows[row.buttonFor]
-    if (!owner?.gapRisk || owner.gapProbe || !owner.gapAxis) continue
+    if (!owner?.gapRisk || !owner.gapAxis || (owner.gapProbe && parseFloat(owner.gapProbe)>=owner.gapRisk)) continue
     const risk=risks.get(gapKey(owner.locations[0].path,owner.gapAxis))
     const main=row.buttonMain ?? (report.rows[row.buttonFor].gapRisk && row.count===2?[0,1]:[])
     const {slots,edges}=affectedButtons(row.locations,risk?.pairs,main,row.buttonPairs)
@@ -243,10 +244,13 @@ export function withGapAlerts(report:DesignAudit|undefined,layouts:GapLayout[],r
     const gapProbe=row.choices.find(v=>parseFloat(v)>=need) ?? row.choices.at(-1)
     const many=row.count>2
     const alternative=complete && slots.length>2 && gapProbe?sharedButtons(slots,edges,row.actual,gapProbe,row.choices):undefined
+    const joint=complete && slots.length>2 && owner.gapProbe?
+      jointButtons(slots,edges,row.actual,row.choices,owner):undefined
     const scope=many?'只调整实测拥挤的 '+slots.length+' 个按钮，':'两个按钮'
     rows[index]={...row,gapProbe,count:slots.length,locations:slots.map(i=>row.locations[i]),buttonPairs:complete?edges:undefined,
       mainPairCount:row.buttonPairs?.length ?? 0,
       ...(many?{buttonSlots:slots}:{}),...(alternative?{buttonAlternative:alternative}:{}),
+      ...(joint?{jointAlternative:joint}:{}),
       gapNote:'保留原排列间距。'+scope+'每侧先试 '+gapProbe+'，以复查结果为准。'}
   }
   return {...report,rows}
@@ -418,7 +422,7 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, sp
     }
   })
   total.rows.push(...alternates)
-  if (total.rows.some(row=>row.gapAxis && !wider(row).length))
+  if (total.rows.some(row=>row.gapAxis))
     buttonActions(total.rows,m,targets,spacing,pairs)
   return total
 }
@@ -427,11 +431,11 @@ function compare(d: DesignSystemState, m: Measurement, targets: AuditTargets, sp
 function affectedButtons(locations:IssueLocation[],pairs:CrowdedPair[]=[],main:number[]=[],previous:ButtonPair[]=[]) {
   const indices=new Map(locations.map((item,i)=>[item.path,i]))
   const used=new Set(main), edges=previous.slice()
-  for (const [a,b,shortfall] of pairs) {
+  for (const [a,b,shortfall,minimum] of pairs) {
     const left=indices.get(a),right=indices.get(b)
     if (left===undefined || right===undefined || left===right) continue
     used.add(left).add(right)
-    edges.push([left,right,shortfall ?? 0])
+    edges.push(minimum===undefined?[left,right,shortfall ?? 0]:[left,right,shortfall ?? 0,minimum])
   }
   return {slots:[...used].sort((a,b)=>a-b),edges}
 }
@@ -562,12 +566,30 @@ export function blockedButtonPairs(row:Row,locked:string) {
 }
 
 // 按钮编号来自验收组。只有所有已查画面的缺口齐全时才允许为锁定项缩小范围。
-export function lockedButtonChoice(row:Row,locked:string) {
+export function lockedButtonChoice(row:Row,locked:string,owner?:Row) {
   if (row.buttonFor===undefined || !row.buttonPairs?.length || !row.gapProbe || !row.choices) return
   const slots=row.buttonSlots ?? [0,1]
   const fixed=new Set(locked.split(',').map(Number))
   if (!locked || slots.filter(i=>fixed.has(i)).join(',')!==locked) return
+  if (owner) return jointButtons(slots,row.buttonPairs,row.actual,row.choices,owner,fixed)
   return sharedButtons(slots,row.buttonPairs,row.actual,row.gapProbe,row.choices,fixed)
+}
+
+// 手机和大字布局可能使用不同的原间距。用每对自己的估算下限扣掉新间距，
+// 仅主画面以原间距和缺口还原下限。已拉开的两端即使都锁定也不必改。
+function jointButtons(slots:number[],pairs:ButtonPair[],actual:string,choices:string[],owner:Row,fixed?:Set<number>) {
+  if (!owner.gapProbe) return
+  const next=parseFloat(owner.gapProbe),original=parseFloat(owner.actual)
+  const edges:ButtonPair[]=[]
+  let worst=0
+  for (const [a,b,d,minimum] of pairs) {
+    const remaining=(minimum ?? original+d)-next
+    if (remaining<=0) continue
+    edges.push([a,b,remaining])
+    worst=Math.max(worst,remaining)
+  }
+  const probe=choices.find(value=>2*(parseFloat(value)-parseFloat(actual))>=worst)
+  if (edges.length && probe) return sharedButtons(slots,edges,actual,probe,choices,fixed)
 }
 
 function buttonActions(rows:Row[],m:Measurement,targets:AuditTargets,spacing:(string|null)[],pairs:Map<string,CrowdedPair[]>) {
@@ -579,9 +601,10 @@ function buttonActions(rows:Row[],m:Measurement,targets:AuditTargets,spacing:(st
     group.push(n)
     buttons.set(owner,group)
   }
-  // 固定行号，不随窄屏与阅读检查的异步结果重新排序。
-  rows.forEach((row,buttonFor)=>{
-    if (!row.gapAxis || wider(row).length) return
+  // 旧稿只记录无更宽档位的组。新组排在它们之后，保留原行号和跨画面的勾选。
+  const owners=rows.map((row,buttonFor)=>({row,buttonFor,wider:!!wider(row).length}))
+  owners.sort((a,b)=>Number(a.wider)-Number(b.wider)).forEach(({row,buttonFor})=>{
+    if (!row.gapAxis) return
     const path=row.locations[0].path, flow=containers.get(path), children=buttons.get(path)
     if (!flow || !children || children.length<2) return
     const horizontal=(row.gapAxis==='column-gap')!==flow.vertical

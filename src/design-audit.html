@@ -105,7 +105,9 @@ function retryGapButton(run,findings) {
   if (!retry) return null
   // 阅读检查覆盖整个页面。其他区域的提醒不能触发对上次间距的试算。
   const owner=row=>row.buttonFor===undefined?row:retry.audit.rows[row.buttonFor]
-  const related=retry.rows.filter(item=>findings.some(f=>{
+  // 同一方向先试排列间距，档位不足时再由服务端复核按钮方案。
+  const primary=retry.rows.filter(item=>item.buttonFor===undefined || !owner(item).gapProbe)
+  const related=primary.filter(item=>findings.some(f=>{
     const row=owner(item)
     if (item.buttonFor!==undefined && !f.locations?.every(p=>item.locations.some(button=>p.path===button.path))) return false
     const places=f.locations
@@ -123,7 +125,7 @@ function retryGapButton(run,findings) {
   // 同一容器在不同宽度下可能切换排列方向。只有两个方向都有实测提醒，才同时试算。
   const single=owner(related[0]).locations[0].path
   const sameOwner=item=>item.gapProbe && owner(item).gapRisk && owner(item).locations[0].path===single
-  const pair=related.every(sameOwner)?retry.rows.filter(sameOwner):[]
+  const pair=related.every(sameOwner)?primary.filter(sameOwner):[]
   if (pair.length===2 && owner(pair[0]).gapAxis!==owner(pair[1]).gapAxis) {
     const buttons=pair.filter(row=>row.buttonFor!==undefined).length
     const title=buttons===2?'一起试算按钮上下和左右内边距':buttons?'一起试算间距和按钮内边距':'一起试算行距和列距'
@@ -204,7 +206,7 @@ function trialCaptions(rows,picks,first,second) {
   const choices=[first,second].map(plan=>{
     const values=new Map(picks.map(p=>[p.index,pickText(p)+
       (p.buttonScope && !p.buttonSubset?'（'+rows[p.index].count+' 个按钮）':'')]))
-    if (plan?.index!==undefined) values.delete(plan.index)
+    if (plan?.index!==undefined && !plan.joint) values.delete(plan.index)
     for (const p of plan?.changes ?? []) values.set(p.index,pickText(p))
     return values
   })
@@ -214,7 +216,7 @@ function trialCaptions(rows,picks,first,second) {
 }
 
 // 同一批次的建议和失败试算共享只读入口，切换画面或改选后丢弃迟到的响应。
-function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferred,buttonComparison},rows,picks,screens,source,expired,open,links,baseline) {
+function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferred,buttonComparison,buttonSwap},rows,picks,screens,source,expired,open,links,baseline) {
   const {token,options=[]}=captures ?? {}
   let latest=0
   const notes=el('div',{className:'scope',role:'status'})
@@ -234,7 +236,7 @@ function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferre
       notes.textContent=''
       compareSize(title,data.width,key=>'data:image/png;base64,'+data[key],labels,
         {reason,boxes:data.boxes,height:data.height,differences:data.differences,spacings:data.spacings,captions,
-          buttons:kind==='buttons',marks:data.marks})
+          buttons:kind==='buttons' || !!data.marks,marks:data.marks,compareCenters:!!buttonSwap && kind==='padding'})
       $('proof').addEventListener('close',()=>$('proofImages').replaceChildren(),{once:true})
     } catch {
       if (current()) notes.textContent='无法打开试算截图，请重试。'
@@ -243,9 +245,9 @@ function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferre
   if (options.length && token) {
     const {kind}=options[0]
     const buttons=kind==='buttons'
-    const labels={before:kind==='both'?'暂缓一组':baseline,png:buttons?'建议方案':kind==='deferred'?'暂缓一组':'加选内边距'}
-    const captions=trialCaptions(rows,picks,kind==='both'?deferred:undefined,buttons?buttonComparison:paddingExtension ?? deferred)
-    const gap=paddingExtension?.padding[0]?.gap ?? deferred?.index
+    const labels={before:kind==='both'?'暂缓一组':baseline,png:buttons?'建议方案':kind==='deferred'?'暂缓一组':buttonSwap?.joint?'间距和按钮一起改':buttonSwap?'改用按钮内边距':'加选内边距'}
+    const captions=trialCaptions(rows,picks,kind==='both'?deferred:undefined,buttons?buttonComparison:buttonSwap ?? paddingExtension ?? deferred)
+    const gap=buttonSwap?.index ?? paddingExtension?.padding[0]?.gap ?? deferred?.index
     const location=captures.gapLocations?.find(x=>x.index===gap)
     const menu=el('select',{'aria-label':'建议对照画面'},options.map(o=>el('option',{},whereOf(o))))
     const index=options.findIndex(o=>o.size===location?.size && o.mode===location.mode)
@@ -458,6 +460,10 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
         status.textContent='正在复核加选内边距的效果，当前勾选不变。'
         return
       }
+      if (row.testingButtons) {
+        status.textContent=(row.joint?'正在一起试算间距和按钮内边距 ':'加宽间距后仍有误触风险，正在保留原间距试算按钮内边距 ')+pickText(row.testingButtons)+'…'
+        return
+      }
       if (row.testingDeferred!==undefined) {
         status.textContent='正在试算暂缓'+designFieldName(rows,picks,row.testingDeferred)+'的效果 '+row.step+' / '+row.limit+'，当前勾选不变。'
         return
@@ -576,6 +582,28 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
               '单独把'+designFieldName(rows,picks,gap)+'改为 ',link ?? value(gap),' 时，控件被裁掉 '+amount+'。建议同时把这个容器的'+
               designFieldName(rows,changes,index)+'从 '+current+' 减到 '+value(index)+'。'))
           }
+        }
+        if (row.buttonSwap) {
+          const {index,changes:[pick],sample,joint}=row.buttonSwap
+          const gap=probes.find(p=>p.index===index)
+          const field=rows[pick.index]
+          if (!gap || field?.buttonFor!==index) return
+          const axis=rows[index].gapAxis==='column-gap'?'列间距':'行间距'
+          const title=joint?'一起试用'+axis+' '+gap.value+' 和按钮内边距 '+pickText(pick):'改用'+field.label+' '+pickText(pick)
+          const action=offer([joint?gap:{...gap,checked:false},pick],run,[pick.index],title)
+          if (!action) return
+          const where=sample && seen.get(sample.size)+(sample.mode==='large'?' · 字号 200%':sample.mode==='spacing'?' · 加大间距':'')
+          const places=pick.buttonSubset?buttonLocations(field,pick.buttonSubset):field.locations
+          const gapText=joint?axis+'从 '+rows[index].actual+' 调到 '+gap.value:'保留'+rows[index].label+' '+rows[index].actual
+          const kept=field.count-places.length
+          const message=gapText+'，将 '+places.length+' 个按钮的内边距从 '+field.actual+' 调到 '+pick.value+'。'+
+            (kept?'其余 '+kept+' 个按钮保留原值。':'')
+          advice.append(el('div',{className:'defer-option'},el('strong',{},(joint?'一起调整'+axis+'和按钮内边距':'只改按钮内边距')+'，所查画面均已通过'),
+            el('p',{},message+(pick.buttonLocked?'锁定按钮保持原值。':''),
+              sample?where+' · '+gapSampleText(sample).detail+'。':''),
+            el('div',{className:'option-proof'},locateIssue({message,locations:places},picture),action)))
+          showProofs()
+          return
         }
         if (row.paddingExtension) {
           const {changes,added,padding,previous,review}=row.paddingExtension
@@ -872,7 +900,8 @@ function designPreview(picture, source, run, menus, apply) {
     const available=()=>changes.every(({index,value,themes})=>{
       const menu=menus.get(index)
       const valid=added.includes(index) ? !selection?.some(p=>p.index===index) &&
-        (value.startsWith('#') || (run.designAudit.rows[index]?.label.startsWith('内边距') && value.endsWith('px'))) :
+        (value.startsWith('#') || (run.designAudit.rows[index]?.label.startsWith('内边距') && value.endsWith('px')) ||
+          run.designAudit.rows[index]?.buttonFor===changes[0].index && probes.some(p=>p.index===changes[0].index)) :
         selection?.some(p=>p.index===index && menuValue(p)===menu?.value)
       return valid && menu && !menu.disabled &&
         (themes?[themes.light,themes.dark]:[value]).every(v=>[...menu.options].some(x=>x.value===v))
@@ -894,10 +923,11 @@ function designPreview(picture, source, run, menus, apply) {
       value.startsWith('#')?'试用 '+value+'（原色 '+row.actual+'）':'试用'+row.label+' '+value+'（当前选择 '+menus.get(index).value+'，原值 '+row.actual+'）'
     return el('button',{type:'button',onclick:()=>{
       if (!available()) return
-      const previous=defer?selection:changes.map(({index})=>selection.find(p=>p.index===index) ?? {index,value:menus.get(index).value,checked:false})
+      const previous=defer?[...selection,...added.map(index=>({index,value:menus.get(index).value,checked:false}))]:
+        changes.map(({index})=>selection.find(p=>p.index===index) ?? {index,value:menus.get(index).value,checked:false})
       // 暂缓空项时维持留空，之后重新勾选也不能把试算起点当作手选值。
       apply(changes.map(p=>p.checked===false && probes.some(x=>x.index===p.index)?{...p,value:''}:p))
-      undoText.textContent=defer?'已暂缓'+row.label+'，保留 '+row.actual+'。'+changes.slice(1).map(x=>'已试用'+fieldName(x)+' '+pickText(x)).join('、'):
+      undoText.textContent=defer?(added.length?'已取消勾选':'已暂缓')+row.label+'，保留 '+row.actual+'。'+changes.slice(1).map(x=>'已试用'+fieldName(x)+' '+pickText(x)).join('、'):
         '已试用'+changes.map(x=>fieldName(x)+' '+pickText(x)).join('、')
       undoRow.hidden=false
       undo.onclick=()=>{
@@ -1164,8 +1194,9 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
   if (repair) for (const index of selected.keys()) {
     const row=report.rows[index]
     const pick=selected.get(index)
+    const plan=pick.buttonGap?row?.jointAlternative:row?.buttonAlternative
     if ((row?.status!=='review' && !retries.includes(row)) || pick.buttonScope!==row?.buttonSlots?.join(',') ||
-        pick.buttonSubset && !pick.buttonLocked && (pick.buttonSubset!==row?.buttonAlternative?.slots.join(',') || pick.value!==row.buttonAlternative.value))
+        pick.buttonSubset && !pick.buttonLocked && (pick.buttonSubset!==plan?.slots.join(',') || pick.value!==plan.value))
       selected.delete(index)
   }
   const peers=new Map(report.rows.filter(r=>r.sharedGapIndex!==undefined).map(r=>[report.rows[r.sharedGapIndex],r]))
@@ -1198,6 +1229,12 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
     const picks = () => [...selected.values()]
     const update = () => {
       let n = 0, missing = false
+      // 局部调整范围可能依赖这档间距。用户改选间距后不能沿用该值。
+      for (const [index,p] of selected) if (p.buttonGap && selected.get(report.rows[index].buttonFor)?.value!==p.buttonGap) {
+        const blank=bindButtons({index,value:''})
+        fields.get(index).choose(blank)
+        selected.set(index,blank)
+      }
       for (const [i,v] of selected) { n += v.buttonSubset?v.buttonSubset.split(',').length:report.rows[i].count; missing ||= !v.value }
       const canProbe=missing && !blocked && preview && picks().every(p=>{
         const row=report.rows[p.index]

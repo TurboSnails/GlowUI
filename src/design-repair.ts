@@ -11,8 +11,18 @@ const overall=DIRECTIONS.find(d=>d.id==='overall')!
 const direction={...overall,properties:[...overall.properties,...RADIUS_PROPERTIES],
   maxDelta:{...overall.maxDelta,...Object.fromEntries(RADIUS_PROPERTIES.map(k=>[k,overall.maxDelta['border-radius']]))}}
 
-export type DesignPick = { index: number; value: string; themes?: ThemeColors; buttonScope?:string; buttonSubset?:string; buttonLocked?:string }
+export type DesignPick = { index: number; value: string; themes?: ThemeColors; buttonScope?:string; buttonSubset?:string; buttonLocked?:string; buttonGap?:string }
 export const pickLimit=12
+
+// 联动建议只在对应的排列间距一起提交时有效，调整范围必须匹配服务端计划。
+function buttonPlan(report:DesignAudit,row:DesignAudit['rows'][number],picks:DesignPick[],locked?:string,gap?:string) {
+  if (gap===undefined) return locked?lockedButtonChoice(row,locked):row.buttonAlternative
+  const owner=row.buttonFor===undefined?undefined:report.rows[row.buttonFor]
+  if (!owner?.gapRisk || typeof gap!=='string' || gap!==owner.gapProbe ||
+      parseFloat(gap)<=parseFloat(owner.actual) || !picks.some(p=>p?.index===row.buttonFor && p.value===gap))
+    throw new Error('联动的排列间距已变化，请重新试算按钮内边距')
+  return locked?lockedButtonChoice(row,locked,owner):row.jointAlternative
+}
 
 // 外部只能选择已有行和目标值，不能提交选择器、样式名或新样式。
 export function designPicks(report: DesignAudit | undefined, input: unknown): DesignPick[] {
@@ -27,10 +37,11 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
     if (typeof value !== 'string' || !(row.choices ?? row.expected.split('、')).includes(value)) throw new Error('请选择规范中列出的目标值')
     const buttonScope=row.buttonSlots?.join(',')
     if (item.buttonScope!==buttonScope) throw new Error('需调整的按钮已变化，请重新选择并试算')
-    const {buttonSubset,buttonLocked}=item
+    const {buttonSubset,buttonLocked,buttonGap}=item
+    if (buttonGap!==undefined && !buttonSubset) throw new Error('联动的按钮范围已变化，请重新试算')
     if (buttonLocked!==undefined && (typeof buttonLocked!=='string' || !buttonLocked || !buttonSubset))
       throw new Error('锁定的按钮已变化，请重新试算')
-    const plan=buttonLocked?lockedButtonChoice(row,buttonLocked):row.buttonAlternative
+    const plan=buttonPlan(report,row,input,buttonLocked,buttonGap)
     if (buttonSubset!==undefined && (!plan || (!buttonScope && !buttonLocked) ||
         plan.slots.join(',')!==buttonSubset || value!==plan.value))
       throw new Error('需调整的按钮已变化，请重新选择并试算')
@@ -43,14 +54,16 @@ export function designPicks(report: DesignAudit | undefined, input: unknown): De
         throw new Error('请为浅色和深色分别选择规范文字色')
       return {index,value,themes:{light,dark,...(source?{source}:{})}}
     }
-    return {index,value,...(buttonScope?{buttonScope}:{}),...(buttonSubset?{buttonSubset}:{}),...(buttonLocked?{buttonLocked}:{})}
+    return {index,value,...(buttonScope?{buttonScope}:{}),...(buttonSubset?{buttonSubset}:{}),...(buttonLocked?{buttonLocked}:{}),...(buttonGap?{buttonGap}:{})}
   })
 }
 
 export class LockedButtonError extends Error {
   conflicts:{index:number} & ReturnType<typeof blockedButtonPairs>
+  locked:string
   constructor(index:number,row:DesignAudit['rows'][number],locked:string) {
     super('保留锁定按钮后，现有内边距档位无法拉开所有拥挤的按钮。请核对按钮间距或尺寸。')
+    this.locked=locked
     this.conflicts={index,...blockedButtonPairs(row,locked)}
   }
 }
@@ -70,6 +83,40 @@ export function lockedButtonProbes(report:DesignAudit,m:Measurement,locked:strin
     if (!plan) throw new LockedButtonError(pick.index,row,buttonLocked)
     return {...pick,value:plan.value,buttonSubset:plan.slots.join(','),buttonLocked}
   })
+}
+
+// 只替换留空试算的单个合规间距。多组按钮不能互相代替，锁定范围仍以实测为准。
+export function buttonFallback(report:DesignAudit,m:Measurement,locked:string[],picks:DesignPick[],blank:Set<number>,minimum:number) {
+  if (picks.length!==1 || !blank.has(picks[0].index)) return
+  const gap=picks[0],owner=report.rows[gap.index]
+  if (!owner.gapAxis || !owner.gapRisk || gap.value!==owner.gapProbe || parseFloat(gap.value)>=owner.gapRisk) return
+  const groups=report.rows.flatMap((r,index)=>r.buttonFor===gap.index && r.gapProbe && r.buttonPairs?.length?
+    [{index,value:r.gapProbe,...(r.buttonSlots?{buttonScope:r.buttonSlots.join(',')}:{})}]:[])
+  if (groups.length!==1) return
+  const [pick]=groups,row=report.rows[pick.index]
+  const plans:{pick:DesignPick;joint?:true}[]=[]
+  let buttonLocked:string|undefined
+  try {
+    const [start]=lockedButtonProbes(report,m,locked,groups,new Set([pick.index]))
+    buttonLocked=start.buttonLocked
+    const alt=row.buttonAlternative
+    if (alt && !buttonLocked) plans.push({pick:{...pick,value:alt.value,buttonSubset:alt.slots.join(',')}})
+    plans.push({pick:start})
+  } catch (e) {
+    if (!(e instanceof LockedButtonError)) throw e
+    buttonLocked=e.locked
+  }
+  // 优先只改内边距。若单项都失败，再按加宽间距后各画面实测的最大缺口选一档。
+  const remaining=minimum-parseFloat(gap.value)
+  if (!(remaining>0)) return plans
+  const plan=buttonPlan(report,row,picks,buttonLocked,gap.value)
+  if (plan) plans.push({joint:true,pick:{...pick,value:plan.value,...(buttonLocked?{buttonLocked}:{}),
+    buttonGap:gap.value,buttonSubset:plan.slots.join(',')}})
+  if (!buttonLocked) {
+    const value=row.choices?.find(v=>2*(parseFloat(v)-parseFloat(row.actual))>=remaining)
+    if (value) plans.push({joint:true,pick:{...pick,value}})
+  }
+  return plans
 }
 
 export function designPatch(spec: string, m: Measurement, locked: string[], report: DesignAudit, picks: DesignPick[],mainDark=false,watched?:ReadonlySet<string>) {
@@ -114,7 +161,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
   }
   let count = 0
   const protectedNodes = new Set(locked)
-  for (const {index,value,themes,buttonScope,buttonSubset,buttonLocked} of picks) {
+  for (const {index,value,themes,buttonScope,buttonSubset,buttonLocked,buttonGap} of picks) {
     const old = report.rows[index]!
     const row = match(old)
     if (!row)
@@ -124,7 +171,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
       const actual=targets.get(row)!.flatMap(({node},i)=>protectedNodes.has(node.selector)?[old.buttonSlots?.[i] ?? i]:[]).join(',')
       if (actual!==buttonLocked) throw new Error('锁定的按钮已变化，请重新试算')
     }
-    const alternative=buttonLocked?lockedButtonChoice(old,buttonLocked):old.buttonAlternative
+    const alternative=buttonPlan(report,old,picks,buttonLocked,buttonGap)
     const subset=buttonSubset!==undefined?new Set(alternative?.slots):undefined
     const slots=old.buttonSlots ?? [0,1]
     if (subset && (!subset.size || alternative?.value!==value ||

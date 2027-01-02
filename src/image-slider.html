@@ -78,7 +78,8 @@ function buttonMarkers(marks,frames,controls) {
     frames[i].append(layer)
     const changed=positions && positions.length<=12?
       '从'+(axis==='x'?'左':'上')+'起调整第 '+positions.join('、')+' 个':'调整 '+boxes.length+' 个'
-    const scope=boxes.length===total?'本组 '+total+' 个按钮全部调整':changed+'，其余 '+(total-boxes.length)+' 个保留原值'
+    const scope=!boxes.length?'本组 '+total+' 个按钮的内边距全部保留原值':
+      boxes.length===total?'本组 '+total+' 个按钮全部调整':changed+'，其余 '+(total-boxes.length)+' 个保留原值'
     frames[i].previousElementSibling.append(el('span',{className:'distance'},scope))
     return layer
   })
@@ -124,6 +125,10 @@ function trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview) 
       const px=spacing.px[i]
       const rounded=Math.round(px*100)/100
       label.textContent='实测外框'+(spacing.axis==='x'?'水平':'垂直')+'间距 '+(rounded===px?'':'约 ')+rounded+'px'
+      if (issue.compareCenters && spacing.centers) {
+        const distance=spacing.centers[i],shown=Math.floor(distance*100)/100
+        label.textContent+=' · 中心距 '+(shown===distance?'':'约 ')+shown+'px'
+      }
     })
     note.textContent=!local?'当前显示整屏。':crop===overview?'两图显示同一组按钮。':partial?'仅放大部分变化，查看整屏可核对其余位置。':
       spots?'按像素差异放大，两图显示同一区域。':'按试算位置放大，两图显示同一区域。'

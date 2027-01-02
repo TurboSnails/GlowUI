@@ -1517,3 +1517,41 @@ test('锁定冲突去重时取最大缺口，区分可改端数，保留亚像�
   assert.equal(many.items.length,12)
   assert.deepEqual(many.items[0].slots,[0,20])
 })
+
+test('联动内边距按每张画面自己的原间距推算，64 种组合与全部按钮子集逐项核对',()=>{
+  const slots=[0,1,2,3,4,5,6],all=Array.from({length:128},(_,mask)=>slots.filter(i=>mask & (1<<i)))
+  const locations=slots.map(i=>({path:'nav > button:nth-of-type('+(i+1)+')'}))
+  const report:DesignAudit={match:1,review:0,unknown:0,rows:[
+    {status:'match',label:'排列间距（列）',actual:'8px',expected:'1px、8px、8.75px',count:1,locations:[{path:'nav'}],
+      gapAxis:'column-gap',choices:['8.75px'],gapRisk:9.75,gapProbe:'8.75px'},
+    {status:'match',label:'按钮内边距（左右）',actual:'0px',expected:'1px、8px、8.75px',count:7,locations,
+      buttonFor:0,buttonMain:slots,buttonPairs:slots.slice(1).map(i=>[i-1,i,1.75]),choices:['1px','8px','8.75px']}
+  ]}
+  // 主画面原间距为 8px，手机上部分按钮对的原间距已经是 8.75px。
+  // 即使两张画面的中心距缺口相同，手机上也不能再扣除 0.75px。
+  const gap={index:0,value:'8.75px'}
+  const base={index:1,value:'1px',buttonGap:gap.value,buttonScope:slots.join(','),buttonSubset:'1,3,5'}
+  assert.deepEqual(designPicks(withGapAlerts(report,[],[]),[gap,base]),[gap,base])
+  for (let mask=0;mask<64;mask++) {
+    const findings=slots.slice(1).flatMap(i=>mask & (1<<(i-1))?[{
+      level:'warn' as const,rule:'pointer-crowded',message:'日期',locations:[locations[i],locations[i-1]],
+      gapRisk:{path:'nav',axis:'column-gap',minimum:10.5,shortfall:1.75}
+    }]:[])
+    const merged=withGapAlerts(report,[{findings}],[])!
+    const row=merged.rows[1]
+    assert.equal(row.buttonAlternative,undefined)
+    const selected=row.jointAlternative?.slots ?? slots
+    const enough=(s:number[])=>slots.slice(1).every(i=>mask & (1<<(i-1))?
+      s.includes(i-1) && s.includes(i):s.includes(i-1) || s.includes(i))
+    assert.ok(enough(selected))
+    assert.equal(selected.length,Math.min(...all.filter(enough).map(s=>s.length)))
+    const reading=withGapAlerts(report,[],[{tests:[{mode:'large',findings:[...findings].reverse()}]}])!
+    assert.deepEqual(row.jointAlternative,reading.rows[1].jointAlternative)
+    if (mask) assert.throws(()=>designPicks(merged,[gap,base]),/按钮.*变化/)
+    if (selected.length<slots.length) {
+      const plan=[gap,{...base,buttonSubset:selected.join(',')}]
+      assert.deepEqual(designPicks(merged,plan),plan)
+    }
+  }
+  assert.equal(report.rows[1].jointAlternative,undefined)
+})

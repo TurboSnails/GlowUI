@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { dirname, extname, join } from 'node:path'
 import { encodeFrame, verifyScreens, type PreviewSnapshots } from './preview-snapshots.ts'
 import { auditDesign, type AuditTargets, type DesignAudit } from './design-audit.ts'
-import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, LockedButtonError, lockedButtonProbes, paddingAfterClip, pickLimit, preservesReviews, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick, type PaddingPlan } from './design-repair.ts'
+import { buttonFallback, deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, LockedButtonError, lockedButtonProbes, paddingAfterClip, pickLimit, preservesReviews, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick, type PaddingPlan } from './design-repair.ts'
 import type { VariantGap } from './variants.ts'
 import { saveStyles } from './consistency.ts'
 import { provenSelectors, saveThemeProof, themeName, type ThemeProof } from './theme-proof.ts'
@@ -1104,6 +1104,17 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const trial=inkTrial(selected.patch,picks)
       type View=PreviewView
       const selectors=new Set(selected.patch.changes.flatMap(c=>c.selectors))
+      // 只试排列间距时尚未改动按钮。为可能的局部建议保留该画面上的原始范围，
+      // 这份取景信息不参与风险判定，也不改变实际补丁。
+      let frameButtons=selected.patch.buttonTargets
+      if (batch.capture && picks.length===1 && batch.blank.has(picks[0].index) && selected.patch.gapTargets.size) {
+        const groups=parent.designAudit!.rows.flatMap((row,index)=>
+          row.buttonFor===picks[0].index && row.gapProbe && row.buttonSlots? [{row,index}]:[])
+        if (groups.length===1) {
+          const {row,index}=groups[0]
+          frameButtons=new Map(row.locations.map(p=>[p.path,new Map([['original',{index,css:parseFloat(row.actual),unchanged:true}]])]))
+        }
+      }
       const viewAt=async(item:PreviewSize,attempt:Attempt):Promise<View & {simulate?:()=>Promise<View>}>=>{
         if (item.key==='theme') return otherTheme(attempt)
         if (item.reading) return read(item.reading,attempt)
@@ -1127,7 +1138,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         }
       }
       let complete=true, layoutRisk=false
-      type ScopeTrial={index?:number;previous:number;review:number}
+      type SwapCheck={axes:Set<string>;buttonIndex:number;sample?:ViewSample}
+      type ScopeTrial={index?:number;previous:number;review:number;swap?:SwapCheck}
       type PartialTrial=ScopeTrial & {index:number;changes:DesignPick[];tried:number}
       // 试算和当前选择共用风险判定。每档独立重放，不能把试算背景混入所选文字色的推荐。
       const assess=(size:string,view:View,attempt:Attempt,colors=trial,scope?:ScopeTrial):TrialIssue|undefined=>{
@@ -1148,9 +1160,22 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           if (scope) {
             const held=size || scope.index===undefined?undefined:selected.patch.numberReviews.get(scope.index)
             if (!preservesReviews(originalHits!,actualHits!,held)) return {mode:'normal',reason:'暂缓项或其他位置的偏差发生变化。'}
-            if (scope.index===undefined && (current.review>score.review || (!size && current.review===score.review)))
+            if (!scope.swap && scope.index===undefined && (current.review>score.review || (!size && current.review===score.review)))
               return {mode:'normal',reason:'加选内边距未能保留原修正效果。'}
-            if (!size) {
+            if (scope.swap) {
+              // 内边距只覆盖这一组按钮。换掉间距试算后，原轴上的其他控件也必须通过。
+              if (current.review>score.review) return {mode:'normal',reason:'待核对项多于当前选择。'}
+              const modes:TrialMode[]=view.display?['normal',...readingModes]:['normal']
+              for (const mode of modes) {
+                const frame=mode==='normal'?view:view.display!(mode)
+                if (repairedGapFindings(frame.next.m,scope.swap.axes).length) return {mode,reason:'原排列方向仍有拥挤控件。'}
+                const samples=gapSamples(frame.from.m,frame.next.m,attempt.patch.gapTargets,attempt.patch.buttonTargets)
+                // 联动时同一容器可能还有其他控件。建议旁的读数只取这组按钮。
+                const sample=samples.get(scope.swap.buttonIndex),best=scope.swap.sample
+                if (sample && (!best || sample.distance-sample.limit<best.distance-best.limit))
+                  scope.swap.sample={...sample,size,mode}
+              }
+            } else if (!size) {
               if (scope.index!==undefined && (current.review>=previous.review || current.review>score.review+parent.designAudit!.rows[scope.index].count))
                 return {mode:'normal',reason:'暂缓后未能保留其他修正的效果。'}
               scope.previous=previous.review
@@ -1192,8 +1217,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
             sampleGaps(size,'normal',normal)
             if (view.display) for (const mode of readingModes) sampleGaps(size,mode,view.display(mode))
           }
-          const buttons=selected.patch.buttonTargets
-          const frames=view.display?readingFrames(normal,view.display,selectors,buttons):{normal:previewFrame(normal,selectors,buttons)}
+          const frames=view.display?readingFrames(normal,view.display,selectors,frameButtons):{normal:previewFrame(normal,selectors,frameButtons)}
           batch.capture.capture(size,frames,{...info,...feedback,canTry:false})
         }
         batch.send({size,...info,warnings,readings,mode:feedback.riskModes[0]})
@@ -1255,7 +1279,9 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           const colors=inkTrial(attempt.patch)
           // 同一轮可能有多个独立的替代值。只为首个通过全部画面的缩小范围建议保留对照。
           const buttons=!scope && allowColor && !buttonComparison && replacements.some(p=>p.buttonSubset)
-          const option=scope?batch.capture?.beginOption(scope.index===undefined?'padding':'deferred'):
+          const markSwap=scope?.swap && replacements.some(p=>p.buttonSubset && p.buttonScope)
+          const option=scope?batch.capture?.beginOption(scope.index===undefined || scope.swap?'padding':'deferred',
+            markSwap?[scope.swap!.buttonIndex]:[]):
             buttons?batch.capture?.beginOption('buttons',replacements.map(p=>p.index)):undefined
           let needsColor=false
           let reported=false
@@ -1265,7 +1291,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
               if (option) {
                 const capture=(mode:TrialMode,next:ThemeFrame)=>
                   option.capture(key,mode,next.png,measureSpaces(next.m,tracked.get(key)?.[mode]),
-                    buttons?buttonBox(next.m,attempt.patch.buttonTargets):undefined)
+                    buttons || markSwap?buttonBox(next.m,attempt.patch.buttonTargets):undefined)
                 capture('normal',view.next)
                 if (view.display) for (const mode of readingModes) capture(mode,view.display(mode).next)
               }
@@ -1356,6 +1382,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       }
       let deferred:PartialTrial|undefined
       let paddingExtension
+      let buttonSwap
       if (complete && layoutRisk && !verifiedLayout && !mixed?.changes.length && !extension) {
         // 完整保留已选项时至多额外复核一次。暂缓建议仍独立计算，用户可以不扩大范围。
         if (paddingPlan && picks.length+paddingPlan.added.length<=pickLimit) {
@@ -1363,6 +1390,21 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           batch.send({testingPadding:true})
           const candidate={...paddingPlan,previous:0,review:0}
           if (await testValues(candidate.changes,false,candidate)) paddingExtension=candidate
+        }
+        // 列距或行距已试到上限仍有实测缺口。先回到原稿只改按钮，最后才试两项联动。
+        const index=picks[0].index
+        const minimum=minimums.get(index)
+        if (!paddingExtension && minimum!==undefined) {
+          const buttons=buttonFallback(parent.designAudit!,from.m,from.lockedSelectors,picks,batch.blank,minimum)
+          for (const {pick,joint} of buttons ?? []) {
+            ensureFresh()
+            batch.send({testingButtons:pick,joint})
+            const swap:SwapCheck={axes:new Set(selected.patch.gapTargets.keys()),buttonIndex:pick.index}
+            if (await testValues([pick],false,{index:joint?undefined:index,swap,previous:0,review:0})) {
+              buttonSwap={index,changes:[pick],joint,sample:swap.sample}
+              break
+            }
+          }
         }
         const plans=deferralPlans(selected.patch,crowded,minimums)
         for (const [i,plan] of plans.entries()) {
@@ -1389,7 +1431,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         return minimum && parseFloat(value)>=minimum ? [{index,minimum:Math.ceil(minimum*100)/100}] : []
       })
       batch.send({done:true,complete,captures,buttonComparison:captures?.options?.[0]?.kind==='buttons'?buttonComparison:undefined,
-        gapSamples:measured.length?measured:undefined,dimensions,deferred,paddingExtension,rejected:complete && rejected.length?rejected:undefined,
+        gapSamples:measured.length?measured:undefined,dimensions,deferred,paddingExtension,buttonSwap,rejected:complete && rejected.length?rejected:undefined,
         gapEstimates:estimates.length?estimates:undefined,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,themed,...colors})
     }
     return result

@@ -181,7 +181,7 @@ test('单个已验证建议与当前选择对照，超限时保留已选截图�
   cache.clear()
 })
 
-test('阅读截图按原控件对匹配两次实测，任一侧缺失、模式不同或间距相同都不报数',()=>{
+test('阅读截图按原控件对匹配两次实测，任一侧缺失、模式不同或没有可比变化都不报数',()=>{
   const cache=new PreviewSnapshots(),batch=cache.beginBatch()
   batch.capture('reading',frames,details)
   const sample=(pair:number,px:number,axis:'x'|'y'='x')=>{
@@ -257,4 +257,24 @@ test('只标出替代方案涉及的按钮，保留同组邻居的序号，任�
   assert.deepEqual(marks?.[1],{boxes:[{x:1,y:6,w:6,h:3}],total:3,axis:'y',positions:[2]})
   assert.equal(compare(subset.slice(1)),undefined)
   for (const x of [-1,98,NaN]) assert.equal(compare([{...subset[0],box:{...box,x}},...subset.slice(1)]),undefined)
+})
+
+test('外框间距未变时，仅保留能同时核对两张图且中心距变化的控件对',()=>{
+  const cache=new PreviewSnapshots(),batch=cache.beginBatch()
+  batch.capture('reading',frames,details)
+  const option=batch.beginOption('padding')
+  const boxes=[{x:4,y:2,w:2,h:3},{x:8,y:2,w:2,h:3}]
+  const space=(centerDistance?:number)=>({axis:'x' as const,boxes,px:9,centerDistance})
+  option.capture('reading','large',Buffer.from('with-padding'),[
+    {pair:0,current:space(22),actual:space(24)},
+    {pair:1,current:space(22),actual:space(22)},
+    {pair:2,current:space(),actual:space(24)},
+    {pair:3,current:space(22),actual:space()}
+  ])
+  option.commit()
+  const {token,options}=batch.finish('key',new Map())!
+  const proof=cache.read(token,'key','large','reading',options![0].trial)!
+  assert.ok('spacings' in proof)
+  assert.deepEqual(proof.spacings,[{axis:'x',boxes:[...boxes,...boxes],px:[9,9],centers:[22,24]}])
+  cache.clear()
 })

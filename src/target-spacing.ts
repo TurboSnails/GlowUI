@@ -153,7 +153,7 @@ export function buttonBox(m:Measurement,buttons?:ButtonTargets):ButtonBox|undefi
   return {...bounds,axis,targets:group.map(b=>({box:percent(m,b),
     picks:[...buttons.get(b.path)!.values()].map(({index,unchanged})=>({index,unchanged}))}))}
 }
-type Space={axis:'x'|'y';px:number;boxes:Rect[]}
+type Space={axis:'x'|'y';px:number;boxes:Rect[];centerDistance?:number}
 export type TargetTrace={paths:[string,string];current:Space}
 export type MeasuredSpace={pair:number;current:Space;actual:Space}
 
@@ -162,7 +162,9 @@ function space(m:Measurement,a:Box,b:Box):Space|undefined {
   const x=Math.max(a.x-b.x-b.w,b.x-a.x-a.w)
   const y=Math.max(a.y-b.y-b.h,b.y-a.y-a.h)
   if ((x>=0)===(y>=0)) return
-  return {axis:x>=0?'x':'y',px:Math.max(x,y),boxes:[percent(m,a),percent(m,b)]}
+  const gap=clearance(a,b)
+  return {axis:x>=0?'x':'y',px:Math.max(x,y),boxes:[percent(m,a),percent(m,b)],
+    ...(gap.limit===24 && Number.isFinite(gap.distance)?{centerDistance:gap.distance}:{})}
 }
 
 // 仅在本轮试算期间按结构路径匹配。裁切、换行导致轴改变或只剩一项时，省略这对读数。
@@ -281,20 +283,25 @@ export function gapSamples(before:Measurement,after:Measurement,selected:Readonl
     const padding=buttons?.get(a.path)?.get(axis)
     const other=buttons?.get(b.path)?.get(axis)
     const pair=padding && other?.index===padding.index && !(padding.unchanged && other.unchanged)?padding:undefined
-    const index=pair?.index ?? selected.get(hint.key)
-    if (index===undefined) continue
-    const best=result.get(index)
-    if (best && best.distance-best.limit<=gap.margin) continue
+    const owner=selected.get(hint.key)
+    if (!pair && owner===undefined) continue
     const x=original.get(a.path),y=original.get(b.path)
     if (!x || !y || gapHint(x,y,0,prior)?.key!==hint.key) continue
     const from=space(before,x,y),to=space(after,a,b)
     if (!from || !to || from.axis!==to.axis) continue
     const priorDistance=comparableDistance(clearance(x,y),gap)
-    result.set(index,{index,css:pair?.css ?? hint.css,axis:to.axis,px:to.px,previous:from.px,
-      ...(pair?{padding:true as const}:{}),
-      ...(pair && (pair.unchanged || other?.unchanged)?{singleButton:true as const}:{}),
-      ...(priorDistance!==undefined && priorDistance!==gap.distance?{priorDistance}:{}),
-      distance:gap.distance,limit:gap.limit,before:from.boxes,after:to.boxes})
+    // 同一对按钮可以同时证明排列间距和内边距两项调整。各组仍独立保留余量最小的一对。
+    for (const index of [owner,pair?.index]) {
+      if (index===undefined) continue
+      const best=result.get(index)
+      if (best && best.distance-best.limit<=gap.margin) continue
+      const pad=pair?.index===index?pair:undefined
+      result.set(index,{index,css:pad?.css ?? hint.css,axis:to.axis,px:to.px,previous:from.px,
+        ...(pad?{padding:true as const}:{}),
+        ...(pad && (pad.unchanged || other?.unchanged)?{singleButton:true as const}:{}),
+        ...(priorDistance!==undefined && priorDistance!==gap.distance?{priorDistance}:{}),
+        distance:gap.distance,limit:gap.limit,before:from.boxes,after:to.boxes})
+    }
   }
   return result
 }

@@ -19,7 +19,7 @@ type Option = 'padding'|'deferred'|'buttons'
 type Comparison = {size:string;mode:Mode;trial:number;kind:Option|'both'}
 type ButtonMarks={boxes:Rect[];axis?:'x'|'y';positions?:number[];total:number}
 type OptionShot={png:Buffer;spaces:MeasuredSpace[];boxes:Rect[];marks?:ButtonMarks[]}
-type Spacing={axis:'x'|'y';px:number[];boxes:Rect[]}
+type Spacing={axis:'x'|'y';px:number[];boxes:Rect[];centers?:number[]}
 type Trial = {spacings?:Spacing[];mode:Mode;png:Buffer;boxes:Rect[];before?:Buffer;kind?:Comparison['kind'];marks?:ButtonMarks[]}
 type Entry = { frames:Frames; details:Details; bytes:number; trials?:Map<number,Trial> }
 const limit=16*1024*1024
@@ -35,7 +35,7 @@ function visibleBoxes(boxes:Rect[]) {
 }
 
 // 只标注两份选择中有差别的修正项。两侧必须完整，不能因丢失一个框而误报“保留原值”。
-function buttonMarks(first:ButtonBox,last:ButtonBox,indices:number[]) {
+function buttonMarks(first:ButtonBox,last:ButtonBox,indices:number[],original=false) {
   if (!first.targets?.length || first.targets.length!==last.targets?.length || first.targets.length>64) return
   const marks:ButtonMarks[]=[]
   for (const {axis,targets} of [first,last]) {
@@ -50,7 +50,7 @@ function buttonMarks(first:ButtonBox,last:ButtonBox,indices:number[]) {
       boxes.push({x,y,w,h})
       positions.push(i+1)
     }
-    if (!boxes.length) return
+    if (!boxes.length && !(original && !marks.length && total===targets!.length)) return
     marks.push({boxes,total,...(axis && total===targets!.length?{axis,positions}:{})})
   }
   if (marks[0].total===marks[1].total) return marks
@@ -153,8 +153,9 @@ export class PreviewSnapshots {
               bytes+=png.length
             }
             if (!shots.has(entry)) shots.set(entry,new Map())
-            const boxes=kind==='buttons' && frame.buttonBox && buttonBox?visibleBoxes([frame.buttonBox,buttonBox]):[]
-            const marks=boxes.length===2?buttonMarks(frame.buttonBox!,buttonBox!,indices):undefined
+            const original=kind==='padding' && indices.length>0
+            const boxes=(kind==='buttons' || original) && frame.buttonBox && buttonBox?visibleBoxes([frame.buttonBox,buttonBox]):[]
+            const marks=boxes.length===2?buttonMarks(frame.buttonBox!,buttonBox!,indices,original):undefined
             shots.get(entry)!.set(mode,{png:match ?? png,spaces,boxes:boxes.length===2?boxes:[],marks})
           },
           commit:()=>{
@@ -190,8 +191,12 @@ export class PreviewSnapshots {
             // 两个方案可能各自丢失不同的控件。只能匹配同一画面原来同一对的两次测量。
             const spacings=right.spaces.flatMap(({pair,current,actual})=>{
               const a=left?left.spaces.find(m=>m.pair===pair)?.actual:current
-              if (!a || a.axis!==actual.axis || a.px===actual.px) return []
-              return [{axis:a.axis,px:[a.px,actual.px],boxes:[...a.boxes,...actual.boxes]}]
+              if (!a || a.axis!==actual.axis) return []
+              // 按钮加宽时，外框间距缩小和中心距增加可能同时发生。两侧都按中心距判断时才可比。
+              const centers=a.centerDistance!==undefined && actual.centerDistance!==undefined ?
+                [a.centerDistance,actual.centerDistance]:undefined
+              if (a.px===actual.px && (!centers || centers[0]===centers[1])) return []
+              return [{axis:a.axis,px:[a.px,actual.px],boxes:[...a.boxes,...actual.boxes],...(centers?{centers}:{})}]
             })
             const trial=++nextTrial
             entry.trials ??=new Map()
