@@ -202,7 +202,7 @@ function designFieldName(rows,items,index) {
 
 // 试算只回传相对当前选择的改动。先还原两份选择，再只标注不同项。
 // 未选或暂缓的项沿用各画面自己的原值，不套用主画面实测值。
-function trialCaptions(rows,picks,first,second) {
+function trialCaptions(rows,picks,first,second,fontGroup,fixed) {
   const choices=[first,second].map(plan=>{
     const values=new Map(picks.map(p=>[p.index,pickText(p)+
       (p.buttonScope && !p.buttonSubset?'（'+rows[p.index].count+' 个按钮）':'')]))
@@ -212,15 +212,31 @@ function trialCaptions(rows,picks,first,second) {
   })
   const indices=new Set([...choices[0].keys(),...choices[1].keys()])
   const diff=[...indices].filter(i=>choices[0].get(i)!==choices[1].get(i)).map(index=>({index}))
-  return choices.map(values=>diff.map(({index})=>designFieldName(rows,diff,index)+' '+(values.get(index) ?? '原值')).join(' · '))
+  // 只调小其中一档时，也要列出保持不变的字号，便于核对两种搭配。
+  const fields=fontGroup ?? diff
+  return choices.map(values=>fields.map(({index})=>designFieldName(rows,fields,index)+' '+(values.get(index) ?? '原值')+(fixed?.includes(index)?'（已选）':'')).join(' · '))
 }
 
 const buttonShiftText=n=>+n.toFixed(3)+'px'
 const trialReading=size=>/^(theme\/)?reading\//.test(size)
 const trialScreen=(screens,{size,mode})=>screens.get(size)+(trialReading(size)?' · '+({normal:'原字号',large:'字号 200%',spacing:'加大间距'})[mode]:'')
 
+// 复查是否通过和是否保留原来的字号层次分别说明。同档、倒序仍可由用户选择。
+function fontBadge(context,side,risk) {
+  if (side==='start' && risk) return '未通过'
+  if (context?.[side]==='merged') return '同档'
+  if (context?.[side]==='reversed') return '大小对调'
+  if (risk || context?.preferred===side) return '推荐'
+  return ''
+}
+
+function fontCaption(label,badge) {
+  return badge?label+'（'+badge+'）':label
+}
+
 // 同一批次的建议和失败试算共享只读入口，切换画面或改选后丢弃迟到的响应。
-function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferred,buttonComparison,buttonSwap,fewerButtons,fontComparison},rows,picks,screens,source,expired,open,links,baseline) {
+function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferred,buttonComparison,buttonSwap,fewerButtons,fontComparison,fontContext},rows,picks,screens,source,expired,open,links,probes) {
+  const baseline=probes.length?'试算起点':'当前选择'
   const {token,options=[]}=captures ?? {}
   let latest=0
   const notes=el('div',{className:'scope',role:'status'})
@@ -239,7 +255,7 @@ function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferre
       notes.textContent=''
       compareSize(title,data.width,key=>'data:image/png;base64,'+data[key],labels,
         {reason,boxes:data.boxes,height:data.height,differences:data.differences,spacings:data.spacings,captions,shift:data.shift,
-          buttons:kind==='buttons' || !!data.marks,marks:data.marks,compareCenters:!!buttonSwap && kind==='padding'})
+          font:kind==='font',buttons:kind==='buttons' || !!data.marks,marks:data.marks,compareCenters:!!buttonSwap && kind==='padding'})
       $('proof').addEventListener('close',()=>$('proofImages').replaceChildren(),{once:true})
     } catch {
       if (current()) notes.textContent='无法打开试算截图，请重试。'
@@ -250,11 +266,18 @@ function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferre
     const buttons=kind==='buttons'
     const font=kind==='font' && fontComparison
     const {neighbor,preserved}=fewerButtons ?? {}
-    const labels=font?{before:font.risk?'较大字号（未通过）':'较大字号',png:font.risk?'较小字号（推荐）':'较小字号'}:
+    const group=font?.changes
+    const labels=font?{
+      before:fontCaption(group?'试算起点':'较大字号',fontBadge(fontContext,'start',font.risk)),
+      png:fontCaption(group?(font.risk?'字号组合':'另一组字号'):'较小字号',fontBadge(fontContext,'alternative',font.risk)),
+    }:
       neighbor?{before:'整组调整（推荐）',png:'局部调整'}:
       preserved?{before:'整组调整',png:'交替调整（推荐）'}:
       {before:kind==='both'?'暂缓一组':baseline,png:buttons?'建议方案':kind==='deferred'?'暂缓一组':buttonSwap?.joint?'间距和按钮一起改':buttonSwap?'改用按钮内边距':'加选内边距'}
-    const captions=trialCaptions(rows,picks,kind==='both'?deferred:undefined,font?{changes:[font.pick]}:buttons?buttonComparison:buttonSwap ?? paddingExtension ?? deferred)
+    const suggestion=font?{changes:group ?? [font.pick]}:buttons?buttonComparison:buttonSwap ?? paddingExtension ?? deferred
+    const shown=font && fontContext?picks.filter(p=>fontContext.fixed.includes(p.index) || probes.some(x=>x.index===p.index))
+      .sort((a,b)=>parseFloat(rows[b.index].actual)-parseFloat(rows[a.index].actual)):group?probes:undefined
+    const captions=trialCaptions(rows,picks,kind==='both'?deferred:undefined,suggestion,shown,fontContext?.fixed)
     const gap=buttonSwap?.index ?? paddingExtension?.padding[0]?.gap ?? deferred?.index
     const location=font?.risk ?? neighbor ?? preserved ?? captures.gapLocations?.find(x=>x.index===gap)
     const caption=o=>whereOf(o)+(o.hasShift?' · 可核对位移':'')
@@ -272,12 +295,12 @@ function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferre
     const preferred=index>=0?index:options.findIndex(o=>o.hasShift)
     if (preferred>=0) menu.selectedIndex=preferred
     menu.onchange=()=>{latest++;notes.textContent=''}
-    const button=el('button',{type:'button'},font?'对照两个字号':buttons?'对照按钮调整':kind==='both'?'对照两个方案':'对照建议')
+    const button=el('button',{type:'button'},group?'对照字号组合':font?'对照两个字号':buttons?'对照按钮调整':kind==='both'?'对照两个方案':'对照建议')
     button.onclick=()=>{
       const option=options[menu.selectedIndex]
       const move=buttonComparison?.shifts?.find(x=>x.trial===option.trial)
       const details=move?captions.map((text,i)=>text+' · 本组较原稿最大位移 '+buttonShiftText(i?move.partial:move.full)):captions
-      const note=font?.risk?'较大字号在'+whereOf(font.risk)+'未通过复查。查看不会改动勾选。':
+      const note=font?.risk?(group?'试算起点':'较大字号')+'在'+whereOf(font.risk)+'未通过复查。查看不会改动勾选。':
         preserved && option.hasShift && option.size===preserved.size && option.mode===preserved.mode?
         '先前试算时，虚线框内的元素移动了 '+buttonShiftText(preserved.previous)+'。下图对照整组调整和最终建议。':'查看不会改动勾选。'
       view(button,option,whereOf(option),labels,note,details)
@@ -394,7 +417,7 @@ function gapReadings({others=[],...sample},field,seen,records,token,show) {
 const probeValue=row=>row.fontProbe?.[0] ?? row.gapProbe
 
 // 选项一变即丢弃旧结果。仅浏览不同画面时保留汇总，避免把局部建议当作全部画面的建议。
-function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
+function designBatch(region,records,source,show,offer,rows,picture,invalidate,includeFonts) {
   const total=records.length+1, reading=records.some(x=>x.reading)
   const theme=records.find(x=>x.theme)?.theme
   const unit=reading?' 组':' 个画面'
@@ -415,9 +438,11 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
     active=null
     captures=undefined
     picks=next
-    probes=blank
+    const fontGroup=blank.length>1 && blank.every(p=>rows[p.index].fontProbe)
+    // 勾选顺序不代表字号层次。起点、截图和试用按钮都按原字号从大到小列出。
+    probes=fontGroup?blank.slice().sort((a,b)=>parseFloat(rows[b.index].actual)-parseFloat(rows[a.index].actual)):blank
     title=!probes.length?standard:probes.some(p=>rows[p.index].fontProbe)?
-      (probes.length===1?'试算两个字号':'试算所选规范值'):
+      (probes.length===1?'试算两个字号':fontGroup?'试算字号组合':'试算所选规范值'):
       probes.every(p=>rows[p.index].buttonFor!==undefined)?'试算可用内边距':'试算可用间距'
     intro.hidden=!probes.length
     intro.textContent=probes.length?'试算起点 · '+probes.map(p=>designFieldName(rows,picks,p.index)+' '+p.value).join('、')+'。仅在试用后填入目标值。':''
@@ -540,11 +565,60 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
             status.focus()
           }
           trialProofs(advice,row,rows,picks,seen,source,expired,
-            row.rejected?.length===1 && !advice.querySelector('button'),trialLinks,probes.length?'试算起点':'当前选择')
+            row.rejected?.length===1 && !advice.querySelector('button'),trialLinks,probes)
         }
         if (!risks && captures?.token) for (const sample of row.gapSamples ?? []) {
           const field=designFieldName(rows,picks,sample.index)
           advice.append(gapReadings(sample,field,seen,records,captures.token,show))
+        }
+        if (row.fontContext) {
+          const context=row.fontContext
+          const held=context.fixed.map(i=>picks.find(p=>p.index===i).value+'（原值 '+rows[i].actual+'）')
+          advice.append(el('p',{className:'scope'},'保留已选字号 '+held.join('、')+'。'))
+          const together=()=>{
+            if (!context.fixed.every(i=>rows[i].fontProbe)) return
+            const button=el('button',{type:'button',onclick:()=>{
+              if (button.isConnected) includeFonts(context.fixed)
+            }},'把已选字号一起试算')
+            advice.append(el('div',{className:'option-proof'},button,
+              el('span',{className:'scope'},'先比较相邻档位，试用前保留当前选择。')))
+          }
+          if (!risks || row.fontComparison) {
+            const changes=row.fontComparison?.changes ?? (row.fontComparison?[row.fontComparison.pick]:[])
+            const sides=risks?['alternative']:changes.length?['start','alternative']:['start']
+            if (context.preferred==='alternative') sides.reverse()
+            const reasons={merged:'原来大小不同的文字会变成同一档。',reversed:'原来较大的文字会变得更小，请核对层次。',
+              exact:'保留原来的字号差。',ordered:'保留原来的大小顺序。'}
+            for (const side of sides) {
+              const values=side==='start'?probes:probes.map(p=>changes.find(c=>c.index===p.index) ?? p)
+              const name=values.map(p=>designFieldName(rows,values,p.index)+' '+p.value).join('、')
+              const badge=fontBadge(context,side,risks)
+              const use=offer(values,run,[],fontCaption('试用'+name,badge))
+              if (use) advice.append(el('div',{className:'option-proof'},use,
+                el('span',{className:'scope'},reasons[context[side]])))
+            }
+            if (sides.every(side=>['merged','reversed'].includes(context[side]))) together()
+            if (!changes.length && !row.rejected?.length)
+              advice.append(el('p',{className:'scope'},'另一组字号未完成复查，请手动核对。'))
+            showProofs()
+            return
+          }
+          together()
+        }
+        if (row.fontComparison?.changes) {
+          const {changes}=row.fontComparison
+          const plan=probes.map(p=>changes.find(c=>c.index===p.index) ?? p)
+          const offsets=plan.map(p=>parseFloat(p.value)-parseFloat(rows[p.index].actual))
+          const same=Math.max(...offsets)-Math.min(...offsets)<1e-6
+          const why=same?'保留了原来的字号差':'保留了原来的字号大小顺序'
+          advice.append(el('p',{},risks?'推荐的组合'+why+'，已通过全部已查画面。':
+            '两组搭配都通过了全部已查画面。第二组'+why+'。'))
+          for (const values of risks?[plan]:[probes,plan]) {
+            const action=offer(values,run)
+            if (action) advice.append(action)
+          }
+          showProofs()
+          return
         }
         if (probes.length && !risks) {
           if (probes.length===1 && rows[probes[0].index].fontProbe) {
@@ -580,6 +654,7 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
           }
           const action=offer(probes,run,[],neighbor?'试用整组 '+rows[probes[0].index].count+' 个按钮（推荐）':undefined)
           if (action) advice.append(action)
+          if (probes.some(p=>rows[p.index].fontProbe)) showProofs()
           if (row.fewerButtons) {
             const {pick,fullShift,partialShift,alternating,preserved}=row.fewerButtons
             const field=rows[pick.index],places=buttonLocations(field,pick.buttonSubset)
@@ -946,6 +1021,11 @@ function designPreview(picture, source, run, menus, apply) {
     clearPreview()
     snapshot=undefined
     status.textContent=''
+  },indices=>{
+    // 仅扩大本次试算范围，保留菜单原值，让试用和撤销都能还原用户的选择。
+    update(selection,false,undefined,indices)
+    batch.start.focus()
+    batch.run()
   })
   const undoText=el('span',{}), undo=el('button',{type:'button'},'撤销试用')
   const undoRow=el('div',{className:'trial-undo',hidden:true},undoText,undo)
@@ -1132,12 +1212,12 @@ function designPreview(picture, source, run, menus, apply) {
     measureAgain.hidden=true
     content.replaceChildren()
   }
-  function update(picks,reuse=false,link) {
+  function update(picks,reuse=false,link,include=[]) {
     if (!reuse || picks!==selection) snapshot=undefined
     clearPreview()
-    const changed=picks!==selection
+    const changed=picks!==selection || include.length>0
     if (changed) {
-      probes=picks?.filter(p=>!p.value).map(p=>({...p,value:probeValue(run.designAudit.rows[p.index])})) ?? []
+      probes=picks?.filter(p=>!p.value || include.includes(p.index)).map(p=>({...p,value:probeValue(run.designAudit.rows[p.index])})) ?? []
       effective=probes.length?picks.map(p=>probes.find(x=>x.index===p.index) ?? p):picks
       batch.reset(effective,probes)
       undoRow.hidden=true
@@ -1365,7 +1445,8 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
           const field = el('label',{className:'target'},box)
           title.replaceWith(field)
           field.append(title)
-          const menu = el('select',{'aria-label':row.label + '的目标值',disabled:blocked},
+          const duplicateFont=row.fontProbe && report.rows.some(r=>r!==row && r.label===row.label && r.fontProbe)
+          const menu = el('select',{'aria-label':row.label + '的目标值'+(duplicateFont?'（原值 '+row.actual+'）':''),disabled:blocked},
             el('option',{value:''},'请选择目标值'),choices.map(v=>el('option',{value:v},v)))
           menus.set(index,menu)
           // 手选或试算后，原先按距离给出的推荐只供参考，避免与已复查的值混淆。

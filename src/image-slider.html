@@ -49,7 +49,9 @@ function compareSize(title, width, src, labels={expected:'设计稿',actual:'实
     if (viewer.isConnected) viewer.replaceChildren(el('p',{role:'alert'},'截图已更新或无法读取，请关闭后刷新记录。'))
   }
   const images=Object.entries(labels).map(([kind,alt])=>el('img',{src:src(kind),alt,onerror:missing}))
-  let overview=issue?.buttons && issue.boxes?.length===2 && trialCrop(issue.boxes,width,issue.height,true,192)
+  let overview=(issue?.buttons || issue?.font) && issue.boxes?.length===2 && trialCrop(issue.boxes,width,issue.height,true,192)
+  // 上下相距太远的文字保持局部取景，避免正文被缩到看不清。
+  if (overview && issue.font && overview.h>Math.min(320,width)) overview=undefined
   let spots=issue?.differences && changeSpots(issue.differences.boxes,width,issue.height,issue.spacings)
   if (issue?.shift) {
     const boxes=issue.shift.points.map(p=>p.box)
@@ -61,7 +63,7 @@ function compareSize(title, width, src, labels={expected:'设计稿',actual:'实
       spots.unshift({position:issue.shift.preserved?'复核的组外元素':issue.shift.neighbor?'位移增加的组外元素':'位移超限的元素',crop:{...focus,shift:true},count:0})
     }
   }
-  if (overview && spots) spots.unshift({position:'整组按钮',crop:overview,count:0})
+  if (overview && spots) spots.unshift({position:issue.font?'字号层次':'整组按钮',crop:overview,count:0})
   const crop=spots?.[0]?.crop ?? (overview || issue?.boxes?.length && trialCrop(issue.boxes,width,issue.height))
   const pair=compareImages(images[0],images[1],{split:spots?50:crop?.split ?? 50})
   const slider=pair.querySelector('input')
@@ -171,7 +173,7 @@ function trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview) 
         label.textContent+=' · 中心距 '+(shown===distance?'':'约 ')+shown+'px'
       }
     })
-    note.textContent=!local?'当前显示整屏。':crop===overview?'两图显示同一组按钮。':crop.shift?'两图显示同一元素，位移均相对原稿。':partial?'仅放大部分变化，查看整屏可核对其余位置。':
+    note.textContent=!local?'当前显示整屏。':crop===overview?(issue.font?'同时查看各档字号的文字。':'两图显示同一组按钮。'):crop.shift?'两图显示同一元素，位移均相对原稿。':partial?'仅放大部分变化，查看整屏可核对其余位置。':
       spots?'按像素差异放大，两图显示同一区域。':'按试算位置放大，两图显示同一区域。'
     zoom.textContent=local?'查看整屏':spots?'放大变化位置':'放大问题位置'
   }

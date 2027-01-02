@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { withBrowser } from '../src/browser.ts'
-import { buttonFallback, trialLimit, deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, lockedButtonProbes, paddingAfterClip, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
+import { buttonFallback, trialLimit, deferralPlans, designPatch, designPicks, fontContext, fontTrials, gapMinimums, inkTrial, lockedButtonProbes, paddingAfterClip, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
 import { mergeChanges, toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
 import { auditDesign, blockedButtonPairs, withGapAlerts, type AuditTargets, type DesignAudit } from '../src/design-audit.ts'
@@ -1676,4 +1676,52 @@ test('两个规范字号与实测值等距时提供试算入口，保留手选�
       assert.ok(outside.rows.every(r=>!r.fontProbe))
     } finally {await page.close()}
   })
+})
+
+test('字号组合按原值排序，优先保留相邻档差，跳过同档与倒序，候选受复查预算限制',()=>{
+  const make=(sizes:number[])=>{
+    const report:DesignAudit={review:sizes.length,match:0,unknown:0,rows:sizes.map(n=>({
+      label:'字号',actual:n+'px',status:'review',locations:[],count:1,expected:'',
+      fontProbe:[n+1+'px',n-1+'px'],
+    }))}
+    const picks=sizes.map((n,index)=>({index,value:n+1+'px'}))
+    const options=sizes.map((n,index)=>[{index,value:n-1+'px'}])
+    return {report,picks,options,blank:new Set(picks.map(p=>p.index))}
+  }
+  const {report,picks,options,blank}=make([17,21,19])
+  assert.deepEqual(fontTrials(report,picks,blank,options),[
+    [options[1][0],options[2][0],options[0][0]], [options[0][0]], [options[2][0],options[0][0]],
+  ])
+  assert.deepEqual(fontTrials(report,picks,new Set([2]),options),[options[2]])
+  assert.deepEqual(fontTrials(report,picks,blank,options.slice(1)),[])
+  assert.deepEqual(fontTrials(report,[...picks.slice(1),options[0][0]],blank,options),[])
+  report.rows[0].fontProbe=undefined
+  assert.deepEqual(fontTrials(report,picks,blank,options),[])
+  const many=make(Array.from({length:12},(_,i)=>13+i*4))
+  const plans=fontTrials(many.report,many.picks,many.blank,many.options)
+  assert.equal(plans.length,trialLimit)
+  assert.equal(plans[0].length,12)
+  assert.equal(new Set(plans.map(p=>p.map(x=>x.index).join(','))).size,trialLimit)
+})
+
+test('已选字号只参与排序，不替换已选项或将大小对调标为推荐',()=>{
+  const report:DesignAudit={review:3,match:0,unknown:0,rows:[17,19,21].map(n=>({
+    label:'字号',actual:n+'px',status:'review',locations:[],count:1,expected:'',
+    fontProbe:[n+1+'px',n-1+'px'],
+  }))}
+  const code={index:0,value:'18px'},lower={index:0,value:'16px'}
+  const heading={index:1,value:'18px'},hero={index:2,value:'22px'}
+  const held=[heading],values=[code,hero]
+  const plans=fontTrials(report,[hero,...held,code],new Set([2,0]),[[{index:1,value:'20px'}],[{index:2,value:'20px'}],[lower]],held)
+  assert.deepEqual(plans[0],[{index:2,value:'20px'},lower])
+  assert.ok(plans.flat().every(p=>p.index!==1))
+  const fit=fontContext(report,values,held,plans[0],false)
+  assert.equal(fit.preferred,'alternative')
+  assert.equal(fit.alternative,'exact')
+  const conflict=fontContext(report,[code],[{index:1,value:'16px'}],[lower],false)
+  assert.equal(conflict.start,'reversed')
+  assert.equal(conflict.alternative,'merged')
+  assert.equal(conflict.preferred,undefined)
+  assert.equal(fontContext(report,[code],[{index:1,value:'19px'}],[lower],false).preferred,undefined)
+  assert.equal(fontContext(report,[code],held,[lower],true).preferred,undefined)
 })

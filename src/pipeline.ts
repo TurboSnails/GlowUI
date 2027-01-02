@@ -3,11 +3,11 @@ import { execFileSync } from 'node:child_process'
 import { dirname, extname, join } from 'node:path'
 import { encodeFrame, verifyScreens, type PreviewSnapshots } from './preview-snapshots.ts'
 import { auditDesign, type AuditTargets, type DesignAudit } from './design-audit.ts'
-import { buttonFallback, deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, LockedButtonError, lockedButtonProbes, paddingAfterClip, pickLimit, preservesReviews, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick, type PaddingPlan } from './design-repair.ts'
+import { buttonFallback, deferralPlans, designPatch, designPicks, fontContext, fontTrials, gapMinimums, inkTrial, LockedButtonError, measureFontSizes, lockedButtonProbes, paddingAfterClip, pickLimit, preservesReviews, previewFeedback, trialLimit, tryDimensions, verifyDesignPatch, type DesignPick, type PaddingPlan } from './design-repair.ts'
 import type { VariantGap } from './variants.ts'
 import { saveStyles } from './consistency.ts'
 import { provenSelectors, saveThemeProof, themeName, type ThemeProof } from './theme-proof.ts'
-import { changeBoxes, trackNeighbors, trackShift, type NeighborReading, type ShiftProof } from './positions.ts'
+import { changeBoxes, fontBounds, trackNeighbors, trackShift, type NeighborReading, type ShiftProof } from './positions.ts'
 import { compareKeyboard, walkKeyboard } from './keyboard.ts'
 import { motionFindings, type MotionSample } from './motion.ts'
 import { auditFindings, auditPage, distinctAudit, type AuditItem } from './audit.ts'
@@ -1132,17 +1132,19 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const scores=new Map<string,Pick<DesignAudit,'review'|'unknown'>>()
       const crowded=new Set<string>()
       const gaps:GapHints=new Map()
-      type Tracking={traces?:TargetTrace[];shift?:ReturnType<typeof trackShift>}
+      type Tracking={traces?:TargetTrace[];shift?:ReturnType<typeof trackShift>;fontBox?:Rect}
       const tracked=new Map<string,Partial<Record<TrialMode,Tracking>>>()
       type ViewSample=GapSample & {size:string;mode:TrialMode}
       const samples=new Map<number,ViewSample[]>()
-      // 只在用户主动试算等距字号时对照两档。其他手选项在两份方案中保持一致。
-      const fontStart=batch.blank.size===1 && picks.find(p=>batch.blank.has(p.index) &&
-        parent.designAudit!.rows[p.index].fontProbe?.[0]===p.value)
-      const fontPick=fontStart && selected.patch.numbers.flat().find(p=>p.index===fontStart.index &&
-        p.value===parent.designAudit!.rows[p.index].fontProbe?.[1])
+      const fixed=selected.patch.fontSizes.filter(p=>!batch.blank.has(p.index))
+      const fonts=fontTrials(parent.designAudit!,picks,batch.blank,selected.patch.numbers,fixed)
+      const holdFonts=fonts.length>0 && fixed.length>0
+      const fontSelectors=fonts.length && selected.patch.fontSizes.length>1?
+        new Set(selected.patch.changes.filter(c=>c.property==='font-size').flatMap(c=>c.selectors)):undefined
+      const fontReadings=new Map<string,ReturnType<typeof measureFontSizes>>()
+      const fontPick=batch.blank.size===1?fonts[0]?.[0]:undefined
       let fontRisk:{size:string;mode:TrialMode}|undefined
-      let fontComparison:{pick:DesignPick;risk?:typeof fontRisk}|undefined
+      let fontComparison:({pick:DesignPick}|{changes:DesignPick[]}) & {risk?:typeof fontRisk}|undefined
       // 仅为单组留空试算保留局部备选。逐画面比较，同一尺寸的不同阅读模式不能彼此抵消。
       const probe=picks.length===1 && batch.blank.has(picks[0].index) && picks[0].buttonScope && !picks[0].buttonSubset &&
         picks[0].value===parent.designAudit!.rows[picks[0].index].gapProbe
@@ -1268,7 +1270,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           }
         }
         scores.set(size,{review:current.review,unknown:current.unknown})
-        if (fontPick && warnings.length && !fontRisk) {
+        if (fontSelectors) fontReadings.set(size,measureFontSizes(from.m,selected.patch))
+        if (fonts.length && warnings.length && !fontRisk) {
           const mode=feedback.riskModes[0]
           fontRisk={size,mode:mode==='large'||mode==='spacing'?mode:'normal'}
         }
@@ -1277,10 +1280,12 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         layoutRisk ||= layout || risks.some(r=>r.mode!=='normal')
         const info={previous:previous.review,review:current.review,pageDark:next.m.pageTheme?.dark}
         if (batch.capture) {
+          if (fontSelectors) normalTrace.fontBox=fontBounds(next.m,fontSelectors)
           const byMode:Partial<Record<TrialMode,Tracking>>={normal:normalTrace}
           if (view.display) for (const mode of readingModes) {
             const frame=view.display(mode)
-            byMode[mode]={traces:frame.traces,shift:frame.moved && trackShift(frame.from.m,frame.next.m,frame.moved)}
+            byMode[mode]={traces:frame.traces,fontBox:fontSelectors && fontBounds(frame.next.m,fontSelectors),
+              shift:frame.moved && trackShift(frame.from.m,frame.next.m,frame.moved)}
           }
           tracked.set(size,byMode)
           const normal={from,next,targetPairs}
@@ -1349,9 +1354,9 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           const attempt=await apply(designPicks(parent.designAudit,values))
           const colors=inkTrial(attempt.patch)
           // 同一轮可能有多个独立的替代值。局部按钮方案可以在复查通过后整套替换。
-          const allowColor=purpose==='dimension'
-          const font=fontPick && (allowColor || purpose==='font') && replacements.length===1 &&
-            replacements[0].index===fontPick.index && replacements[0].value===fontPick.value
+          const allowColor=purpose==='dimension' || purpose==='font' && hasWarnings
+          const font=purpose==='font' || (allowColor && fontPick && replacements.length===1 &&
+            replacements[0].index===fontPick.index && replacements[0].value===fontPick.value)
           const buttons=!scope && (purpose==='fewer' || allowColor && !buttonComparison) && replacements.some(p=>p.buttonSubset)
           const markSwap=scope?.swap && replacements.some(p=>p.buttonSubset && p.buttonScope)
           const option=scope?batch.capture?.beginOption(scope.index===undefined || scope.swap?'padding':'deferred',
@@ -1368,8 +1373,10 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
                 const capture=(mode:TrialMode,next:ThemeFrame)=>{
                   const trace=tracked.get(key)?.[mode]
                   const shift=font?undefined:purpose==='fewer'?candidate.get(mode+'/'+key)?.proof:trace?.shift?.(next.m)
+                  const box=font && trace?.fontBox && fontSelectors?fontBounds(next.m,fontSelectors):undefined
                   option.capture(key,mode,next.png,measureSpaces(next.m,trace?.traces),
-                    buttons || markSwap?buttonBox(next.m,attempt.patch.buttonTargets):undefined,shift)
+                    buttons || markSwap?buttonBox(next.m,attempt.patch.buttonTargets):undefined,shift,
+                    box && trace?.fontBox?[trace.fontBox,box]:undefined)
                 }
                 capture('normal',view.next)
                 if (view.display) for (const mode of readingModes) capture(mode,view.display(mode).next)
@@ -1397,7 +1404,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           if (purpose==='fewer' && (candidate.size!==groupShifts.size || kept && !preserved)) return
           if (!needsColor) {
             option?.commit()
-            if (font && fontPick) fontComparison={pick:fontPick,risk:fontRisk}
+            if (font) fontComparison=fontPick?{pick:fontPick,risk:fontRisk}:{changes:replacements,risk:fontRisk}
             if (buttons && option) buttonComparison={changes:replacements}
             return colors
           }
@@ -1433,19 +1440,28 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           if (!neighbor) break
         }
       }
-      const groups=selected.patch.numbers
-      // 起点可用也要复查另一档，尤其是字号缩小后对比度门槛可能提高。
-      if (complete && fontPick && !hasWarnings) {
-        ensureFresh()
-        batch.send({testing:fontPick,step:1,limit:1})
-        await testValues([fontPick],'font')
+      // 留空字号与已选字号一起试算时，后续数值替换也只能调整留空项。
+      const groups=holdFonts?selected.patch.numbers.filter(group=>batch.blank.has(group[0].index)):selected.patch.numbers
+      const testing=(plan:DesignPick[],step:number,limit:number)=>batch.send({step,limit,
+        ...(plan.length===1?{testing:plan[0]}:plan.length===2?{testingPair:plan}:{testingBundle:plan})})
+      // 起点通过时补一组对照。起点有风险时，单组由常规数值试算处理，多组先试保留大小顺序的搭配。
+      const triedFonts=new Set<string>()
+      const fontKey=(plan:DesignPick[])=>plan.map(p=>p.index+'='+p.value).sort().join(',')
+      if (complete && fonts.length && (!fontPick || !hasWarnings || holdFonts)) {
+        const plans=hasWarnings?fonts:fonts.slice(0,1)
+        for (const [i,changes] of plans.entries()) {
+          ensureFresh()
+          testing(changes,i+1,plans.length)
+          if (await testValues(changes,'font')) break
+          triedFonts.add(fontKey(changes))
+        }
       }
       const minimums=gapMinimums(selected.patch.gapTargets,gaps)
       let paddingPlan:PaddingPlan|undefined
-      const dimensions=complete && (layoutRisk || fontRisk) && groups.length ? await tryDimensions(groups,async(replacements,step,limit)=>{
+      const dimensions=complete && !fontComparison && (layoutRisk || fontRisk) && groups.length ? await tryDimensions(groups,async(replacements,step,limit)=>{
         ensureFresh()
-        batch.send(replacements.length===1 ? {testing:replacements[0],step,limit} :
-          replacements.length===2 ? {testingPair:replacements,step,limit} : {testingBundle:replacements,step,limit})
+        if (triedFonts.size && triedFonts.has(fontKey(replacements))) return false
+        testing(replacements,step,limit)
         let hint:ReturnType<typeof paddingAfterClip>
         const passed=await testValues(replacements,'dimension',undefined,({from,next})=>{
           if (replacements.length===1 && minimums.has(replacements[0].index))
@@ -1456,7 +1472,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       // 优先保留原勾选范围。即使无需调整排版，加选颜色也要从原稿重放，任何警告都不再放行。
       let mixed, extension
       const combination=dimensions?.pair ?? dimensions?.bundle
-      const verifiedLayout=!!(dimensions?.choices.length || combination)
+      const verifiedLayout=!!(fontComparison || dimensions?.choices.length || combination)
       if (pending.length && !verifiedLayout) {
         const plan=pending.sort((a,b)=>a.added.length-b.added.length ||
           Number(a.changes.some(c=>c.themes))-Number(b.changes.some(c=>c.themes)) ||
@@ -1513,7 +1529,7 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
             }
           }
         }
-        const plans=deferralPlans(selected.patch,crowded,minimums)
+        const plans=holdFonts?[]:deferralPlans(selected.patch,crowded,minimums)
         for (const [i,plan] of plans.entries()) {
           ensureFresh()
           batch.send({testingDeferred:plan.index,step:i+1,limit:plans.length})
@@ -1544,7 +1560,10 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         const minimum=minimums.get(index)
         return minimum && parseFloat(value)>=minimum ? [{index,minimum:Math.ceil(minimum*100)/100}] : []
       })
-      batch.send({done:true,complete,captures,fontComparison,fewerButtons,buttonComparison:captures?.options?.[0]?.kind==='buttons'?buttonComparison:undefined,
+      const context=complete && fontReadings.size?fontContext(parent.designAudit!,picks.filter(p=>batch.blank.has(p.index)),fixed,
+        fontComparison && ('pick' in fontComparison?[fontComparison.pick]:fontComparison.changes),hasWarnings,fontReadings):undefined
+      const showContext=context && (holdFonts || 'screens' in context)
+      batch.send({done:true,complete,captures,fontComparison,fontContext:showContext?context:undefined,fewerButtons,buttonComparison:captures?.options?.[0]?.kind==='buttons'?buttonComparison:undefined,
         gapSamples:measured.length?measured:undefined,dimensions,deferred,paddingExtension,buttonSwap,rejected:complete && rejected.length?rejected:undefined,
         gapEstimates:estimates.length?estimates:undefined,mixed,extension,background,backgroundBlocked,relatedBlocked,contrastBlocked,comparisons,themed,...colors})
     }

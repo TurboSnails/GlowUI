@@ -145,7 +145,7 @@ export class PreviewSnapshots {
         const active=()=>generation===id && entries===this.entries && !this.current && (replace || !verified.has(kind))
         let bytes=0
         return {
-          capture:(size:string,mode:Mode,png:Buffer,spaces:MeasuredSpace[]=[],buttonBox?:ButtonBox,shift?:ShiftProof)=>{
+          capture:(size:string,mode:Mode,png:Buffer,spaces:MeasuredSpace[]=[],buttonBox?:ButtonBox,shift?:ShiftProof,fontBoxes?:[Rect,Rect])=>{
             const entry=entries.get(size),frame=entry?.frames[mode]
             if (!active() || !entry || !frame || shots.get(entry)?.has(mode)) return
             // 两种建议都可能与某个尺寸的当前选择完全相同。
@@ -156,8 +156,9 @@ export class PreviewSnapshots {
             }
             if (!shots.has(entry)) shots.set(entry,new Map())
             const original=kind==='padding' && indices.length>0
-            const boxes=(kind==='buttons' || original) && frame.buttonBox && buttonBox?visibleBoxes([frame.buttonBox,buttonBox]):[]
-            const marks=boxes.length===2?buttonMarks(frame.buttonBox!,buttonBox!,indices,original):undefined
+            const boxes=kind==='font' && fontBoxes?visibleBoxes(fontBoxes):
+              (kind==='buttons' || original) && frame.buttonBox && buttonBox?visibleBoxes([frame.buttonBox,buttonBox]):[]
+            const marks=kind!=='font' && boxes.length===2?buttonMarks(frame.buttonBox!,buttonBox!,indices,original):undefined
             shots.get(entry)!.set(mode,{png:match ?? png,spaces,boxes:boxes.length===2?boxes:[],marks,shift})
           },
           commit:()=>{

@@ -159,6 +159,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
   const inks:{index:number;actual:string;choices:string[];selectors:string[]}[]=[]
   const fills:typeof inks=[]
   const numbers:DesignPick[][]=[]
+  const fontSizes:DesignPick[]=[]
   const numberTargets=new Map<number,Set<string>>()
   const numberReviews=new Map<number,Set<string>>()
   const gapTargets=new Map<string,number>()
@@ -212,6 +213,7 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
       const groups=property==='color' ? inks : fills
       groups.push({index,actual:row.actual,choices,selectors:hits.map(t=>t.node.selector)})
     } else if (!property.endsWith('-radius') && direction.maxDelta[property]!==undefined) {
+      if (property==='font-size') fontSizes.push({index,value})
       const distance=(v:string)=>Math.abs(parseFloat(v)-parseFloat(row.actual))
       // 已试用部分按钮后，其他档位不能悄悄扩大到全组。
       const others:DesignPick[]=subset?[]:choices.filter(v=>v!==value && distance(v)<=direction.maxDelta[property])
@@ -276,10 +278,115 @@ export function designPatch(spec: string, m: Measurement, locked: string[], repo
     for (const {node,properties} of hits) if (gapOwners.has(node.selector)) for (const property of properties)
       relatedPadding.set(gapKey(node.selector,property),options)
   }
-  return {changes, inks, fills, typography, relatedInks, numbers, numberTargets, numberReviews, gapTargets, buttonTargets, paddingTargets, relatedPadding, pageTheme, summary:{groups:picks.length,count,previous:report.review}}
+  return {changes, inks, fills, typography, relatedInks, numbers, fontSizes, numberTargets, numberReviews, gapTargets, buttonTargets, paddingTargets, relatedPadding, pageTheme, summary:{groups:picks.length,count,previous:report.review}}
 }
 
 export const trialLimit=6
+
+// 每个尺寸都从修正前的原图取数，按主画面的命中范围匹配。跨屏同组若分成不同字号，不用均值代替。
+type FontReadings=Map<number,number|'mixed'|null>
+export function measureFontSizes(m:Measurement,patch:Pick<ReturnType<typeof designPatch>,'fontSizes'|'numberTargets'>):FontReadings {
+  const sizes:FontReadings=new Map()
+  const visible=new Map<string,number|null>()
+  for (const n of m.nodes) {
+    if (!onScreen(m,n)) continue
+    const value=n.style['font-size']
+    const px=value?.endsWith('px')?Number(value.slice(0,-2)):NaN
+    visible.set(n.selector,!visible.has(n.selector) && Number.isFinite(px) && px>0?px:null)
+  }
+  for (const {index} of patch.fontSizes) {
+    const targets=patch.numberTargets.get(index)
+    const found=new Set(Array.from(targets ?? [],selector=>visible.get(selector) ?? null))
+    sizes.set(index,!found.size || found.has(null)?null:found.size===1?[...found][0]:'mixed')
+  }
+  return sizes
+}
+
+// 已选字号参与比较，但不能被试算替换。只比较涉及留空项的相邻档，不推测标题或正文角色。
+function fontScore(report:DesignAudit,probes:DesignPick[],fixed:DesignPick[],measured?:FontReadings) {
+  const levels=[...probes,...fixed].map(({index,value},i)=>({
+    actual:measured?Number(measured.get(index)):parseFloat(report.rows[index].actual),value:parseFloat(value),fixed:i>=probes.length,
+  })).sort((a,b)=>b.actual-a.actual)
+  let reversed=0,merged=0,loss=0,split=false
+  for (let i=1;i<levels.length;i++) {
+    const a=levels[i-1],b=levels[i]
+    if (a.fixed && b.fixed) continue
+    const gap=a.value-b.value
+    if (a.actual===b.actual) { split ||= gap!==0;continue }
+    if (gap<0) reversed++
+    if (gap===0) merged++
+    loss+=Math.abs(gap-(a.actual-b.actual))
+  }
+  const state=reversed?'reversed':merged?'merged':split?'split':loss<1e-6?'exact':'ordered'
+  return {reversed,merged,loss,state}
+}
+
+function compareFonts(a:ReturnType<typeof fontScore>,b:ReturnType<typeof fontScore>) {
+  return a.reversed-b.reversed || a.merged-b.merged || (Math.abs(a.loss-b.loss)<1e-6?0:a.loss-b.loss)
+}
+
+// 逐画面比较已验证的方案。只在各处意见一致或打平时择优，相同尺寸的多份记录不投票。
+export function fontContext(report:DesignAudit,probes:DesignPick[],fixed:DesignPick[],changes:DesignPick[]|undefined,risk:boolean,
+  readings?:ReadonlyMap<string,FontReadings>) {
+  const indices=[...probes,...fixed].map(p=>p.index).sort((a,b)=>parseFloat(report.rows[b].actual)-parseFloat(report.rows[a].actual))
+  const other=changes && probes.map(p=>changes.find(c=>c.index===p.index) ?? p)
+  const compare=(measured?:FontReadings)=>{
+    if (measured && indices.some(i=>typeof measured.get(i)!=='number'))
+      return {start:'uncertain',alternative:other?'uncertain':undefined,preferred:undefined}
+    const start=fontScore(report,probes,fixed,measured)
+    const alt=other && fontScore(report,other,fixed,measured)
+    const diff=alt && !risk?compareFonts(start,alt):0
+    const preferred=diff<0 && !start.reversed && !start.merged?'start':
+      diff>0 && alt && !alt.reversed && !alt.merged?'alternative':undefined
+    return {start:start.state,alternative:alt?.state,preferred}
+  }
+  const held=fixed.map(p=>p.index)
+  const screens=Array.from(readings ?? [],([size,sizes])=>({
+    size,values:indices.map(i=>sizes.get(i) ?? null),...compare(sizes),
+  }))
+  const changed=screens.find(screen=>screen.values.some((v,i)=>v!==parseFloat(report.rows[indices[i]].actual)))
+  if (!changed) return {fixed:held,...compare()}
+  const order=['exact','ordered','split','merged','reversed','uncertain']
+  const worst=(side:'start'|'alternative')=>order[Math.max(...screens.map(screen=>order.indexOf(screen[side] ?? '')))]
+  const start=worst('start'),alternative=other?worst('alternative'):undefined
+  const preferences=new Set(screens.flatMap(s=>s.preferred?[s.preferred]:[]))
+  const conflict=preferences.size>1
+  const preferred=!conflict && [start,alternative].every(s=>!s || s==='exact' || s==='ordered')?[...preferences][0]:undefined
+  return {fixed:held,indices,screens,start,alternative,conflict,preferred,focus:changed.size}
+}
+
+// 每个留空项只有两档，最多 12 组，实际渲染最多 6 次。优先保留大小顺序和相邻字号差。
+export function fontTrials(report:DesignAudit,picks:DesignPick[],blank:ReadonlySet<number>,numbers:DesignPick[][],fixed:DesignPick[]=[]) {
+  if (!blank.size || blank.size>pickLimit) return []
+  const options=numbers.flat()
+  const levels=[]
+  for (const pick of picks) {
+    const {index,value}=pick
+    if (!blank.has(index)) continue
+    const {actual,fontProbe}=report.rows[index]
+    if (!fontProbe || fontProbe[0]!==value) return []
+    const lower=options.find(p=>p.index===index && p.value===fontProbe[1])
+    if (!lower) return []
+    levels.push({actual:parseFloat(actual),upper:pick,lower})
+  }
+  if (levels.length!==blank.size) return []
+  levels.sort((a,b)=>b.actual-a.actual)
+  const plans:{changes:DesignPick[];score:ReturnType<typeof fontScore>}[]=[]
+  for (let mask=1;mask<(1<<levels.length);mask++) {
+    const changes:DesignPick[]=[],values:DesignPick[]=[]
+    for (const [i,{upper,lower}] of levels.entries()) {
+      const down=mask & (1<<i)
+      if (down) changes.push(lower)
+      values.push(down?lower:upper)
+    }
+    // 留空项彼此仍应区分。与已选值相同时保留试算机会，以免掩盖唯一能显示完整的档位。
+    if (values.some((p,i)=>i>0 && parseFloat(p.value)>=parseFloat(values[i-1].value))) continue
+    plans.push({changes,score:fontScore(report,values,fixed)})
+  }
+  return plans.sort((a,b)=>compareFonts(a.score,b.score) || a.changes.length-b.changes.length)
+    .slice(0,trialLimit).map(x=>x.changes)
+}
+
 // 优先查同一元素和父子元素。这里只决定试算顺序，两个值能否一起使用仍要实际渲染。
 function related(a:Set<string>,b:Set<string>) {
   function containsParent(children:Set<string>,parents:Set<string>) {

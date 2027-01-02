@@ -14,6 +14,25 @@ export type ShiftProof=({limit:number}|{neighbor:true;preserved?:true}) & {point
 
 export type NeighborReading={full:number;partial:number;proof:ShiftProof}
 
+// 字号对照要同时看到已选文字与试算文字。每张图独立取可见文字外框，不把路径或文案交给截图缓存。
+export function fontBounds(m:Measurement,selectors:ReadonlySet<string>):Rect|undefined {
+  if (selectors.size<2) return
+  const found=new Set<string>()
+  let left=100,top=100,right=0,bottom=0
+  for (const n of m.nodes) {
+    if (!selectors.has(n.selector)) continue
+    if (found.has(n.selector) || !n.shownText) return
+    const box=issueLocation(m,n,n.shownText).box
+    if (!box) return
+    found.add(n.selector)
+    left=Math.min(left,box.x)
+    top=Math.min(top,box.y)
+    right=Math.max(right,box.x+box.w)
+    bottom=Math.max(bottom,box.y+box.h)
+  }
+  if (found.size===selectors.size) return {x:left,y:top,w:right-left,h:bottom-top}
+}
+
 function visiblePosition(m:Measurement,n:Node) {
   if (!n.seen || n.shownRect) return
   const {x,y,w,h}=shiftRect(m,n)

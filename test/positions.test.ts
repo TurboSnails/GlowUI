@@ -9,7 +9,7 @@ import type { Measurement, Node } from '../src/measure.ts'
 const home = mkdtempSync(join(tmpdir(), 'glowui-positions-'))
 process.env.GLOWUI_HOME = home
 after(()=>rmSync(home,{recursive:true,force:true}))
-const { changeBoxes, positions, trackNeighbors, trackShift } = await import('../src/positions.ts')
+const { changeBoxes, fontBounds, positions, trackNeighbors, trackShift } = await import('../src/positions.ts')
 const { caseDir, newRun, saveRun, runDir, saveCase, writeJson } = await import('../src/store.ts')
 const { fit, merge } = await import('../src/pipeline.ts')
 const { withBrowser } = await import('../src/browser.ts')
@@ -297,4 +297,16 @@ test('换一组按钮时重新核对先前被推远的所有元素，不能通�
     shot(0,label(41),pic(80),note(124)),shot(0,label(41),pic(81)),shot(0,label(41),pic(-1)),
     shot(0,{...label(41),text:'其他规则'},pic(80)),{...full,width:201}
   ]) assert.equal(result.recheck(next),undefined)
+})
+
+test('字号对照按当前画面的文字取景，跳过缺失、重复和不可见的目标，不泄露内容',()=>{
+  const title={...node('#title',10,210),shownText:{x:20,y:210,w:70,h:20},text:'预约'}
+  const body={...node('#body',20,240),shownText:{x:40,y:240,w:80,h:10},text:'凭证'}
+  const targets=new Set(['#title','#body'])
+  assert.deepEqual(fontBounds(shot(200,body,node('#other',0,217),title),targets),{x:10,y:10,w:50,h:40})
+  assert.equal(fontBounds(shot(200,body),targets),undefined)
+  assert.equal(fontBounds(shot(200,body,title,title),targets),undefined)
+  assert.equal(fontBounds(shot(200,body,{...title,seen:false}),targets),undefined)
+  assert.equal(fontBounds(shot(0,body,title),targets),undefined)
+  assert.equal(fontBounds(shot(200,body,title),new Set(['#title'])),undefined)
 })
