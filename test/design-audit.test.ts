@@ -2,7 +2,7 @@ import { test } from 'node:test'
 import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { withBrowser } from '../src/browser.ts'
-import { deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, lockedButtonProbes, paddingAfterClip, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
+import { buttonFallback, trialLimit, deferralPlans, designPatch, designPicks, gapMinimums, inkTrial, lockedButtonProbes, paddingAfterClip, preservesReviews, previewFeedback, tryDimensions, verifyDesignPatch } from '../src/design-repair.ts'
 import { mergeChanges, toCss } from '../src/patch.ts'
 import { measure } from '../src/measure.ts'
 import { auditDesign, blockedButtonPairs, withGapAlerts, type AuditTargets, type DesignAudit } from '../src/design-audit.ts'
@@ -1540,13 +1540,14 @@ test('联动内边距按每张画面自己的原间距推算，64 种组合与�
     const merged=withGapAlerts(report,[{findings}],[])!
     const row=merged.rows[1]
     assert.equal(row.buttonAlternative,undefined)
+    assert.deepEqual(row.jointAlternatives?.[gap.value],row.jointAlternative)
     const selected=row.jointAlternative?.slots ?? slots
     const enough=(s:number[])=>slots.slice(1).every(i=>mask & (1<<(i-1))?
       s.includes(i-1) && s.includes(i):s.includes(i-1) || s.includes(i))
     assert.ok(enough(selected))
     assert.equal(selected.length,Math.min(...all.filter(enough).map(s=>s.length)))
     const reading=withGapAlerts(report,[],[{tests:[{mode:'large',findings:[...findings].reverse()}]}])!
-    assert.deepEqual(row.jointAlternative,reading.rows[1].jointAlternative)
+    assert.deepEqual(row.jointAlternatives,reading.rows[1].jointAlternatives)
     if (mask) assert.throws(()=>designPicks(merged,[gap,base]),/按钮.*变化/)
     if (selected.length<slots.length) {
       const plan=[gap,{...base,buttonSubset:selected.join(',')}]
@@ -1554,4 +1555,50 @@ test('联动内边距按每张画面自己的原间距推算，64 种组合与�
     }
   }
   assert.equal(report.rows[1].jointAlternative,undefined)
+})
+
+test('密集的间距档位先试占用更小的组合，保留最大档，锁定及窄屏检查变化后按每档重新计算',async()=>{
+  const html=readFileSync(new URL('./fixtures/week-picker.html',import.meta.url),'utf8').replace('width: 14px','width: 14.25px')
+  const values=Array.from({length:11},(_,i)=>'  step'+i+': '+(8+i/8)+'px')
+  const rules=['---','name: Week','spacing:','  thin: 1px',...values,'---','# Week'].join('\n')
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:390,height:844}})
+    try {
+      await page.setContent(html)
+      const m=await measure(page,'preview')
+      const raw=auditDesign(rules,m),report=withGapAlerts(raw,[],[])!
+      const index=report.rows.findIndex(r=>r.gapRisk),probe={index,value:'9.25px'}
+      const row=report.rows.find(r=>r.buttonFor===index)!
+      const choose=(audit:DesignAudit,locked:string[]=[])=>buttonFallback(audit,m,locked,[probe],new Set([index]),audit.rows[index].gapRisk!)!
+      const plans=choose(report)
+      assert.equal(plans.length,trialLimit)
+      assert.ok(!plans[0].gap)
+      assert.ok(plans.some(p=>p.gap?.value===probe.value && p.pick.buttonSubset))
+      assert.ok(plans.some(p=>p.gap?.value===probe.value && !p.pick.buttonSubset))
+      const first=plans.find(p=>p.gap)!
+      assert.equal(first.gap!.value,'8.75px')
+      assert.equal(first.pick.buttonSubset,'1,3,5')
+      for (const {gap,pick} of plans) {
+        const picks=gap?[gap,pick]:[pick]
+        assert.deepEqual(designPicks(report,picks),picks)
+      }
+      assert.equal(buttonFallback(report,m,[],[probe],new Set(),9.75),undefined)
+      const buttons=m.nodes.filter(n=>n.tag==='button')
+      const locked=choose(report,[buttons[0].selector]).find(p=>p.gap)!
+      assert.equal(locked.gap!.value,'8.75px')
+      assert.equal(locked.pick.buttonLocked,'0')
+      assert.equal(locked.pick.buttonSubset,'1,3,5')
+      assert.deepEqual(choose(report,buttons.slice(0,2).map(n=>n.selector)),[])
+      const findings=row.locations.slice(1).map((location,i)=>({
+        level:'warn' as const,rule:'pointer-crowded',message:'日期',locations:[row.locations[i],location],
+        gapRisk:{path:report.rows[index].locations[0].path,axis:'column-gap',minimum:10,shortfall:1.25}
+      }))
+      const phone=withGapAlerts(raw,[{findings}],[])!
+      const next=choose(phone).find(p=>p.gap)!
+      assert.equal(next.gap!.value,'9px')
+      assert.equal(next.pick.buttonSubset,'1,3,5')
+      assert.throws(()=>designPicks(phone,[first.gap!,first.pick]),/联动的排列间距已变化/)
+      assert.throws(()=>designPicks(phone,[locked.gap!,locked.pick]),/联动的排列间距已变化/)
+    } finally {await page.close()}
+  })
 })

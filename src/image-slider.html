@@ -22,13 +22,15 @@
 #proof .proof-panes figure>div{outline:1px solid var(--line);position:relative;overflow:clip}
 #proof .proof-toggle{display:flex;gap:6px;align-items:center;cursor:pointer;min-height:36px}
 #proof .proof-toggle input{margin:0;accent-color:var(--accent);width:16px;height:16px}
-#proof .button-marks{position:absolute;inset:0;pointer-events:none}
+#proof .button-marks,#proof .shift-layer{position:absolute;inset:0;pointer-events:none}
 #proof .button-marks span{position:absolute;height:3px;border-radius:2px;background:var(--accent);outline:1px solid var(--accent-ink)}
+#proof .shift-mark{position:absolute;box-sizing:border-box;outline:2px dashed #185283;outline-offset:1px;box-shadow:0 0 0 4px #fff}
+@media(forced-colors:active){#proof .shift-mark{outline-color:CanvasText}}
 @media(forced-colors:active){#proof .button-marks span{forced-color-adjust:none;background:CanvasText;outline-color:Canvas}}
 #proof .proof-viewer{container-type:inline-size}
 @container (max-width:560px){#proof .proof-panes{grid-template-columns:minmax(0,1fr)}}
 #proof .local-view{position:relative;overflow:clip;aspect-ratio:var(--crop-ratio)}
-#proof .local-view img,#proof .local-view .button-marks{position:absolute;inset:auto;left:var(--crop-x);top:var(--crop-y);width:var(--crop-width);height:var(--crop-height)}
+#proof .local-view img,#proof .local-view .button-marks,#proof .local-view .shift-layer{position:absolute;inset:auto;left:var(--crop-x);top:var(--crop-y);width:var(--crop-width);height:var(--crop-height)}
 /* 分隔线按可见窗口移动，裁切比例相对于整张原图。 */
 #proof .local-view img+img{clip-path:inset(0 0 0 calc(var(--start) + var(--split) * var(--span)))}
 #proof .local-view i:after{top:18px}
@@ -47,8 +49,18 @@ function compareSize(title, width, src, labels={expected:'设计稿',actual:'实
     if (viewer.isConnected) viewer.replaceChildren(el('p',{role:'alert'},'截图已更新或无法读取，请关闭后刷新记录。'))
   }
   const images=Object.entries(labels).map(([kind,alt])=>el('img',{src:src(kind),alt,onerror:missing}))
-  const overview=issue?.buttons && issue.boxes?.length===2 && trialCrop(issue.boxes,width,issue.height,true)
-  const spots=issue?.differences && changeSpots(issue.differences.boxes,width,issue.height,issue.spacings)
+  let overview=issue?.buttons && issue.boxes?.length===2 && trialCrop(issue.boxes,width,issue.height,true)
+  let spots=issue?.differences && changeSpots(issue.differences.boxes,width,issue.height,issue.spacings)
+  if (issue?.shift) {
+    const boxes=issue.shift.points.map(p=>p.box)
+    const together=overview && trialCrop([...issue.boxes,...boxes],width,issue.height,true)
+    if (together && together.w<=overview.w*1.5 && together.h<=overview.h*1.5) overview=together
+    const focus=trialCrop(boxes,width,issue.height,true)
+    if (focus) {
+      spots ??=[]
+      spots.unshift({position:'位移超限的元素',crop:{...focus,shift:true},count:0})
+    }
+  }
   if (overview && spots) spots.unshift({position:'整组按钮',crop:overview,count:0})
   const crop=spots?.[0]?.crop ?? (overview || issue?.boxes?.length && trialCrop(issue.boxes,width,issue.height))
   const pair=compareImages(images[0],images[1],{split:spots?50:crop?.split ?? 50})
@@ -86,6 +98,31 @@ function buttonMarkers(marks,frames,controls) {
   toggle.onchange=()=>layers.forEach(layer=>layer.hidden=!toggle.checked)
   return label
 }
+function shiftMarkers({points,limit},frames,controls) {
+  const toggle=el('input',{type:'checkbox',checked:true})
+  const label=el('label',{className:'proof-toggle'},toggle,'标出位移超限的元素')
+  controls.append(label)
+  const distance=(n,positive,negative)=>{
+    const px=Math.abs(n),rounded=Math.round(px*100)/100
+    return n?(n>0?positive:negative)+'移 '+(Math.abs(rounded-px)>1e-6?'约 ':'')+rounded+'px':''
+  }
+  const marks=points.map(({box,dx,dy},i)=>{
+    const mark=el('span',{className:'shift-mark'})
+    Object.assign(mark.style,{left:box.x+'%',top:box.y+'%',width:box.w+'%',height:box.h+'%'})
+    const layer=el('div',{className:'shift-layer','aria-hidden':'true'},mark)
+    frames[i].prepend(layer)
+    const move=[distance(dx,'右','左'),distance(dy,'下','上')].filter(Boolean).join('、')
+    const text=el('span',{className:'distance'},'虚线框 · '+(move?'较原稿'+move:'与原稿同位置')+'（上限 '+limit+'px）')
+    frames[i].previousElementSibling.append(text)
+    return {layer,text}
+  })
+  toggle.onchange=()=>marks.forEach(({layer,text})=>{layer.hidden=text.hidden=!toggle.checked})
+  return (dual,crop,width,height)=>{
+    const visible=dual && (!crop || points.every(p=>inCrop(crop,p.box,width,height)))
+    label.hidden=!visible
+    marks.forEach(({layer,text})=>{layer.hidden=text.hidden=!visible || !toggle.checked})
+  }
+}
 // 两种视图共用同一对截图和取景参数。切换时保留滑块、焦点和所选区域。
 function trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview) {
   const dlg=$('proof'),line=pair.querySelector('.compare')
@@ -99,6 +136,7 @@ function trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview) 
   const panes=el('div',{className:'proof-panes'},images.map((img,i)=>el('figure',{},
     el('figcaption',{},el('strong',{},img.alt),issue.captions?.[i],readings[i]),frames[i])))
   const toggle=issue.buttons && issue.marks?.length===2 && buttonMarkers(issue.marks,frames,controls)
+  const shifts=issue.shift && shiftMarkers(issue.shift,frames,controls)
   let dual=!!issue.captions,local=!!crop
   if (spots?.length>1) {
     const menu=el('select',{'aria-label':'查看变化位置'},spots.map(({position},i)=>
@@ -107,11 +145,12 @@ function trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview) 
     controls.prepend(menu)
   }
   if (crop) controls.append(note)
-  const partial=spots && issue.differences.total>spots.reduce((sum,s)=>sum+s.count,0)
+  const partial=spots && issue.differences?.total>spots.reduce((sum,s)=>sum+s.count,0)
   function display() {
     const size=local?Math.max(340,Math.min(640,crop.w*4)):width
     dlg.style.width=((dual?Math.min(1280,size*2+12):size)+30)+'px'
     dlg.scrollTop=0
+    shifts?.(dual,local && crop,width,issue.height)
     if (!crop) return
     const {x,y,w,h}=crop
     for (const [key,value] of Object.entries({
@@ -130,7 +169,7 @@ function trialViewer(viewer,images,pair,slider,width,issue,spots,crop,overview) 
         label.textContent+=' · 中心距 '+(shown===distance?'':'约 ')+shown+'px'
       }
     })
-    note.textContent=!local?'当前显示整屏。':crop===overview?'两图显示同一组按钮。':partial?'仅放大部分变化，查看整屏可核对其余位置。':
+    note.textContent=!local?'当前显示整屏。':crop===overview?'两图显示同一组按钮。':crop.shift?'两图显示同一元素，位移均相对原稿。':partial?'仅放大部分变化，查看整屏可核对其余位置。':
       spots?'按像素差异放大，两图显示同一区域。':'按试算位置放大，两图显示同一区域。'
     zoom.textContent=local?'查看整屏':spots?'放大变化位置':'放大问题位置'
   }

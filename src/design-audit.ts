@@ -24,6 +24,8 @@ type Row = {
   /** 主画面命中的位置和跨画面合并后实际选择的位置。编号按原验收组顺序，不能由请求扩展。 */
   buttonMain?:number[]; buttonSlots?:number[]
   buttonPairs?:ButtonPair[]; mainPairCount?:number; buttonAlternative?:ButtonChoice; jointAlternative?:ButtonChoice
+  /** 每档排列间距有独立的按钮范围。键只取自这一组的规范值。 */
+  jointAlternatives?:Record<string,ButtonChoice>
 }
 export type DesignAudit = Record<Status, number> & { rows: Row[]; note?: string; pageTheme?:Measurement['pageTheme']; spacingBySide?:true }
 type AuditTarget = { node: Node; properties: string[] }
@@ -230,7 +232,7 @@ export function withGapAlerts(report:DesignAudit|undefined,layouts:GapLayout[],r
   for (const [index,row] of rows.entries()) {
     if (row.buttonFor===undefined || !row.choices?.length) continue
     const owner=rows[row.buttonFor]
-    if (!owner?.gapRisk || !owner.gapAxis || (owner.gapProbe && parseFloat(owner.gapProbe)>=owner.gapRisk)) continue
+    if (!owner?.gapRisk || !owner.gapAxis) continue
     const risk=risks.get(gapKey(owner.locations[0].path,owner.gapAxis))
     const main=row.buttonMain ?? (report.rows[row.buttonFor].gapRisk && row.count===2?[0,1]:[])
     const {slots,edges}=affectedButtons(row.locations,risk?.pairs,main,row.buttonPairs)
@@ -244,13 +246,19 @@ export function withGapAlerts(report:DesignAudit|undefined,layouts:GapLayout[],r
     const gapProbe=row.choices.find(v=>parseFloat(v)>=need) ?? row.choices.at(-1)
     const many=row.count>2
     const alternative=complete && slots.length>2 && gapProbe?sharedButtons(slots,edges,row.actual,gapProbe,row.choices):undefined
-    const joint=complete && slots.length>2 && owner.gapProbe?
-      jointButtons(slots,edges,row.actual,row.choices,owner):undefined
+    const jointAlternatives:Record<string,ButtonChoice>={}
+    if (complete && slots.length>2) for (const gap of jointGaps(owner,row)) {
+      const choice=jointButtons(slots,edges,row.actual,row.choices,owner.actual,gap)
+      if (choice) jointAlternatives[gap]=choice
+    }
+    // 保留试算起点对应的旧字段，旧版面板只能联动这一档。
+    const joint=owner.gapProbe && jointAlternatives[owner.gapProbe]
     const scope=many?'只调整实测拥挤的 '+slots.length+' 个按钮，':'两个按钮'
     rows[index]={...row,gapProbe,count:slots.length,locations:slots.map(i=>row.locations[i]),buttonPairs:complete?edges:undefined,
       mainPairCount:row.buttonPairs?.length ?? 0,
       ...(many?{buttonSlots:slots}:{}),...(alternative?{buttonAlternative:alternative}:{}),
       ...(joint?{jointAlternative:joint}:{}),
+      ...(Object.keys(jointAlternatives).length?{jointAlternatives}:{}),
       gapNote:'保留原排列间距。'+scope+'每侧先试 '+gapProbe+'，以复查结果为准。'}
   }
   return {...report,rows}
@@ -566,20 +574,41 @@ export function blockedButtonPairs(row:Row,locked:string) {
 }
 
 // 按钮编号来自验收组。只有所有已查画面的缺口齐全时才允许为锁定项缩小范围。
-export function lockedButtonChoice(row:Row,locked:string,owner?:Row) {
+export function lockedButtonChoice(row:Row,locked:string,owner?:Row,gap=owner?.gapProbe) {
   if (row.buttonFor===undefined || !row.buttonPairs?.length || !row.gapProbe || !row.choices) return
   const slots=row.buttonSlots ?? [0,1]
   const fixed=new Set(locked.split(',').map(Number))
   if (!locked || slots.filter(i=>fixed.has(i)).join(',')!==locked) return
-  if (owner) return jointButtons(slots,row.buttonPairs,row.actual,row.choices,owner,fixed)
+  if (owner) return gap?jointButtons(slots,row.buttonPairs,row.actual,row.choices,owner.actual,gap,fixed):undefined
   return sharedButtons(slots,row.buttonPairs,row.actual,row.gapProbe,row.choices,fixed)
+}
+
+// 间距重复多次时，退一档可能避免整排位移过大。档位多时优先保留能用
+// 单端或双端内边距补齐最大缺口的首档，限制每组要计算的覆盖方案数。
+export function jointGaps(owner:Row,row:Row) {
+  const {gapProbe,gapRisk}=owner
+  if (!gapProbe || !gapRisk) return []
+  const limit=6
+  const gaps=wider(owner).filter(v=>parseFloat(v)<=parseFloat(gapProbe) && parseFloat(v)<gapRisk)
+  if (gaps.length<=limit) return gaps
+  const keep=new Set([gaps.at(-1)!])
+  for (const value of row.choices ?? []) {
+    const increase=parseFloat(value)-parseFloat(row.actual)
+    for (const n of [1,2]) {
+      const minimum=gapRisk-n*increase
+      const first=gaps.find(v=>parseFloat(v)>=minimum)
+      if (first) keep.add(first)
+      if (keep.size===limit) return [...keep]
+    }
+    if (increase>=gapRisk-parseFloat(gaps[0])) break
+  }
+  return [...new Set([...keep,...gaps])].slice(0,limit)
 }
 
 // 手机和大字布局可能使用不同的原间距。用每对自己的估算下限扣掉新间距，
 // 仅主画面以原间距和缺口还原下限。已拉开的两端即使都锁定也不必改。
-function jointButtons(slots:number[],pairs:ButtonPair[],actual:string,choices:string[],owner:Row,fixed?:Set<number>) {
-  if (!owner.gapProbe) return
-  const next=parseFloat(owner.gapProbe),original=parseFloat(owner.actual)
+function jointButtons(slots:number[],pairs:ButtonPair[],actual:string,choices:string[],from:string,gap:string,fixed?:Set<number>) {
+  const next=parseFloat(gap),original=parseFloat(from)
   const edges:ButtonPair[]=[]
   let worst=0
   for (const [a,b,d,minimum] of pairs) {

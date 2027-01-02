@@ -42,6 +42,8 @@ process.stdin.on('data', d => input += d).on('end', () => {
     : text.includes('两端对齐票数样例') ? ${JSON.stringify(distributed)}
     : text.includes('出发日期样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/train-dates.html',import.meta.url),'utf8'))}
     : text.includes('七日预约样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/booking-days.html',import.meta.url),'utf8'))}
+    : text.includes('预约大字日期栏') ? ${JSON.stringify(readFileSync(new URL('./fixtures/week-reflow.html',import.meta.url),'utf8'))}
+    : text.includes('预约字距日期栏') ? ${JSON.stringify(readFileSync(new URL('./fixtures/week-reflow.html',import.meta.url),'utf8').replace('width: 214px','width: 194px'))}
     : text.includes('联动场次样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/week-picker.html',import.meta.url),'utf8').replace('width: 14px','width: 14.25px'))}
     : text.includes('整周场次样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/week-picker.html',import.meta.url),'utf8'))}
     : text.includes('每周课程样例') ? ${JSON.stringify(readFileSync(new URL('./fixtures/class-days.html',import.meta.url),'utf8'))}
@@ -7140,6 +7142,8 @@ test('整周场次试用前对照七个按钮与三个按钮，切换尺寸后�
         assert.match(after,/建议方案[\s\S]*2px（仅 3 个按钮）/)
         assert.match(before,/本组 7 个按钮全部调整/)
         assert.match(after,/从左起调整第 2、4、6 个，其余 4 个保留原值/)
+        assert.match(before,/较原稿右移 14px/)
+        assert.match(after,/较原稿右移 12px/)
         const toggle=proof.getByRole('checkbox',{name:'标出调整内边距的按钮'})
         assert.ok(await toggle.isChecked())
         const bars=proof.locator('.button-marks span:visible')
@@ -7725,8 +7729,11 @@ test('锁定减号时组合推荐仅加宽加号，取消间距、改变锁定�
   assert.equal((await state(id)).selected.runs.length,1)
 })
 
-test('七个日期联动只改隔日按钮，整组位移超限，核对窄屏标记、间距依赖与另存范围',{timeout:180000},async()=>{
-  const design='---\nname: Week\nspacing:\n  thin: 1px\n  base: 8px\n  max: 8.75px\n---\n# Week'
+for (const start of ['8.75px','9.25px','10px']) test(start==='10px'?'七个日期加宽到达标时下周链接移位过大，改用中间档和三个按钮':
+  start==='9.25px'?'七个日期最大档联动位移超限，退到中间档后预览和另存同一组按钮':
+  '七个日期联动只改隔日按钮，整组位移超限，核对窄屏标记、间距依赖与另存范围',{timeout:180000},async()=>{
+  const lower=start!=='8.75px'
+  const design='---\nname: Week\nspacing:\n  thin: 1px\n  base: 8px\n  middle: 8.75px\n'+(lower?'  max: '+start+'\n':'')+'---\n# Week'
   const {id}=await post('create',{...brief,title:'本周场次联动',design})
   const {made:[run]}=await post('design',{id,agent:'claude',concepts:['联动场次样例']})
   const count=calls().length,sizes=['320x740']
@@ -7737,15 +7744,28 @@ test('七个日期联动只改隔日按钮，整组位移超限，核对窄屏�
   assert.equal(designAudit.rows[index].gapRisk,9.75)
   const gap={index,value:'8.75px'},all={index:pad,value:'1px',buttonScope:'0,1,2,3,4,5,6'}
   const partial={...all,buttonSubset:'1,3,5',buttonGap:gap.value}
-  const trial=await numberTrial({id,run,sizes,picks:[gap],probe:true,capture:true})
+  const probe={index,value:start}
+  assert.equal(designAudit.rows[index].gapProbe,probe.value)
+  const trial=await numberTrial({id,run,sizes,picks:[probe],probe:true,capture:true})
   const plan=trial.at(-1).buttonSwap
-  assert.deepEqual(plan?.changes,[partial],JSON.stringify(trial.map(x=>[x.error,x.warnings,x.testingButtons])))
+  assert.deepEqual(plan?.changes,lower?[partial,gap]:[partial],JSON.stringify(trial.map(x=>[x.error,x.warnings,x.testingButtons])))
   assert.equal(plan.joint,true)
   assert.equal(plan.sample.distance,24)
   const preview=(picks:object[])=>send('previewDesign',{id,run,picks})
   for (const picks of [[partial],[gap,{...partial,buttonSubset:'0,2,4'}],[gap,{...partial,buttonGap:undefined}],
       [gap,{...partial,buttonGap:'8px'}],[gap,{...all,buttonGap:gap.value}],[gap,{...partial,value:'8px'}]])
     assert.equal((await preview(picks)).status,400)
+  if (start==='10px') {
+    assert.match(trial[0].warnings.join(''),/最大位移 14px/)
+    assert.doesNotMatch(trial[0].warnings.join(''),/误触/)
+    assert.equal((await preview([probe,{...partial,buttonGap:start}])).status,400)
+  }
+  if (start==='9.25px') {
+    assert.equal((await preview([probe,partial])).status,400)
+    const response=await preview([probe,{...partial,buttonGap:probe.value}])
+    assert.equal(response.status,200)
+    assert.match((await response.json() as {warnings:string[]}).warnings.join(''),/最大位移 14.7px/)
+  }
   // 位移报告用两次保留一位小数的位置相减。“下周”的左沿从 163.8 到 183。
   for (const [picks,distance] of [[[all],14],[[gap,all],19.2]] as const) {
     const response=await preview([...picks])
@@ -7766,12 +7786,19 @@ test('七个日期联动只改隔日按钮，整组位移超限，核对窄屏�
       await page.locator('#fits').getByRole('button',{name:'试算更宽的间距'}).first().press('Enter')
       const use=batch.getByRole('button',{name:'一起试用列间距 8.75px 和按钮内边距 1px（仅 3 个按钮）'})
       await use.waitFor()
+      if (lower) assert.ok((await batch.innerText()).includes('试算起点 '+start+' 未通过复查'))
       assert.match(await batch.innerText(),/其余 4 个按钮保留原值/)
-      await batch.getByRole('combobox',{name:'建议对照画面'}).selectOption({index:1})
+      const options=batch.getByRole('combobox',{name:'建议对照画面'})
+      assert.equal(await options.locator('option').filter({hasText:'可核对位移'}).count(),start==='10px'?2:0)
+      await options.selectOption({index:1})
       await batch.getByRole('button',{name:'对照建议'}).press('Enter')
       const proof=page.locator('#proof')
       await proof.waitFor()
       const [left,right]=await proof.locator('.proof-panes figcaption').allInnerTexts()
+      if (lower) {
+        assert.ok(left.includes('排列间距（列） '+start),left)
+        assert.match(right,/排列间距（列） 8\.75px/)
+      }
       assert.match(left,/7 个按钮的内边距全部保留原值/)
       assert.match(right,/从左起调整第 2、4、6 个，其余 4 个保留原值/)
       const bars=proof.locator('.button-marks span:visible')
@@ -7781,6 +7808,37 @@ test('七个日期联动只改隔日按钮，整组位移超限，核对窄屏�
         return [...fig.querySelectorAll('.button-marks span')].map(bar=>Math.round((bar.getBoundingClientRect().left-image.left)*320/image.width))
       }))
       assert.deepEqual(positions,[[],[31,79,127]])
+      const shift=proof.getByRole('checkbox',{name:'标出位移超限的元素'})
+      if (start==='10px') {
+        assert.match(left,/较原稿右移 14px.*上限 12px/)
+        assert.match(right,/较原稿右移 11\.25px.*上限 12px/)
+        const boxes=proof.locator('.shift-mark:visible')
+        const verify=async()=>{
+          const coords=await boxes.evaluateAll(items=>items.map(item=>{
+            const box=item.getBoundingClientRect(),pane=item.closest('figure')!.querySelector('img')!.getBoundingClientRect()
+            return [Math.round((box.left-pane.left)*320/pane.width*4)/4,Math.round(box.width*320/pane.width)]
+          }))
+          assert.deepEqual(coords,[[177.75,36],[175,36]])
+        }
+        await verify()
+        const spots=proof.getByRole('combobox',{name:'查看变化位置'})
+        assert.match(await spots.locator('option').nth(1).innerText(),/位移超限的元素/)
+        await spots.selectOption({index:1})
+        assert.match(await proof.locator('#proofScope').innerText(),/位移均相对原稿/)
+        await verify()
+        await spots.selectOption({index:0})
+        await shift.press('Space')
+        assert.equal(await boxes.count(),0)
+        assert.doesNotMatch(await proof.innerText(),/较原稿右移/)
+        assert.equal(await bars.count(),3)
+        await shift.press('Space')
+        await proof.getByRole('button',{name:'查看整屏'}).press('Enter')
+        await verify()
+        await proof.getByRole('button',{name:'滑动对照'}).press('Enter')
+        assert.ok(await shift.isHidden())
+        await proof.getByRole('button',{name:'双图对照'}).press('Enter')
+        await verify()
+      } else assert.equal(await shift.count(),0)
       assert.ok(await proof.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
       await proof.getByRole('checkbox',{name:'标出调整内边距的按钮'}).uncheck()
       assert.equal(await bars.count(),0)
@@ -7796,10 +7854,12 @@ test('七个日期联动只改隔日按钮，整组位移超限，核对窄屏�
       for (const section of [panel,panel.locator('details[data-status="review"]')])
         if (!await section.evaluate(el=>el.hasAttribute('open'))) await section.locator(':scope > summary').click()
       assert.equal(await padMenu.inputValue(),'subset')
-      await gapMenu.selectOption('')
+      assert.equal(await gapMenu.inputValue(),gap.value)
+      await gapMenu.selectOption(lower?probe.value:'')
       assert.equal(await padMenu.inputValue(),'')
       const save=panel.getByRole('button',{name:'修正并复查'})
       assert.ok(await save.isDisabled())
+      if (lower) await gapMenu.selectOption('')
       await panel.getByRole('checkbox',{name:/按钮内边距（左右）/}).uncheck()
       await batch.getByRole('button',{name:/试算可用间距/}).press('Enter')
       await use.press('Enter')
@@ -7822,5 +7882,94 @@ test('七个日期联动只改隔日按钮，整组位移超限，核对窄屏�
       assert.deepEqual(errors,[])
     } finally {await page.close()}
   })
+  assert.equal(calls().length,count)
+})
+
+for (const large of [true,false]) test(large?'预约日期栏只在大字设置下换行，改试中间档并定位位移的链接':
+  '预约日期栏只在加大间距时换行，忽略原稿大字下已有的换行',{timeout:180000},async()=>{
+  const design='---\nname: Seats\nspacing:\n  thin: 1px\n  base: 8px\n  middle: 8.75px\n  max: 10px\n---\n# Seats'
+  const {id}=await post('create',{...brief,title:'自习室预约',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:[large?'预约大字日期栏':'预约字距日期栏']})
+  const count=calls().length
+  await post('reading',{id,run,size:'390x844'})
+  const {designAudit,reading}=(await state(id)).selected.runs[0]
+  const index=designAudit.rows.findIndex((r:any)=>r.gapRisk)
+  const size='reading/390x844-light-p1/'+reading.checkedAt
+  const picks=[{index,value:'10px'}],mode=large?'large':'spacing',label=large?'字号 200%':'加大间距'
+  assert.equal(designAudit.rows[index].gapProbe,'10px')
+  const chosen=await post('previewDesign',{id,run,picks,size,mode})
+  assert.deepEqual(chosen.riskModes,[mode],JSON.stringify(chosen.warnings))
+  assert.ok(chosen.warnings.some((m:string)=>m.startsWith(label+' · ') && m.includes('位移超过 12px')))
+  assert.doesNotMatch(chosen.warnings.join(''),/下周|nav|nth-of-type/)
+  const events=await numberTrial({id,run,picks,sizes:[size],capture:true,probe:true})
+  assert.deepEqual(events[0].warnings,[])
+  assert.equal(events.find(x=>x.size===size).mode,mode)
+  const {captures,buttonSwap}=events.at(-1)
+  assert.equal(buttonSwap?.joint,true,JSON.stringify(events.map(x=>[x.error,x.warnings,x.testingButtons])))
+  const [pad,gap]=buttonSwap.changes
+  assert.equal(pad.buttonSubset,'1,3,5')
+  assert.equal(gap.value,'8.75px')
+  const shifted=captures.options.filter((o:any)=>o.hasShift)
+  assert.deepEqual(shifted.map((o:any)=>[o.size,o.mode]),[[size,mode]])
+  const body={id,run,picks,size,mode,trial:shifted[0].trial,snapshot:captures.token}
+  const proof=await post('previewDesign',body)
+  assert.equal(proof.shift.limit,12)
+  const [first,last]=proof.shift.points
+  assert.ok(first.dx < -77 && first.dx > -79)
+  assert.equal(first.dy,30)
+  assert.equal(last.dx,5.625)
+  assert.equal(last.dy,0)
+  assert.doesNotMatch(JSON.stringify(proof.shift),/nav|下周|selector|path/)
+  assert.equal((await send('previewDesign',{...body,mode:'normal'})).status,400)
+  const accepted=await post('previewDesign',{id,run,picks:[gap,pad],size,mode})
+  assert.deepEqual(accepted.warnings,[])
+  assert.equal((await state(id)).selected.runs.length,1)
+  assert.equal(calls().length,count)
+})
+
+test('阅读位移对照默认选中大字画面，切回原字号隐藏标记，试用后重新检查',{timeout:180000},async()=>{
+  const design='---\nname: Seats\nspacing:\n  thin: 1px\n  base: 8px\n  middle: 8.75px\n  max: 10px\n---\n# Seats'
+  const {id}=await post('create',{...brief,title:'阅读时切换日期',design})
+  const {made:[run]}=await post('design',{id,agent:'claude',concepts:['预约大字日期栏']})
+  const count=calls().length
+  await post('reading',{id,run,size:'390x844'})
+  const {withBrowser}=await import('../src/browser.ts')
+  await withBrowser(async browser=>{
+    const page=await browser.newPage({viewport:{width:360,height:820}})
+    const errors:string[]=[]
+    page.on('pageerror',e=>errors.push(e.message))
+    page.setDefaultTimeout(50000)
+    try {
+      await page.goto(s.url)
+      await page.locator('#records [data-id="'+id+'"]').click()
+      await page.locator('#findings').getByRole('button',{name:'试算更宽的间距'}).first().press('Enter')
+      const panel=page.locator('#findings .design-audit'),batch=panel.locator('.preview-all')
+      const use=batch.getByRole('button',{name:/一起试用列间距 8.75px 和按钮内边距 1px/})
+      await use.waitFor()
+      assert.match(await batch.innerText(),/字号 200% · 8 个元素位移超过 12px/)
+      const menu=batch.getByRole('combobox',{name:'建议对照画面'})
+      assert.match(await menu.inputValue(),/字号 200% · 可核对位移/)
+      const show=batch.getByRole('button',{name:'对照建议'})
+      await show.press('Enter')
+      const proof=page.locator('#proof')
+      await proof.waitFor()
+      assert.match(await proof.locator('#proofTitle').innerText(),/字号 200%/)
+      const [left,right]=await proof.locator('.proof-panes figcaption').allInnerTexts()
+      assert.match(left,/左移 约 77.88px、下移 30px/)
+      assert.match(right,/右移 约 5.63px/)
+      assert.equal(await proof.locator('.shift-mark:visible').count(),2)
+      assert.ok(await proof.evaluate(el=>el.scrollWidth<=el.clientWidth+1))
+      await page.keyboard.press('Escape')
+      await menu.selectOption({label:await menu.locator('option').filter({hasText:'原字号'}).innerText()})
+      await show.press('Enter')
+      await proof.waitFor()
+      assert.equal(await proof.locator('.shift-mark').count(),0)
+      await page.keyboard.press('Escape')
+      await use.press('Enter')
+      await batch.getByText(/已检查 2 组，未发现预览风险/).first().waitFor()
+      assert.deepEqual(errors,[])
+    } finally {await page.close()}
+  })
+  assert.equal((await state(id)).selected.runs.length,1)
   assert.equal(calls().length,count)
 })

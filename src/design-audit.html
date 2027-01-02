@@ -235,7 +235,7 @@ function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferre
         return expired(data.error || '试算截图已变化，请重新检查。')
       notes.textContent=''
       compareSize(title,data.width,key=>'data:image/png;base64,'+data[key],labels,
-        {reason,boxes:data.boxes,height:data.height,differences:data.differences,spacings:data.spacings,captions,
+        {reason,boxes:data.boxes,height:data.height,differences:data.differences,spacings:data.spacings,captions,shift:data.shift,
           buttons:kind==='buttons' || !!data.marks,marks:data.marks,compareCenters:!!buttonSwap && kind==='padding'})
       $('proof').addEventListener('close',()=>$('proofImages').replaceChildren(),{once:true})
     } catch {
@@ -249,16 +249,18 @@ function trialProofs(advice,{rejected:items=[],captures,paddingExtension,deferre
     const captions=trialCaptions(rows,picks,kind==='both'?deferred:undefined,buttons?buttonComparison:buttonSwap ?? paddingExtension ?? deferred)
     const gap=buttonSwap?.index ?? paddingExtension?.padding[0]?.gap ?? deferred?.index
     const location=captures.gapLocations?.find(x=>x.index===gap)
-    const menu=el('select',{'aria-label':'建议对照画面'},options.map(o=>el('option',{},whereOf(o))))
+    const caption=o=>whereOf(o)+(o.hasShift?' · 可核对位移':'')
+    const menu=el('select',{'aria-label':'建议对照画面'},options.map(o=>el('option',{},caption(o))))
     const index=options.findIndex(o=>o.size===location?.size && o.mode===location.mode)
-    if (index>=0) menu.selectedIndex=index
+    const preferred=index>=0?index:options.findIndex(o=>o.hasShift)
+    if (preferred>=0) menu.selectedIndex=preferred
     menu.onchange=()=>{latest++;notes.textContent=''}
     const button=el('button',{type:'button'},buttons?'对照按钮调整':kind==='both'?'对照两个方案':'对照建议')
     button.onclick=()=>{
       const option=options[menu.selectedIndex]
       view(button,option,whereOf(option),labels,'查看不会改动勾选。',captions)
     }
-    advice.prepend(el('div',{className:'option-proof'},options.length>1?menu:whereOf(options[0]),button,
+    advice.prepend(el('div',{className:'option-proof'},options.length>1?menu:caption(options[0]),button,
       el('span',{className:'scope'},labels.before+' 与 '+labels.png+' · 仅列出已保留且有差异的画面'),notes))
   }
   if (!items.length) return
@@ -461,7 +463,7 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
         return
       }
       if (row.testingButtons) {
-        status.textContent=(row.joint?'正在一起试算间距和按钮内边距 ':'加宽间距后仍有误触风险，正在保留原间距试算按钮内边距 ')+pickText(row.testingButtons)+'…'
+        status.textContent=(row.joint?'正在一起试算间距 '+row.gap.value+' 和按钮内边距 ':'单改间距未通过复查，正在保留原间距试算按钮内边距 ')+pickText(row.testingButtons)+'…'
         return
       }
       if (row.testingDeferred!==undefined) {
@@ -584,10 +586,11 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
           }
         }
         if (row.buttonSwap) {
-          const {index,changes:[pick],sample,joint}=row.buttonSwap
-          const gap=probes.find(p=>p.index===index)
+          const {index,changes:[pick,adjusted],sample,joint}=row.buttonSwap
+          const probe=probes.find(p=>p.index===index)
+          const gap=adjusted ?? probe
           const field=rows[pick.index]
-          if (!gap || field?.buttonFor!==index) return
+          if (!probe || gap.index!==index || field?.buttonFor!==index) return
           const axis=rows[index].gapAxis==='column-gap'?'列间距':'行间距'
           const title=joint?'一起试用'+axis+' '+gap.value+' 和按钮内边距 '+pickText(pick):'改用'+field.label+' '+pickText(pick)
           const action=offer([joint?gap:{...gap,checked:false},pick],run,[pick.index],title)
@@ -599,7 +602,7 @@ function designBatch(region,records,source,show,offer,rows,picture,invalidate) {
           const message=gapText+'，将 '+places.length+' 个按钮的内边距从 '+field.actual+' 调到 '+pick.value+'。'+
             (kept?'其余 '+kept+' 个按钮保留原值。':'')
           advice.append(el('div',{className:'defer-option'},el('strong',{},(joint?'一起调整'+axis+'和按钮内边距':'只改按钮内边距')+'，所查画面均已通过'),
-            el('p',{},message+(pick.buttonLocked?'锁定按钮保持原值。':''),
+            el('p',{},(adjusted?'试算起点 '+probe.value+' 未通过复查。':'')+message+(pick.buttonLocked?'锁定按钮保持原值。':''),
               sample?where+' · '+gapSampleText(sample).detail+'。':''),
             el('div',{className:'option-proof'},locateIssue({message,locations:places},picture),action)))
           showProofs()
@@ -1194,7 +1197,7 @@ function designAuditPanel(run, picture, {repair,source,stale = false,blocked = f
   if (repair) for (const index of selected.keys()) {
     const row=report.rows[index]
     const pick=selected.get(index)
-    const plan=pick.buttonGap?row?.jointAlternative:row?.buttonAlternative
+    const plan=pick.buttonGap?row?.jointAlternatives?.[pick.buttonGap]:row?.buttonAlternative
     if ((row?.status!=='review' && !retries.includes(row)) || pick.buttonScope!==row?.buttonSlots?.join(',') ||
         pick.buttonSubset && !pick.buttonLocked && (pick.buttonSubset!==plan?.slots.join(',') || pick.value!==plan.value))
       selected.delete(index)

@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import type { previewFeedback } from './design-repair.ts'
 import type { Rect } from './measure.ts'
+import type { ShiftProof } from './positions.ts'
 import type { ReadingMode } from './reading.ts'
 import type { ButtonBox, MeasuredSpace, TargetPair } from './target-spacing.ts'
 import { previewRegions } from './visual-diff.ts'
@@ -16,11 +17,11 @@ type Details = Omit<ReturnType<typeof previewFeedback>,'targetPairs'|'firstWarni
 }
 type Frames = {normal:Frame} & Partial<Record<ReadingMode,Frame>>
 type Option = 'padding'|'deferred'|'buttons'
-type Comparison = {size:string;mode:Mode;trial:number;kind:Option|'both'}
+type Comparison = {size:string;mode:Mode;trial:number;kind:Option|'both';hasShift?:true}
 type ButtonMarks={boxes:Rect[];axis?:'x'|'y';positions?:number[];total:number}
-type OptionShot={png:Buffer;spaces:MeasuredSpace[];boxes:Rect[];marks?:ButtonMarks[]}
+type OptionShot={png:Buffer;spaces:MeasuredSpace[];boxes:Rect[];marks?:ButtonMarks[];shift?:ShiftProof}
 type Spacing={axis:'x'|'y';px:number[];boxes:Rect[];centers?:number[]}
-type Trial = {spacings?:Spacing[];mode:Mode;png:Buffer;boxes:Rect[];before?:Buffer;kind?:Comparison['kind'];marks?:ButtonMarks[]}
+type Trial = {spacings?:Spacing[];mode:Mode;png:Buffer;boxes:Rect[];before?:Buffer;kind?:Comparison['kind'];marks?:ButtonMarks[];shift?:ShiftProof}
 type Entry = { frames:Frames; details:Details; bytes:number; trials?:Map<number,Trial> }
 const limit=16*1024*1024
 
@@ -143,7 +144,7 @@ export class PreviewSnapshots {
         const active=()=>generation===id && entries===this.entries && !this.current && !verified.has(kind)
         let bytes=0
         return {
-          capture:(size:string,mode:Mode,png:Buffer,spaces:MeasuredSpace[]=[],buttonBox?:ButtonBox)=>{
+          capture:(size:string,mode:Mode,png:Buffer,spaces:MeasuredSpace[]=[],buttonBox?:ButtonBox,shift?:ShiftProof)=>{
             const entry=entries.get(size),frame=entry?.frames[mode]
             if (!active() || !entry || !frame || shots.get(entry)?.has(mode)) return
             // 两种建议都可能与某个尺寸的当前选择完全相同。
@@ -156,7 +157,7 @@ export class PreviewSnapshots {
             const original=kind==='padding' && indices.length>0
             const boxes=(kind==='buttons' || original) && frame.buttonBox && buttonBox?visibleBoxes([frame.buttonBox,buttonBox]):[]
             const marks=boxes.length===2?buttonMarks(frame.buttonBox!,buttonBox!,indices,original):undefined
-            shots.get(entry)!.set(mode,{png:match ?? png,spaces,boxes:boxes.length===2?boxes:[],marks})
+            shots.get(entry)!.set(mode,{png:match ?? png,spaces,boxes:boxes.length===2?boxes:[],marks,shift})
           },
           commit:()=>{
             if (!active()) return
@@ -200,8 +201,10 @@ export class PreviewSnapshots {
             })
             const trial=++nextTrial
             entry.trials ??=new Map()
-            entry.trials.set(trial,{mode,before,png:right.png,kind,boxes:right.boxes,spacings,marks:right.marks})
-            options.push({size,mode,kind,trial})
+            // 两个建议互比时，左图已不是触发告警的试算起点。
+            const shift=left?undefined:right.shift
+            entry.trials.set(trial,{mode,before,png:right.png,kind,boxes:right.boxes,spacings,marks:right.marks,shift})
+            options.push({size,mode,kind,trial,...(shift?{hasShift:true as const}:{})})
           }
         }
         return {token,sizes:[...entries.keys()],...(locations.size?{gapLocations:[...locations.values()]}:{}),
@@ -228,7 +231,8 @@ export class PreviewSnapshots {
       if (!shot || shot.mode!==mode) throw new Error('请选择本次检查中对应的试算画面。')
       const before=shot.before ?? frame.png
       return {...encodeFrame({...frame,before,png:shot.png,boxes:shot.boxes,targetPairs:undefined}),
-        trial,kind:shot.kind,spacings:shot.spacings,marks:shot.marks,differences:shot.kind?previewRegions(before,shot.png):undefined,snapshot:token,reused:true,fromBatch:true}
+        trial,kind:shot.kind,spacings:shot.spacings,marks:shot.marks,shift:shot.shift,
+        differences:shot.kind?previewRegions(before,shot.png):undefined,snapshot:token,reused:true,fromBatch:true}
     }
     return {...entry.details,...encodeFrame(frame),snapshot:token,reused:true,fromBatch:!!current.evidence}
   }

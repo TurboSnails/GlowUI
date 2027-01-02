@@ -7,7 +7,7 @@ import { buttonFallback, deferralPlans, designPatch, designPicks, gapMinimums, i
 import type { VariantGap } from './variants.ts'
 import { saveStyles } from './consistency.ts'
 import { provenSelectors, saveThemeProof, themeName, type ThemeProof } from './theme-proof.ts'
-import { changeBoxes } from './positions.ts'
+import { changeBoxes, trackShift } from './positions.ts'
 import { compareKeyboard, walkKeyboard } from './keyboard.ts'
 import { motionFindings, type MotionSample } from './motion.ts'
 import { auditFindings, auditPage, distinctAudit, type AuditItem } from './audit.ts'
@@ -22,7 +22,7 @@ import { collectImageNames, imageNameFindings, noteVariableImages } from './imag
 import { brokenControlErrors, collectControls, noteVariableControls, semanticFindings, type Control } from './controls.ts'
 import { issueIndex, lastBatch, reviewOriginal } from './fit-comparison.ts'
 import { coveredBy, hideOn, holdClock, openStatic, markRestless, openUrl, runClock, withCaseBrowser, navLinks } from './browser.ts'
-import { check, condense, cutOff, DEFAULT_CHECK, designOverlaps, findingText, guard, offDirection, onScreen, issueLocation, overflowFinding, matchesTheme, splitEffective, trimmable, unexplained, type Finding, misfit, mismatches, offRight } from './check.ts'
+import { check, condense, cutOff, DEFAULT_CHECK, readingShift, shiftWarning, designOverlaps, findingText, guard, offDirection, onScreen, issueLocation, overflowFinding, matchesTheme, splitEffective, trimmable, unexplained, type Finding, misfit, mismatches, offRight } from './check.ts'
 import { designPrompt, parseHtml, rebuildPrompt, tunePrompt, type Mode } from './generate.ts'
 import { viaOpenUI } from './openui.ts'
 import { linkFindings, noteVariableLinks } from './link-comparison.ts'
@@ -910,12 +910,14 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
   const view=(a:typeof before,z:typeof after)=>{
     const risks:ReadingRisk[]=readingPreviewRisks(a.report,z.report)
     const pairs=new Map<string,TargetPair[]>(),crowded=new Set<string>(),traces=new Map<string,TargetTrace[]>()
-    const gaps:GapHints=new Map()
+    const gaps:GapHints=new Map(),moved=new Map<string,Finding>()
     for (const mode of readingModes) {
       const from=a.measurements.get(mode)!,next=z.measurements.get(mode)!
       const label=mode==='large'?'字号 200% · ':'加大间距 · '
       const clipped=clippedTargets(from,next,gapTargets,buttonTargets)
       if (clipped) risks.push({mode,message:label+clipped.message,boxes:clipped.locations?.flatMap(l=>l.box?[l.box]:[]).slice(0,1)})
+      const shift=readingShift(from,next)
+      if (shift) moved.set(mode,shift)
       const tracked:TargetTrace[]=[]
       const crowd=targetCrowding(from,next,gapTargets,tracked,buttonTargets)
       if (!crowd) continue
@@ -925,6 +927,10 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
       mergeGapHints(gaps,crowd.gaps)
       risks.push({mode,message:label+crowd.message,boxes:crowd.pairs[0].after})
     }
+    for (const [mode,finding] of moved) {
+      const label=mode==='large'?'字号 200% · ':'加大间距 · '
+      risks.push({mode,message:label+shiftWarning(finding.shift!),boxes:finding.locations?.flatMap(l=>l.box?[l.box]:[])})
+    }
     return {
       from:frame(a,'normal'),next:frame(z,'normal'),risks,crowded,gaps,
       readingIssue:()=>{
@@ -933,7 +939,7 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
           if (issue) return issue
         }
       },
-      display:(mode:string)=>({from:frame(a,mode),next:frame(z,mode),targetPairs:pairs.get(mode),traces:traces.get(mode)})
+      display:(mode:string)=>({from:frame(a,mode),next:frame(z,mode),targetPairs:pairs.get(mode),traces:traces.get(mode),moved:moved.get(mode)})
     }
   }
   return {...view(before,after),simulate:async()=>{
@@ -949,7 +955,7 @@ async function replayReading(b:Browser,c:Case,parent:Run,{report,archive}:Readin
 }
 type PreviewSource={parent:Run;spec:string;sizes:PreviewSize[]}
 type PreviewBatch={sizes:PreviewSize[];send:(item:unknown)=>void;fresh:()=>boolean;probe:boolean;blank:Set<number>;capture?:ReturnType<PreviewSnapshots['beginBatch']>}
-type FrameView={from:ThemeFrame;next:ThemeFrame;targetPairs?:TargetPair[];traces?:TargetTrace[]}
+type FrameView={from:ThemeFrame;next:ThemeFrame;targetPairs?:TargetPair[];traces?:TargetTrace[];moved?:Finding}
 type PreviewView={from:ThemeFrame;next:ThemeFrame & {dark:boolean};readingIssue?:()=>TrialIssue|undefined;risks?:ReadingRisk[]
   crowded?:Set<string>;gaps?:GapHints;display?:(mode:string)=>FrameView}
 
@@ -1126,7 +1132,8 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const scores=new Map<string,Pick<DesignAudit,'review'|'unknown'>>()
       const crowded=new Set<string>()
       const gaps:GapHints=new Map()
-      const tracked=new Map<string,Partial<Record<TrialMode,TargetTrace[]>>>()
+      type Tracking={traces?:TargetTrace[];shift?:ReturnType<typeof trackShift>}
+      const tracked=new Map<string,Partial<Record<TrialMode,Tracking>>>()
       type ViewSample=GapSample & {size:string;mode:TrialMode}
       const samples=new Map<number,ViewSample[]>()
       let hasWarnings=false
@@ -1145,8 +1152,10 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
       const assess=(size:string,view:View,attempt:Attempt,colors=trial,scope?:ScopeTrial):TrialIssue|undefined=>{
         const {from,next,readingIssue,risks=[]}=view
         const traces:TargetTrace[]=[]
+        const normalTrace:Tracking={traces}
         const {targetPairs,firstWarningBoxes,...feedback}=previewFeedback(from.m,next.m,attempt.next.m,attempt.patch,colors,size,next.dark,
-          {readingRisks:view.risks,...(attempt===selected?{crowded,gaps,traces}:{})})
+          {readingRisks:view.risks,...(attempt===selected?{crowded,gaps,traces,
+            onShift:batch.capture?finding=>{normalTrace.shift=trackShift(from.m,next.m,finding)}:undefined}:{})})
         const {warnings,readings,layoutRisk:layout,onlyContrast}=feedback
         const originalHits:AuditTargets|undefined=scope?new Map():undefined
         const actualHits:AuditTargets|undefined=scope?new Map():undefined
@@ -1209,8 +1218,11 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
         layoutRisk ||= layout || risks.some(r=>r.mode!=='normal')
         const info={previous:previous.review,review:current.review,pageDark:next.m.pageTheme?.dark}
         if (batch.capture) {
-          const byMode:Partial<Record<TrialMode,TargetTrace[]>>={normal:traces}
-          if (view.display) for (const mode of readingModes) byMode[mode]=view.display(mode).traces
+          const byMode:Partial<Record<TrialMode,Tracking>>={normal:normalTrace}
+          if (view.display) for (const mode of readingModes) {
+            const frame=view.display(mode)
+            byMode[mode]={traces:frame.traces,shift:frame.moved && trackShift(frame.from.m,frame.next.m,frame.moved)}
+          }
           tracked.set(size,byMode)
           const normal={from,next,targetPairs}
           if (!hasWarnings && complete && (selected.patch.gapTargets.size || selected.patch.buttonTargets.size)) {
@@ -1289,9 +1301,11 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
             const issue=assess(key,view,attempt,colors,scope)
             if (!issue) {
               if (option) {
-                const capture=(mode:TrialMode,next:ThemeFrame)=>
-                  option.capture(key,mode,next.png,measureSpaces(next.m,tracked.get(key)?.[mode]),
-                    buttons || markSwap?buttonBox(next.m,attempt.patch.buttonTargets):undefined)
+                const capture=(mode:TrialMode,next:ThemeFrame)=>{
+                  const trace=tracked.get(key)?.[mode]
+                  option.capture(key,mode,next.png,measureSpaces(next.m,trace?.traces),
+                    buttons || markSwap?buttonBox(next.m,attempt.patch.buttonTargets):undefined,trace?.shift?.(next.m))
+                }
                 capture('normal',view.next)
                 if (view.display) for (const mode of readingModes) capture(mode,view.display(mode).next)
               }
@@ -1391,17 +1405,19 @@ async function renderDesignRepair(parent: Run, spec: string, input: unknown,
           const candidate={...paddingPlan,previous:0,review:0}
           if (await testValues(candidate.changes,false,candidate)) paddingExtension=candidate
         }
-        // 列距或行距已试到上限仍有实测缺口。先回到原稿只改按钮，最后才试两项联动。
+        // 加宽后仍拥挤，或误触虽消失却引起位移、裁切等风险。后者按原画面的缺口试算。
         const index=picks[0].index
-        const minimum=minimums.get(index)
+        const minimum=minimums.get(index) ?? parent.designAudit!.rows[index].gapRisk
         if (!paddingExtension && minimum!==undefined) {
           const buttons=buttonFallback(parent.designAudit!,from.m,from.lockedSelectors,picks,batch.blank,minimum)
-          for (const {pick,joint} of buttons ?? []) {
+          for (const {pick,gap} of buttons ?? []) {
             ensureFresh()
-            batch.send({testingButtons:pick,joint})
+            const joint=gap?true:undefined
+            const changes=gap && gap.value!==picks[0].value?[pick,gap]:[pick]
+            batch.send({testingButtons:pick,joint,gap})
             const swap:SwapCheck={axes:new Set(selected.patch.gapTargets.keys()),buttonIndex:pick.index}
-            if (await testValues([pick],false,{index:joint?undefined:index,swap,previous:0,review:0})) {
-              buttonSwap={index,changes:[pick],joint,sample:swap.sample}
+            if (await testValues(changes,false,{index:joint?undefined:index,swap,previous:0,review:0})) {
+              buttonSwap={index,changes,joint,sample:swap.sample}
               break
             }
           }

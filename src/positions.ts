@@ -1,12 +1,55 @@
 // 一条样式可以命中多个元素。按路径配对，不能按屏内位置或 e 编号猜测。
 import { closeSync, existsSync, openSync, readFileSync, readSync } from 'node:fs'
 import { join } from 'node:path'
-import { issueLocation } from './check.ts'
+import { issueLocation, type Finding } from './check.ts'
 import { currentValue } from './patch.ts'
 import type { Measurement, Rect } from './measure.ts'
 import { runDir, storedPath, type FitRecord, type Run } from './store.ts'
 
 export type ChangePosition = { before?: Rect; after?: Rect; from?: string; value?: string; order: number }
+
+type ShiftPoint={box:Rect;dx:number;dy:number}
+export type ShiftProof={limit:number;points:[ShiftPoint,ShiftPoint]}
+
+// 两边都量相对原稿的位移。只追踪起点告警里的同一个元素，建议方案的最大位移可能来自别处。
+export function trackShift(base:Measurement,start:Measurement,finding:Finding) {
+  const path=finding.locations?.[0]?.path,shift=finding.shift
+  if (!path || !shift || finding.rule!=='layout-shift') return
+  const {width,height}=base
+  if (![width,height,shift.limit,shift.maximum].every(Number.isFinite) || width<=0 || height<=0 ||
+      shift.limit<0 || shift.maximum<=shift.limit) return
+  const locate=(m:Measurement)=>{
+    if (m.width!==width || m.height!==height) return
+    const hits=m.nodes.filter(n=>(n.structure ?? n.selector)===path)
+    if (hits.length!==1) return
+    const [n]=hits
+    if (!n.seen || n.shownRect) return
+    const {x,w,h}=n.rect,y=n.rect.y-m.top
+    if (![x,y,w,h].every(Number.isFinite) || x<0 || y<0 || w<=0 || h<=0 || x+w>width || y+h>height) return
+    // 可点击控件另有未取整的视口坐标，三张图齐全时优先使用。
+    const tap=n.tapBox
+    const exact=tap && Math.abs(tap.x-x)<0.11 && Math.abs(tap.y-y)<0.11 &&
+      tap.x>=0 && tap.y>=0 && tap.w>0 && tap.h>0 && tap.x+tap.w<=width && tap.y+tap.h<=height?tap:undefined
+    return {key:JSON.stringify([n.selector,n.tag,n.kind,n.text,n.image]),x,y,w,h,exact}
+  }
+  const original=locate(base),current=locate(start)
+  if (!original || !current || original.key!==current.key ||
+      Math.abs(Math.max(Math.abs(current.x-original.x),Math.abs(current.y-original.y))-shift.maximum)>1e-6) return
+  const {limit}=shift
+  return (next:Measurement):ShiftProof|undefined=>{
+    const last=locate(next)
+    if (!last || last.key!==original.key) return
+    const [origin,first,second]=original.exact && current.exact && last.exact ?
+      [original.exact,current.exact,last.exact] : [original,current,last]
+    const point=(r:Rect):ShiftPoint=>({
+      box:{x:100*r.x/width,y:100*r.y/height,w:100*r.w/width,h:100*r.h/height},
+      dx:r.x-origin.x,dy:r.y-origin.y
+    })
+    const a=point(first),b=point(second)
+    if (Math.max(Math.abs(a.dx),Math.abs(a.dy))>limit && Math.max(Math.abs(b.dx),Math.abs(b.dy))<=limit)
+      return {limit,points:[a,b]}
+  }
+}
 
 export function changeBoxes(run: Run, before: Measurement, after: Measurement): ChangePosition[][] {
   const map = (m: Measurement) => new Map(m.nodes.map(n => [n.selector,n]))

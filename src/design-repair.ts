@@ -1,6 +1,6 @@
-import { auditDesign, blockedButtonPairs, eligibleInk, inkBackground, lockedButtonChoice, nearbyColors, recommendInk, type AuditTargets, type DesignAudit, type InkBackground } from './design-audit.ts'
+import { auditDesign, blockedButtonPairs, eligibleInk, inkBackground, jointGaps, lockedButtonChoice, nearbyColors, recommendInk, type AuditTargets, type DesignAudit, type InkBackground } from './design-audit.ts'
 import { hex } from './designmd.ts'
-import { check, contrast, minimumContrast, onScreen } from './check.ts'
+import { check, contrast, minimumContrast, onScreen, shiftWarning, type Finding } from './check.ts'
 import { colorMath } from './color-math.ts'
 import { clippedGapAxis, clippedTargets, gapKey, mergeGapHints, targetCrowding, type ButtonTargets, type GapHints, type TargetTrace } from './target-spacing.ts'
 import type { Measurement, Node } from './measure.ts'
@@ -18,10 +18,10 @@ export const pickLimit=12
 function buttonPlan(report:DesignAudit,row:DesignAudit['rows'][number],picks:DesignPick[],locked?:string,gap?:string) {
   if (gap===undefined) return locked?lockedButtonChoice(row,locked):row.buttonAlternative
   const owner=row.buttonFor===undefined?undefined:report.rows[row.buttonFor]
-  if (!owner?.gapRisk || typeof gap!=='string' || gap!==owner.gapProbe ||
-      parseFloat(gap)<=parseFloat(owner.actual) || !picks.some(p=>p?.index===row.buttonFor && p.value===gap))
+  if (!owner?.gapRisk || typeof gap!=='string' || !jointGaps(owner,row).includes(gap) ||
+      !picks.some(p=>p?.index===row.buttonFor && p.value===gap))
     throw new Error('联动的排列间距已变化，请重新试算按钮内边距')
-  return locked?lockedButtonChoice(row,locked,owner):row.jointAlternative
+  return locked?lockedButtonChoice(row,locked,owner,gap):row.jointAlternatives?.[gap]
 }
 
 // 外部只能选择已有行和目标值，不能提交选择器、样式名或新样式。
@@ -89,12 +89,12 @@ export function lockedButtonProbes(report:DesignAudit,m:Measurement,locked:strin
 export function buttonFallback(report:DesignAudit,m:Measurement,locked:string[],picks:DesignPick[],blank:Set<number>,minimum:number) {
   if (picks.length!==1 || !blank.has(picks[0].index)) return
   const gap=picks[0],owner=report.rows[gap.index]
-  if (!owner.gapAxis || !owner.gapRisk || gap.value!==owner.gapProbe || parseFloat(gap.value)>=owner.gapRisk) return
+  if (!owner.gapAxis || !owner.gapRisk || gap.value!==owner.gapProbe) return
   const groups=report.rows.flatMap((r,index)=>r.buttonFor===gap.index && r.gapProbe && r.buttonPairs?.length?
     [{index,value:r.gapProbe,...(r.buttonSlots?{buttonScope:r.buttonSlots.join(',')}:{})}]:[])
   if (groups.length!==1) return
   const [pick]=groups,row=report.rows[pick.index]
-  const plans:{pick:DesignPick;joint?:true}[]=[]
+  const plans:{pick:DesignPick;gap?:DesignPick}[]=[]
   let buttonLocked:string|undefined
   try {
     const [start]=lockedButtonProbes(report,m,locked,groups,new Set([pick.index]))
@@ -106,17 +106,28 @@ export function buttonFallback(report:DesignAudit,m:Measurement,locked:string[],
     if (!(e instanceof LockedButtonError)) throw e
     buttonLocked=e.locked
   }
-  // 优先只改内边距。若单项都失败，再按加宽间距后各画面实测的最大缺口选一档。
-  const remaining=minimum-parseFloat(gap.value)
-  if (!(remaining>0)) return plans
-  const plan=buttonPlan(report,row,picks,buttonLocked,gap.value)
-  if (plan) plans.push({joint:true,pick:{...pick,value:plan.value,...(buttonLocked?{buttonLocked}:{}),
-    buttonGap:gap.value,buttonSubset:plan.slots.join(',')}})
-  if (!buttonLocked) {
-    const value=row.choices?.find(v=>2*(parseFloat(v)-parseFloat(row.actual))>=remaining)
-    if (value) plans.push({joint:true,pick:{...pick,value}})
+  // 先只改内边距。联动时按一排按钮预计增加的宽度或高度排序。
+  // 换行、伸缩和组外控件会改变实际位移，最终仍须复查每张画面。
+  const joint:{pick:DesignPick;gap:DesignPick;growth:number}[]=[]
+  for (const value of jointGaps(owner,row)) {
+    const candidate={index:gap.index,value}
+    const extra=(row.count-1)*(parseFloat(value)-parseFloat(owner.actual))
+    const growth=(size:string,count:number)=>extra+2*count*(parseFloat(size)-parseFloat(row.actual))
+    const plan=buttonPlan(report,row,[candidate],buttonLocked,value)
+    if (plan) joint.push({gap:candidate,growth:growth(plan.value,plan.slots.length),
+      pick:{...pick,value:plan.value,...(buttonLocked?{buttonLocked}:{}),buttonGap:value,buttonSubset:plan.slots.join(',')}})
+    if (!buttonLocked) {
+      const remaining=Math.max(minimum,owner.gapRisk)-parseFloat(value)
+      const size=row.choices?.find(v=>2*(parseFloat(v)-parseFloat(row.actual))>=remaining)
+      if (size) joint.push({gap:candidate,growth:growth(size,row.count),pick:{...pick,value:size}})
+    }
   }
-  return plans
+  joint.sort((a,b)=>a.growth-b.growth || parseFloat(a.gap.value)-parseFloat(b.gap.value))
+  // 即使较小档位实测无效，仍保留原先最大档的复查机会。
+  const widest=joint.filter(item=>item.gap.value===gap.value)
+  const remaining=joint.filter(item=>item.gap.value!==gap.value).slice(0,trialLimit-plans.length-widest.length)
+  const selected=new Set([...widest,...remaining])
+  return plans.concat(joint.filter(item=>selected.has(item)))
 }
 
 export function designPatch(spec: string, m: Measurement, locked: string[], report: DesignAudit, picks: DesignPick[],mainDark=false,watched?:ReadonlySet<string>) {
@@ -634,7 +645,7 @@ export function inkTrial(patch:ReturnType<typeof designPatch>,selected:DesignPic
 // 预览只返回数值与提示，不把页面文字、元素路径或补丁内容发给浏览器。
 export function previewFeedback(from:Measurement,next:Measurement,main:Measurement,patch:ReturnType<typeof designPatch>,
   batch?:ReturnType<typeof inkTrial>,size='',dark?:boolean,
-  {readingRisks,crowded,gaps,traces}:{traces?:TargetTrace[];readingRisks?:{mode:string;message:string}[];crowded?:Set<string>;gaps?:GapHints}={}) {
+  {readingRisks,crowded,gaps,traces,onShift}:{traces?:TargetTrace[];readingRisks?:{mode:string;message:string}[];crowded?:Set<string>;gaps?:GapHints;onShift?:(finding:Finding)=>void}={}) {
   const warnings:string[]=[]
   if (patch.pageTheme) {
     if (next.pageTheme?.source!==patch.pageTheme.source || from.pageTheme?.source!==patch.pageTheme.source || from.pageTheme.dark!==next.pageTheme.dark)
@@ -713,8 +724,11 @@ export function previewFeedback(from:Measurement,next:Measurement,main:Measureme
     const a=previous.get(n.selector)?.readingControl, b=n.readingControl
     return a && b && a.kind===b.kind && ((b.horizontal && !a.horizontal) || (b.vertical && !a.vertical))
   })) warnings.push('控件内的文字可能显示不全。')
-  const shift=findings.find(f=>f.rule==='layout-shift')?.shift
-  if (shift) warnings.push(shift.count+' 个元素位移超过 '+shift.limit+'px，最大位移 '+Math.ceil(shift.maximum*100)/100+'px。')
+  const moved=findings.find(f=>f.rule==='layout-shift')
+  if (moved?.shift) {
+    warnings.push(shiftWarning(moved.shift))
+    onShift?.(moved)
+  }
   const layoutRisk=warnings.length>prior
   if (findings.some(f=>f.level==='fail' && !['overflow-x','text-clipped','text-overlap','layout-shift'].includes(f.rule)))
     warnings.push('内容、状态或布局出现其他变化，请检查整屏。')

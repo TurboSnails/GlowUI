@@ -200,6 +200,35 @@ export function condense(list: Finding[]): Finding[] {
   })
 }
 
+const sameWords=(bt:Node[],nt:Node[])=>bt.length===nt.length && bt.every((n,i)=>norm(n.text)===norm(nt[i].text))
+
+function shiftFinding(base:Measurement,next:Measurement,limit:number,bt:Node[],nt:Node[],bi:Node[],ni:Node[]) {
+  let count=0,maximum=limit,largest:Node|undefined,original:Node|undefined
+  function compare(b:Node,n:Node) {
+    if (!onScreen(base,b)) return
+    const d=Math.max(Math.abs(b.rect.x-n.rect.x),Math.abs(b.rect.y-base.top-(n.rect.y-next.top)))
+    if (d>limit) count++
+    if (d>maximum) {maximum=d;largest=n;original=b}
+  }
+  bt.forEach((b,i)=>compare(b,nt[i]))
+  if (bi.length===ni.length) bi.forEach((b,i)=>compare(b,ni[i]))
+  if (!largest || !original) return
+  const target=largest.structure?{...largest,selector:largest.structure}:largest
+  return {rule:'layout-shift',level:'fail' as const,locations:[issueLocation(next,target)],shift:{count,maximum,limit},
+    message:count+' 个元素位移超过 '+limit+'px，最大 '+maximum.toFixed(0)+'px：'+(original.text || original.structure || original.selector)}
+}
+
+// 仅对同一种阅读设置的修正前后画面比较。放大文字本身造成的重排不在此处检查。
+export function readingShift(before:Measurement,after:Measurement) {
+  const a=texts(before),b=texts(after)
+  if (sameWords(a,b)) return shiftFinding(before,after,DEFAULT_CHECK.maxShift,a,b,images(before),images(after))
+}
+
+// 预览只传数值，不回传原文或选择器。
+export function shiftWarning({count,limit,maximum}:NonNullable<Finding['shift']>) {
+  return count+' 个元素位移超过 '+limit+'px，最大位移 '+Math.ceil(maximum*100)/100+'px。'
+}
+
 export function check(base: Measurement, next: Measurement, opt: CheckOptions = DEFAULT_CHECK): Finding[] {
   const out: Finding[] = []
   const add = (rule: string, level: Finding['level'], message: string, ...nodes: Node[]) => {
@@ -209,7 +238,7 @@ export function check(base: Measurement, next: Measurement, opt: CheckOptions = 
     return f
   }
   const bt = texts(base), nt = texts(next)
-  const sameText = bt.length === nt.length && bt.every((n, i) => norm(n.text) === norm(nt[i]!.text))
+  const sameText = sameWords(bt,nt)
   if (!sameText) {
     const left = nt.map((n) => norm(n.text)), missing: string[] = []
     for (const n of bt) { const i = left.indexOf(norm(n.text)); i < 0 ? missing.push(n.text) : left.splice(i, 1) }
@@ -251,16 +280,8 @@ export function check(base: Measurement, next: Measurement, opt: CheckOptions = 
         else if (cn < need && cn < cb - 0.1) add('contrast', 'warn', `对比度下降 ${cb.toFixed(2)} → ${cn.toFixed(2)}：“${n.text}”`, n)
       }
     })
-    const moved = [...bt.map((b, i) => [b, nt[i]!] as const), ...(bi.length === ni.length ? bi.map((b, i) => [b, ni[i]!] as const) : [])]
-      .filter(([b]) => onScreen(base, b))
-      .map(([b, n]) => ({ b, n, d: Math.max(Math.abs(b.rect.x - n.rect.x), Math.abs(b.rect.y - base.top - (n.rect.y - next.top))) })).filter((m) => m.d > opt.maxShift)
-    if (moved.length) {
-      const {b,n,d} = moved.sort((a, b) => b.d - a.d)[0]!
-      // 文件对照里沿用 Tab 路径的结构定位。保留原始选择器供页面内部匹配使用。
-      const target = n.structure ? {...n,selector:n.structure} : n
-      const finding=add('layout-shift', 'fail', `${moved.length} 个元素位移超过 ${opt.maxShift}px，最大 ${d.toFixed(0)}px：${b.text || b.structure || b.selector}`, target)
-      finding.shift={count:moved.length,maximum:d,limit:opt.maxShift}
-    }
+    const moved=shiftFinding(base,next,opt.maxShift,bt,nt,bi,ni)
+    if (moved) out.push(moved)
   }
   return out
 }

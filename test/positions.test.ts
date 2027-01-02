@@ -9,7 +9,7 @@ import type { Measurement, Node } from '../src/measure.ts'
 const home = mkdtempSync(join(tmpdir(), 'glowui-positions-'))
 process.env.GLOWUI_HOME = home
 after(()=>rmSync(home,{recursive:true,force:true}))
-const { changeBoxes, positions } = await import('../src/positions.ts')
+const { changeBoxes, positions, trackShift } = await import('../src/positions.ts')
 const { caseDir, newRun, saveRun, runDir, saveCase, writeJson } = await import('../src/store.ts')
 const { fit, merge } = await import('../src/pipeline.ts')
 const { withBrowser } = await import('../src/browser.ts')
@@ -170,4 +170,27 @@ test('单页和盲评使用同一份实拍对照，支持局部放大、换位�
       await tab.close()
     }
   })
+})
+
+test('位移对照固定起点告警的元素，分别扣除滚动量，缺图、遮挡或身份不明时省略',()=>{
+  const path='nav > a:nth-of-type(1)'
+  const link=(x:number,y:number)=>({...node('#account',x,y),structure:path,text:'个人资料'})
+  const source=shot(200,link(10,232)),start=shot(204,link(9,220))
+  const failure={level:'fail' as const,rule:'layout-shift',message:'隐私',locations:[{path}],shift:{count:2,maximum:16,limit:12}}
+  const compare=trackShift(source,start,failure)!
+  const next=link(12,341)
+  const proof=compare(shot(300,node('#other',10,311),next))
+  assert.deepEqual(proof,{limit:12,points:[
+    {box:{x:4.5,y:16,w:10,h:20},dx:-1,dy:-16},
+    {box:{x:6,y:41,w:10,h:20},dx:2,dy:9}
+  ]})
+  assert.doesNotMatch(JSON.stringify(proof),/account|资料|nav|隐私|selector|path/)
+  assert.equal(compare(shot(300,link(10,332)))!.points[1].dy,0)
+  assert.equal(compare(shot(300,link(10,344)))!.points[1].dy,12)
+  for (const frame of [shot(300),shot(300,next,next),shot(300,link(10,345)),shot(300,link(-1,340)),
+    shot(300,{...next,text:'不同内容'}),shot(300,{...next,selector:'#other'}),shot(300,{...next,seen:false}),
+    shot(300,{...next,shownRect:next.rect}),shot(300,link(NaN,340)),{...shot(300,next),width:210}])
+    assert.equal(compare(frame),undefined)
+  assert.equal(trackShift(source,start,{...failure,shift:{...failure.shift,maximum:15}}),undefined)
+  assert.equal(trackShift(source,shot(204,link(9,220),link(9,220)),failure),undefined)
 })

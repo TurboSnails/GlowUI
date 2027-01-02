@@ -278,3 +278,33 @@ test('外框间距未变时，仅保留能同时核对两张图且中心距变�
   assert.deepEqual(proof.spacings,[{axis:'x',boxes:[...boxes,...boxes],px:[9,9],centers:[22,24]}])
   cache.clear()
 })
+
+test('只给试算起点与建议的同尺寸对照附上位移，两个建议互比时不能借用起点坐标',()=>{
+  const cache=new PreviewSnapshots()
+  const point=(dx:number)=>({box:{x:10+dx,y:30,w:10,h:5},dx,dy:0})
+  for (const both of [false,true]) {
+    const batch=cache.beginBatch()
+    batch.capture('reading',frames,details)
+    const option=batch.beginOption('padding')
+    const shift={limit:12,points:[point(14),point(11.25)] as [ReturnType<typeof point>,ReturnType<typeof point>]}
+    option.capture('reading','normal',Buffer.from('fixed'),[],undefined,shift)
+    option.capture('reading','large',Buffer.from('larger'))
+    option.commit()
+    if (both) {
+      const defer=batch.beginOption('deferred')
+      defer.capture('reading','normal',Buffer.from('less'))
+      defer.capture('reading','large',Buffer.from('large-less'))
+      defer.commit()
+    }
+    const {token,options}=batch.finish('selection',new Map())!
+    assert.equal(options!.length,2)
+    for (const {trial,mode,hasShift} of options!) {
+      assert.equal(!!hasShift,!both && mode==='normal')
+      const proof=cache.read(token,'selection',mode,'reading',trial)!
+      assert.ok('kind' in proof)
+      assert.deepEqual(proof.shift,both || mode!=='normal'?undefined:shift)
+    }
+    assert.ok(!('shift' in cache.read(token,'selection','normal','reading')!))
+  }
+  cache.clear()
+})
